@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -95,6 +96,11 @@ func (o *Orchestrator) runFirst(ctx context.Context, tileID string, log io.Write
 	if err := o.deploy.AwaitIdle(ctx, t, o.run.Busy, log); err != nil {
 		return err
 	}
+	// the function's own gate, not the dependent's: it holds no lock here
+	gate := func() error { return o.runGateTile(ctx, tileID) }
+	if err := gate(); err != nil {
+		return err
+	}
 	r, ok, err := o.run.Queue(ctx, tileID, lrun.Deploy)
 	if err != nil {
 		return err
@@ -102,7 +108,7 @@ func (o *Orchestrator) runFirst(ctx context.Context, tileID string, log io.Write
 	if !ok {
 		return errs.Conflictf("a run of this tile is still going; try again when it ends")
 	}
-	if err = o.run.Do(ctx, r.ID, log); err != nil {
+	if err = o.run.Do(startguard.With(ctx, gate), r.ID, log); err != nil {
 		// Do parks on an unset param with the row still queued. A no-op for
 		// a row it already closed.
 		if _, ferr := o.runs.Finish(context.WithoutCancel(ctx), r.ID, nil, lrun.Cancelled, err.Error()); ferr != nil {

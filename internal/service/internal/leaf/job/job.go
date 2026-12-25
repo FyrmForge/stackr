@@ -326,6 +326,16 @@ func (l *Leaf) LastDone(ctx context.Context, tileID, kind string) (store.Job, bo
 	return js[i], true, err
 }
 
+// Restores are the volume's restore jobs, newest first, without those that
+// ended before they started: those touched nothing.
+// ponytail: looks at the newest 20 rows.
+func (l *Leaf) Restores(ctx context.Context, volumeID string) ([]store.Job, error) {
+	js, err := l.jobs.ListTouching(ctx, []string{"volume:" + volumeID}, store.JobKindRestore, 20)
+	return slices.DeleteFunc(js, func(j store.Job) bool {
+		return Terminal(j.State) && (j.StartedAt == nil || j.State == Superseded)
+	}), err
+}
+
 // MaxChunk caps one poll's slice of the log.
 const MaxChunk = 64 << 10
 
