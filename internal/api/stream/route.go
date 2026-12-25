@@ -38,10 +38,13 @@ func GET(g *echo.Group, p string, kind wire.Kind, h echo.HandlerFunc, m ...echo.
 
 // KindOf reports the kind of the matched stream route, if the request's route
 // is one.
-func KindOf(c *echo.Context) (wire.Kind, bool) {
+func KindOf(c *echo.Context) (wire.Kind, bool) { return Recorded(c.Path()) }
+
+// Recorded reports the kind of the stream route with this pattern, if it is one.
+func Recorded(pattern string) (wire.Kind, bool) {
 	routesMu.Lock()
 	defer routesMu.Unlock()
-	k, ok := routes[c.Path()]
+	k, ok := routes[pattern]
 	return k, ok
 }
 

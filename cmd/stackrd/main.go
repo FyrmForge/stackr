@@ -28,6 +28,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/server"
 	"github.com/FyrmForge/stackr/internal/api"
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	appmw "github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/paneldb"
@@ -76,6 +77,7 @@ func main() {
 	generateFlag := flag.Bool("generate", false, "generate static pages and exit")
 	versionFlag := flag.Bool("version", false, "print the version and exit")
 	openapiFlag := flag.Bool("dump-openapi", false, "print the API's OpenAPI spec and exit")
+	wireFlag := flag.Bool("dump-wire-ts", false, "print the browser's live socket contract (ui/ts/wire.gen.ts) and exit")
 	flag.Parse()
 
 	if *openapiFlag {
@@ -85,6 +87,16 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(string(b))
+		return
+	}
+
+	if *wireFlag {
+		b, err := wire.TS()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stackrd:", err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(b)
 		return
 	}
 
@@ -177,7 +189,7 @@ func main() {
 	}
 
 	if flag.NArg() > 0 { // only the subcommands above take an argument
-		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi] | proxy | worker | create-admin | admin-key | panel-recovery | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
+		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi | -dump-wire-ts] | proxy | worker | create-admin | admin-key | panel-recovery | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
 		os.Exit(2)
 	}
 

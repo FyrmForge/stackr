@@ -20,6 +20,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/cluster"
@@ -39,10 +40,10 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	admin := a.Require("node.manage")
 	g.GET(cluster.Base, h.Page, a.LoginFirst(), admin)
 	g.GET(cluster.Base+"/map", h.Map, admin)
-	g.GET(cluster.Base+"/events", h.Events, admin)
+	stream.GET(g, cluster.Base+"/events", wire.Cluster, h.Events, admin)
 	g.GET(cluster.Base+"/internet", h.Internet, admin)
 	g.GET(cluster.Base+"/tunnel", h.Tunnel, admin)
-	g.GET(cluster.Base+"/tunnel/events", h.TunnelEvents, admin)
+	stream.GET(g, cluster.Base+"/tunnel/events", wire.Metrics, h.TunnelEvents, admin)
 	g.POST(cluster.Base+"/-/positions", h.Positions, admin)
 	g.POST(cluster.Base+"/-/reset", h.Reset, admin)
 	g.POST(cluster.Base+"/-/notes", h.Notes, admin)

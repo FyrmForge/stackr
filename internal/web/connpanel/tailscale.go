@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -29,7 +30,7 @@ import (
 // the switch behind switchGate (the gate of the setting's own save).
 func (p Panel) MountTailscale(g *echo.Group, prefix string, gate, switchGate echo.MiddlewareFunc) {
 	g.GET(prefix+"/:connector/tailscale", p.tsLines, gate, p.Alive)
-	g.GET(prefix+"/:connector/tailscale/live", p.tsLive, gate)
+	stream.GET(g, prefix+"/:connector/tailscale/live", wire.Flip, p.tsLive, gate)
 	g.POST(prefix+"/:connector/tailscale/update", p.tsUpdate, gate, p.Alive)
 	g.POST(prefix+"/:connector/tailscale/retry", p.tsRetry, gate, p.Alive)
 	g.POST(prefix+"/:connector/tailscale/force", p.tsForce, gate, p.Alive)

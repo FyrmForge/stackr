@@ -1,6 +1,6 @@
 // Package wire declares what each stream kind sends over a socket: its
-// events, the body class of each, and the frames the socket speaks. Stdlib
-// only, so the stream package and its callers can both import it.
+// events, the body class of each, and the frames the socket speaks. The
+// browser's guards are generated from these (see TS).
 package wire
 
 import (
@@ -13,10 +13,18 @@ import (
 // Kind names a family of streams a socket can carry.
 type Kind string
 
-// The kinds of slice 1.
+// The kinds of the UI streams.
 const (
-	Canvas Kind = "canvas"
-	Flip   Kind = "flip"
+	Canvas   Kind = "canvas"
+	Flip     Kind = "flip"
+	Cluster  Kind = "cluster"
+	Problems Kind = "problems"
+	Overview Kind = "overview"
+	Address  Kind = "address"
+	Drawer   Kind = "drawer"
+	Job      Kind = "job"
+	Move     Kind = "move"
+	Metrics  Kind = "metrics"
 )
 
 // Body classes of an event.
@@ -44,8 +52,16 @@ type Contract struct {
 }
 
 var contracts = map[Kind]Contract{
-	Canvas: canvas,
-	Flip:   flip,
+	Canvas:   canvas,
+	Flip:     flip,
+	Cluster:  cluster,
+	Problems: problems,
+	Overview: overview,
+	Address:  address,
+	Drawer:   drawer,
+	Job:      job,
+	Move:     move,
+	Metrics:  metrics,
 }
 
 // For returns the contract of kind, if it has one.

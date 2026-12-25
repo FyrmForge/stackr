@@ -2,6 +2,7 @@
 // fake WebSocket and a fake clock. Every page object of one test shares the store and clock.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import "../ts/wire.gen.ts";
 import { Live } from "../ts/live-socket.ts";
 
 class FakeWS {

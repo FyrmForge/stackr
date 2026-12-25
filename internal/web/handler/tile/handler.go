@@ -22,6 +22,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -45,9 +46,9 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	read, write := require("tile.read"), require("tile.write")
 	g.GET(d, h.Drawer, read)
 	g.GET(d+"/logs/stream", h.LogStream, read)
-	g.GET(d+"/live", h.Live, read)
+	stream.GET(g, d+"/live", wire.Drawer, h.Live, read)
 	g.GET(d+"/refs", h.Refs, read)
-	g.GET(d+"/metrics/events", h.MetricsEvents, read)
+	stream.GET(g, d+"/metrics/events", wire.Metrics, h.MetricsEvents, read)
 	for verb, f := range map[string]func(context.Context, string) (service.Job, error){
 		"deploy":  h.orch.Deploy,
 		"rebuild": h.orch.RebuildTile,

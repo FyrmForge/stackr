@@ -1,12 +1,5 @@
-const KINDS = new Map([
-    ["canvas", (ev) => ev === "graph" || ev === "releases" || ev === "traffic" || (ev.startsWith("footer:") && ev.length > 7)],
-    ["flip", (ev) => ev === "connectors" || ev === "tsheld" || ev === "tsmodal"],
-]);
 function good(f) {
-    if (typeof f.event !== "string" || typeof f.data !== "string")
-        return false;
-    const ok = KINDS.get(f.kind ?? "");
-    return ok !== undefined && ok(f.event);
+    return globalThis.stackrWire.ok(f.kind, f.event, f.data);
 }
 function backoff(o, env) {
     const ms = o.wait * (1 - 0.25 * env.random());

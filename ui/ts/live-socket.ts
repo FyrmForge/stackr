@@ -52,16 +52,11 @@ type Frame = {
   status?: number;
 };
 
-// event names each slice 1 kind may send (the server refuses the rest); any other kind fails
-const KINDS = new Map<string, (ev: string) => boolean>([
-  ["canvas", (ev) => ev === "graph" || ev === "releases" || ev === "traffic" || (ev.startsWith("footer:") && ev.length > 7)],
-  ["flip", (ev) => ev === "connectors" || ev === "tsheld" || ev === "tsmodal"],
-]);
+// the generated contract (ui/ts/wire.gen.ts, loaded first): event names and body classes per kind
+type Wire = { ok(kind: unknown, event: unknown, data: unknown): boolean };
 
 function good(f: Frame): boolean {
-  if (typeof f.event !== "string" || typeof f.data !== "string") return false;
-  const ok = KINDS.get(f.kind ?? "");
-  return ok !== undefined && ok(f.event);
+  return (globalThis as unknown as { stackrWire: Wire }).stackrWire.ok(f.kind, f.event, f.data);
 }
 
 // 0.5 s doubling to 4 s, up to 25% shorter at random

@@ -17,6 +17,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -537,7 +538,7 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 		{"/-/xconnectors/:install", a.Authed(), a.Require("connector.admin")}, // the other routes check admin in xinst: anyone else is not found
 	} {
 		site.GET(l.path, h.xDrawer, l.gate)
-		site.GET(l.path+"/live", h.xLive, l.gate)
+		stream.GET(site, l.path+"/live", wire.Drawer, h.xLive, l.gate)
 		site.GET(l.path+"/logs/stream", h.xLogStream, l.gate)
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)

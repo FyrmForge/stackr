@@ -35,7 +35,7 @@ var elements = map[string]int{
 }
 
 // Page scripts without a tag of their own (plan C of work pack 25-12).
-var pageScripts = []string{"live-socket"}
+var pageScripts = []string{"live-socket", "wire.gen"}
 
 // The contract each element keeps with its templ wrapper: the attribute,
 // event and selector names the source must carry. Session C's templ

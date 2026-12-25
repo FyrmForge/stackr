@@ -18,6 +18,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -61,7 +63,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 		g.POST(l.path+"/dnscheck", h.DNSCheck, write)
 	}
 	for _, l := range levels[:2] {
-		g.GET(l.path+"/move/events", h.MoveEvents, a.Require(l.read))
+		stream.GET(g, l.path+"/move/events", wire.Move, h.MoveEvents, a.Require(l.read))
 	}
 	e := levels[2].path
 	g.POST(e+"/move", h.Move, a.Require(write))
@@ -71,7 +73,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(e+"/move/repair-review", h.ReviewBackupMoveRepair, a.Require("env.move.recover"))
 	g.POST(e+"/move/recover", h.RecoverBackupMove, a.Require("env.move.recover"))
 	g.GET(e+"/move/status", h.Status, a.Require("org.read"))
-	g.GET(e+"/move/events", h.MoveEvents, a.Require("org.read"))
+	stream.GET(g, e+"/move/events", wire.Move, h.MoveEvents, a.Require("org.read"))
 }
 
 // kind and id of the scope the middleware resolved.
