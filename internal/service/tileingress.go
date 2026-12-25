@@ -353,11 +353,11 @@ const needsPublicWhy = "Needs a public address."
 // at one that is not (a private, loopback, link local, CGNAT or unique local
 // one), so the provider is never asked for a record it refuses.
 func (o *Orchestrator) pickHost(ctx context.Context, z store.DNSDomain, d store.Domain, explicit string, m ingressMemo) (ingressPick, error) {
-	return o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) { return o.tierDefaultOf(ctx, d.TileID) }, m)
+	return o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) { return o.tierDefaultOf(ctx, d.TileID) }, func() (string, error) { return o.IngressFor(ctx, d.TileID) }, m)
 }
 
-// pickHostWith is pickHost with the tier default given.
-func (o *Orchestrator) pickHostWith(ctx context.Context, z store.DNSDomain, d store.Domain, explicit string, tier func() (tileingress.Tier, error), m ingressMemo) (ingressPick, error) {
+// pickHostWith is pickHost with the tier default and the ingress node given.
+func (o *Orchestrator) pickHostWith(ctx context.Context, z store.DNSDomain, d store.Domain, explicit string, tier func() (tileingress.Tier, error), ingressNode func() (string, error), m ingressMemo) (ingressPick, error) {
 	pk, err := o.pickIngress(ctx, z, d.Host, explicit, tier, m)
 	if err != nil || pk.Name == tileingress.Direct || pk.private {
 		return pk, err
@@ -370,7 +370,7 @@ func (o *Orchestrator) pickHostWith(ctx context.Context, z store.DNSDomain, d st
 	if err != nil {
 		return pk, err
 	}
-	node, err := o.IngressFor(ctx, d.TileID)
+	node, err := ingressNode()
 	if err != nil {
 		return pk, err
 	}

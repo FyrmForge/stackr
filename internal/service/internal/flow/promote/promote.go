@@ -101,9 +101,10 @@ type Flow struct {
 	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
 	// IngressLock takes the panel's ingress lock; the func it returns frees it.
 	IngressLock func() func()
-	// RowFlips is the addresses a row (rowID "" = a new one) of the env
-	// envSlug in orgID would flip between public and private. Nil sees none.
-	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]HostFlip, error)
+	// RowFlips is the addresses a row of tile tileID (tileID "" = the tile is
+	// not stored yet; rowID "" = a new row) in env e of orgID would flip
+	// between public and private. Nil sees none.
+	RowFlips func(ctx context.Context, orgID string, e store.Environment, tileID, rowID, host, explicit string) ([]HostFlip, error)
 	// PrivateIngress says whether the ingress name keeps addresses off the
 	// public records. Nil counts none as private.
 	PrivateIngress func(ctx context.Context, orgID, name string) bool
@@ -385,7 +386,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 				return err
 			}
 			unlock := f.hold()
-			if err := f.noOpening(ctx, w, e, id, sp); err != nil {
+			if err := f.noOpening(ctx, w, e, t.ID, id, sp); err != nil {
 				unlock()
 				return err
 			}
@@ -407,7 +408,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		}
 		for _, sp := range dw.add {
 			unlock := f.hold()
-			if err := f.noOpening(ctx, w, e, "", sp); err != nil {
+			if err := f.noOpening(ctx, w, e, t.ID, "", sp); err != nil {
 				unlock()
 				return err
 			}
@@ -975,7 +976,7 @@ func (f *Flow) hold() func() {
 // noOpening refuses a row write that would open a private address to the
 // public unless the plan named it (and checkOpens had it confirmed): one
 // found now means the org changed since the plan (plan again).
-func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, rowID string, sp domain.Spec) error {
+func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, tileID, rowID string, sp domain.Spec) error {
 	if f.RowFlips == nil {
 		return nil
 	}
@@ -983,7 +984,7 @@ func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, rowI
 	if err != nil {
 		return err
 	}
-	flips, err := f.RowFlips(ctx, st.OrgID, e.Slug, e.Type == environment.Ephemeral, rowID, sp.Host, sp.TileIngress)
+	flips, err := f.RowFlips(ctx, st.OrgID, e, tileID, rowID, sp.Host, sp.TileIngress)
 	if err != nil {
 		return err
 	}

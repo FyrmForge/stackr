@@ -21,6 +21,12 @@ func (o *Orchestrator) PlanFlipsForTest(ctx context.Context, c HostChange) ([]In
 	return o.planFlips(ctx, c)
 }
 
+// HostWantForTest is the Want of host under c ("" when it is left out).
+func (o *Orchestrator) HostWantForTest(ctx context.Context, c HostChange, host string) (string, error) {
+	wants, _, err := o.hostWants(ctx, c)
+	return wants[host].Want, err
+}
+
 // ForgetTSRunsForTest drops the connector statuses, as a restart does.
 func (o *Orchestrator) ForgetTSRunsForTest() {
 	o.ts.forgetAll()

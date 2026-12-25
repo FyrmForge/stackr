@@ -971,7 +971,9 @@ func (f *Flow) planDomains(
 		return nil
 	}
 	var have []store.Domain
+	tileID := "" // the tile is not stored yet
 	if exists {
+		tileID = old.ID
 		var err error
 		if have, err = f.D.Domains.ListByTile(ctx, old.ID); err != nil {
 			return err
@@ -1092,7 +1094,7 @@ func (f *Flow) planDomains(
 		flipNote := ""
 		if !ok || sigOf(sp) != sigRow(row) {
 			var err error
-			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, sp); err != nil {
+			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, tileID, sp); err != nil {
 				return err
 			}
 		}
@@ -1164,7 +1166,7 @@ func (f *Flow) planDomains(
 		}
 		// a split or a merge: every new host takes the place of every row that left the path
 		for _, l := range left {
-			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, a.sp)
+			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, tileID, a.sp)
 			if err != nil {
 				return err
 			}
@@ -2550,12 +2552,12 @@ func short(sha string) string { return sha[:min(7, len(sha))] }
 // private address it would open to the public is an impact line the approver
 // confirms (Plan.Opens); a flip from a PR env is refused, nobody there is
 // asked. A private one is the impact line too.
-func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec) (string, error) {
+func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID, tileID string, sp domain.Spec) (string, error) {
 	if f.RowFlips == nil {
 		return "", nil
 	}
 	pr := w.e.Type == environment.Ephemeral
-	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e.Slug, pr, rowID, host, sp.TileIngress)
+	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e, tileID, rowID, host, sp.TileIngress)
 	if _, conflict := errs.IsConflict(err); conflict {
 		p.block("tile %s: domain %s: %v", name, host, err)
 		return "", nil

@@ -196,6 +196,7 @@ type hostWant struct {
 type rowFacts struct {
 	org, envID, slug string
 	pr               bool
+	unstored         bool // a row with no tile yet: its ingress is its env's
 }
 
 func (o *Orchestrator) rowFactsOf(ctx context.Context, tileID string, memo map[string]rowFacts) (rowFacts, error) {
@@ -245,10 +246,10 @@ type hostChange struct {
 
 // hostRow is a row a change adds (ID ""), edits (ID of the stored row) or
 // removes (Remove). Explicit is the ingress it names, "" for none. A new row
-// sits in the env EnvSlug of c.OrgID (PR: a PR env) unless TileID names its
-// real tile.
+// sits in the env EnvID (EnvSlug, PR: its slug and type) of c.OrgID unless
+// TileID names its real tile. TileID "" = the tile is not stored yet.
 type hostRow struct {
-	ID, TileID              string
+	ID, TileID, EnvID       string
 	Host, Explicit, EnvSlug string
 	PR, Remove              bool
 }
@@ -284,7 +285,7 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 			row.ID = fmt.Sprintf("zz-new-%d", i)
 			if row.TileID == "" {
 				row.TileID = row.ID
-				memo[row.ID] = rowFacts{org: c.OrgID, slug: r.EnvSlug, pr: r.PR}
+				memo[row.ID] = rowFacts{org: c.OrgID, envID: r.EnvID, slug: r.EnvSlug, pr: r.PR, unstored: true}
 			}
 		}
 		f, err := o.rowFactsOf(ctx, row.TileID, memo)
@@ -416,6 +417,11 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	}
 	pk, err := o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) {
 		return o.envIngressDefault(ctx, f.org, slug, f.pr, c)
+	}, func() (string, error) {
+		if f.unstored {
+			return o.ingressAt(ctx, ScopeEnv, f.envID, nil)
+		}
+		return o.IngressFor(ctx, d.TileID)
 	}, m)
 	if err != nil {
 		return hostWant{}, err
@@ -689,9 +695,9 @@ func (o *Orchestrator) flipsBetween(ctx context.Context, base, c hostChange) ([]
 }
 
 // rowFlips is the addresses a stack file row would flip (promote's plan and
-// apply ask it before the row is written).
-func (o *Orchestrator) rowFlips(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]promote.HostFlip, error) {
-	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, Host: host, Explicit: explicit, EnvSlug: envSlug, PR: pr}}})
+// apply ask it before the row is written). tileID "" = the tile is not stored yet.
+func (o *Orchestrator) rowFlips(ctx context.Context, orgID string, e store.Environment, tileID, rowID, host, explicit string) ([]promote.HostFlip, error) {
+	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, TileID: tileID, EnvID: e.ID, Host: host, Explicit: explicit, EnvSlug: e.Slug, PR: e.Type == environment.Ephemeral}}})
 	out := make([]promote.HostFlip, len(fl))
 	for i, f := range fl {
 		out[i] = promote.HostFlip{Host: f.Host, ToPrivate: f.ToPrivate}
