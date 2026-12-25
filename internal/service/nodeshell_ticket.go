@@ -167,6 +167,45 @@ func (o *Orchestrator) refuse(ctx context.Context, by *Principal, nodeID, name, 
 	return ShellRefusal{Reason: reason, Err: err}
 }
 
+// shellRefusal runs the checks a shell needs before the password: the switch,
+// the cooling off, the node, its age. Reason is "" when a shell may open. It
+// writes no row, so the status row and the ticket read the same answer.
+func (o *Orchestrator) shellRefusal(ctx context.Context, userID, nodeID string) (ShellRefusal, error) {
+	on, err := o.settings.Get(ctx, "node_shell")
+	if err != nil {
+		return ShellRefusal{}, err
+	}
+	if !nodeShellOn(on) {
+		return ShellRefusal{Reason: ShellOff, Err: errs.Conflict{Msg: "Node shells are off."}}, nil
+	}
+	held, err := o.shellCoolingOff(ctx, userID)
+	if err != nil {
+		return ShellRefusal{}, err
+	}
+	if held {
+		return ShellRefusal{Reason: ShellCoolingOff, Err: errs.Conflict{Msg: "Password or admin rights changed today. Try again tomorrow."}}, nil
+	}
+	var down *NodeDownError
+	if err := o.nodeUp(ctx, nodeID); errors.As(err, &down) {
+		return ShellRefusal{Reason: ShellOffline, Err: errs.Conflict{Msg: "The node is offline."}}, nil
+	} else if err != nil {
+		return ShellRefusal{}, err
+	}
+	if err := o.gate(ctx, nodeID, true); err != nil {
+		return ShellRefusal{Reason: ShellTooOld, Err: err}, nil
+	}
+	return ShellRefusal{}, nil
+}
+
+// NodeShellState is what the Shell tab says about a node before anyone types
+// a password: Reason is "" when the Open shell button may show. It writes nothing.
+func (o *Orchestrator) NodeShellState(ctx context.Context, userID, nodeID string) (ShellRefusal, error) {
+	if _, err := o.store.Nodes.Get(ctx, nodeID); err != nil {
+		return ShellRefusal{}, err
+	}
+	return o.shellRefusal(ctx, userID, nodeID)
+}
+
 // NodeShellTicket checks everything a shell needs before the helper starts:
 // the switch, the cooling off, the node, the password. On success it returns
 // the ticket the browser sends over the socket.
@@ -178,42 +217,32 @@ func (o *Orchestrator) NodeShellTicket(ctx context.Context, by *Principal, sessi
 	if err != nil {
 		return "", err
 	}
-	on, err := o.settings.Get(ctx, "node_shell")
+	r, err := o.shellRefusal(ctx, by.User.ID, nodeID)
 	if err != nil {
 		return "", err
 	}
-	if !nodeShellOn(on) {
-		return "", o.refuse(ctx, by, nodeID, n.Name, ShellOff, meta, errs.Conflict{Msg: "Node shells are off."})
-	}
-	held, err := o.shellCoolingOff(ctx, by.User.ID)
-	if err != nil {
-		return "", err
-	}
-	if held {
-		return "", o.refuse(ctx, by, nodeID, n.Name, ShellCoolingOff, meta, errs.Conflict{Msg: "Password or admin rights changed today. Try again tomorrow."})
-	}
-	var down *NodeDownError
-	if err := o.nodeUp(ctx, nodeID); errors.As(err, &down) {
-		return "", o.refuse(ctx, by, nodeID, n.Name, ShellOffline, meta, errs.Conflict{Msg: "The node is offline."})
-	} else if err != nil {
-		return "", err
-	}
-	if err := o.gate(ctx, nodeID, true); err != nil {
-		return "", o.refuse(ctx, by, nodeID, n.Name, ShellTooOld, meta, err)
+	if r.Reason != "" {
+		return "", o.refuse(ctx, by, nodeID, n.Name, r.Reason, meta, r.Err)
 	}
 	if err := o.checkPassword(ctx, by.User.ID, password, "node shell", meta); err != nil {
-		var r passwordRefusal
-		if !errors.As(err, &r) {
+		var pr passwordRefusal
+		if !errors.As(err, &pr) {
 			return "", err
 		}
-		if !r.Limited {
+		if !pr.Limited {
 			return "", o.refuse(ctx, by, nodeID, n.Name, ShellPassword, meta, err)
 		}
 		// a limited window writes one row, at its first refusal
-		if !r.First {
+		if !pr.First {
 			return "", ShellRefusal{Reason: ShellLimited, Err: err}
 		}
 		return "", o.refuse(ctx, by, nodeID, n.Name, ShellLimited, meta, err)
 	}
 	return o.issueTicket(sessionID, by.User.ID, nodeID)
+}
+
+// NodeShellOn is the node shell switch, for the Nodes list's Shell buttons.
+func (o *Orchestrator) NodeShellOn(ctx context.Context) (bool, error) {
+	v, err := o.settings.Get(ctx, "node_shell")
+	return nodeShellOn(v), err
 }

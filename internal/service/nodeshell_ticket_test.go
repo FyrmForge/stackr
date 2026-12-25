@@ -389,3 +389,55 @@ func TestNodeShellAdminGrantIsLogged(t *testing.T) {
 		t.Error("the refused grant went through")
 	}
 }
+
+// NodeShellState and NodeShellTicket refuse for the same reason. The state
+// read writes no row and hands out no ticket.
+// Fails first: NodeShellState does not exist yet (compile error).
+func TestNodeShellTicketStateAgrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		setup  func(t *testing.T, w *world, by *Principal)
+		reason string // "" = a shell may open
+	}{
+		{"open", func(*testing.T, *world, *Principal) {}, ""},
+		{"setting off", func(t *testing.T, w *world, _ *Principal) {
+			must(t, w.orch.settings.Set(ctx, "node_shell", "false"))
+		}, ShellOff},
+		{"node offline", func(t *testing.T, w *world, _ *Principal) {
+			setStatus(t, w.orch, "w1", node.StatusOffline)
+		}, ShellOffline},
+		{"cooling off", func(t *testing.T, w *world, by *Principal) {
+			must(t, w.orch.SetPassword(ctx, by.User.ID, "new password 2"))
+		}, ShellCoolingOff},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellWorld(t)
+			c.setup(t, w, by)
+			before := len(events(t, w, securitylog.NodeShellRefused))
+			st, err := w.orch.NodeShellState(ctx, by.User.ID, "w1")
+			if err != nil {
+				t.Fatalf("state: %v", err)
+			}
+			if st.Reason != c.reason {
+				t.Fatalf("state = %q, want %q", st.Reason, c.reason)
+			}
+			if n := len(events(t, w, securitylog.NodeShellRefused)); n != before {
+				t.Errorf("state wrote %d refusal rows, want 0", n-before)
+			}
+			_, err = w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta)
+			if c.reason == "" {
+				if err != nil {
+					t.Errorf("ticket = %v, want none refused", err)
+				}
+				return
+			}
+			if !refusedAs(err, c.reason) {
+				t.Errorf("ticket err = %v, want reason %q", err, c.reason)
+			}
+		})
+	}
+}

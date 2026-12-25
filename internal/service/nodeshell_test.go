@@ -633,3 +633,20 @@ func TestNodeShellTileCannotReachTheHelper(t *testing.T) {
 		}
 	}
 }
+
+// A password change between the ticket and the socket holds the shell too.
+func TestNodeShellHeldAfterTheTicket(t *testing.T) {
+	t.Parallel()
+	w, by := shellWorld(t)
+	ctx := context.Background()
+	tk, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta)
+	must(t, err)
+	must(t, w.orch.SetPassword(ctx, by.User.ID, adminPW))
+	_, err = w.orch.NodeShell(ctx, by, "sess-1", "w1", tk, pwMeta, io.Discard, func() error { return nil })
+	if !refusedAs(err, ShellCoolingOff) {
+		t.Fatalf("err = %v, want cooling off", err)
+	}
+	if n := len(events(t, w, securitylog.NodeShellOpen)); n != 0 {
+		t.Errorf("%d open rows, want none", n)
+	}
+}

@@ -29,7 +29,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-var nodeTabs = []string{"overview", "metrics", "envs", "network", "tags", "security"}
+var nodeTabs = []string{"overview", "metrics", "envs", "network", "tags", "security", "shell"}
 
 const nodesBase = ui.Base + "/nodes"
 
@@ -41,6 +41,7 @@ const breakGlassWord = "break glass"
 func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 	m := a.Require("node.manage")
 	h.mountPlacements(g, a)
+	h.mountNodeShell(g, a)
 	g.GET(nodesBase+"/add", h.addNode, m)
 	g.POST(nodesBase+"/add", h.mintNode, m)
 	g.GET(nodesBase+"/add/poll", h.pollNode, m)
@@ -331,6 +332,10 @@ func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 		return nil, err
 	}
 	v := ui.NodesView{Add: nodesBase + "/add", Adder: x.adder, Placements: ui.Href("placements")}
+	shell, err := h.orch.NodeShellOn(ctx)
+	if err != nil {
+		return nil, err
+	}
 	knobs, err := h.settings(c, "nodes", nil)
 	if err != nil {
 		return nil, err
@@ -354,6 +359,7 @@ func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 		r := ui.NodeRow{
 			Name: n.Name, Role: n.Role, Status: n.Status, Tags: n.Tags, Envs: n.Envs,
 			Open: nodesBase + "/" + n.ID, Push: "?drawer=node:" + n.ID, Hint: ui.NodeHint(n.Status, n.Stalled),
+			Shell: shell,
 		}
 		switch {
 		case dk.State == "missing": // one badge for both: the disk has failed
@@ -647,6 +653,11 @@ func (h *handler) nodeView(c *echo.Context, d service.NodeDetail, base, tab stri
 	}
 	if d.Status == "online" {
 		v.Backup = base + "/backup"
+	}
+	if tab == "shell" {
+		if v.Shell, err = h.shellView(c, d, "", false); err != nil {
+			return v, err
+		}
 	}
 	v.Live = base + "?tab=overview"
 	if tab == nodeTabs[0] { // only the overview shows the disk

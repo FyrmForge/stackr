@@ -111,21 +111,12 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 	if err := o.takeTicket(ticket, sessionID, by.User.ID, nodeID); err != nil {
 		return nil, o.refuse(ctx, by, nodeID, n.Name, ShellLink, meta, err)
 	}
-	on, err := o.settings.Get(ctx, "node_shell")
+	r, err := o.shellRefusal(ctx, by.User.ID, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	if !nodeShellOn(on) {
-		return nil, o.refuse(ctx, by, nodeID, n.Name, ShellOff, meta, errs.Conflict{Msg: "Node shells are off."})
-	}
-	var down *NodeDownError
-	if err := o.nodeUp(ctx, nodeID); errors.As(err, &down) {
-		return nil, o.refuse(ctx, by, nodeID, n.Name, ShellOffline, meta, errs.Conflict{Msg: "The node is offline."})
-	} else if err != nil {
-		return nil, err
-	}
-	if err := o.gate(ctx, nodeID, true); err != nil {
-		return nil, o.refuse(ctx, by, nodeID, n.Name, ShellTooOld, meta, err)
+	if r.Reason != "" {
+		return nil, o.refuse(ctx, by, nodeID, n.Name, r.Reason, meta, r.Err)
 	}
 	o.sweepShells(ctx, nodeID)
 

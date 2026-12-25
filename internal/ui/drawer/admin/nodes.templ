@@ -119,6 +119,7 @@ templ ingressPreview(p IngressPreview) {
 type NodeRow struct {
 	Name, Role, Status, Open string
 	Push                     string
+	Shell                    bool   // the Shell button: the node shell is on and the row has a drawer
 	Hint                     string // what to do about Status, NodeHint's
 	Tags                     []string
 	Envs                     int
@@ -202,6 +203,8 @@ type NodeView struct {
 	NodeDisk NodeDisk
 	Live     string
 	Tunnels  []TunnelRow
+	// Shell is the Shell tab's status row and terminal slot.
+	Shell NodeShellView
 	// Metrics: the node's live graphs; MemTotal and DiskTotal the newest
 	// sizes, for the chart titles ("" when unknown)
 	Metrics             c.MetricsView
@@ -490,6 +493,9 @@ templ NodeItem(r NodeRow) {
 					<button type="button" hx-get={ r.Open } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push) } class="text-rw-text font-medium hover:underline">{ r.Name }</button>
 				} else {
 					<span class="text-rw-text font-medium">{ r.Name }</span>
+				}
+				if r.Shell && r.Open != "" {
+					<button type="button" hx-get={ r.Open + "?tab=shell" } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push + "&tab=shell") } class="btn btn-ghost btn-sm" aria-label={ "Shell on " + r.Name }>Shell</button>
 				}
 				@c.Chip(r.Role, "")
 				for _, t := range r.Tags {
@@ -814,6 +820,8 @@ templ NodeBody(tab string, v NodeView) {
 			}
 		}
 		switch tab {
+			case "shell":
+				@NodeShellTab(v.Shell)
 			case "metrics":
 				@c.Metrics(v.Metrics) {
 					@c.Chart(v.Metrics, "CPU", "cpu_pct", "used", "pct")
