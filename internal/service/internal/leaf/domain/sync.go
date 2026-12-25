@@ -74,6 +74,7 @@ type lane struct {
 	dropped bool
 	backoff time.Duration
 	wake    chan struct{}
+	push    *sync.Mutex // one per node, shared with the lane that replaces this one
 }
 
 const (
@@ -178,7 +179,7 @@ func (s *Syncer) Drop(node string) {
 		l.dropped, l.has = true, false
 		l.signal()
 		// A new lane in its place: the node stays in Nodes until the next run.
-		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1)}
+		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1), push: l.push}
 	}
 	s.mu.Unlock()
 	if l != nil {
@@ -194,6 +195,8 @@ func (s *Syncer) keep(cfgs map[string]json.RawMessage) {
 		if _, ok := cfgs[n]; !ok {
 			l.dropped, l.has = true, false
 			l.signal()
+			// ponytail: a node that goes and comes back gets a new push lock, so
+			// its old push may overlap the new one. Carry the lock over if it matters.
 			delete(s.nodes, n)
 			changed = true
 		}
@@ -211,7 +214,7 @@ func (s *Syncer) laneFor(node string) *lane {
 	}
 	l := s.nodes[node]
 	if l == nil {
-		l = &lane{wake: make(chan struct{}, 1)}
+		l = &lane{wake: make(chan struct{}, 1), push: new(sync.Mutex)}
 		l.Node = node
 		s.nodes[node] = l
 	}
@@ -273,8 +276,6 @@ func (s *Syncer) offer(node string, gen uint64, cfg json.RawMessage) {
 	l.backoff = 0
 	l.signal()
 	if !l.running {
-		// ponytail: a node dropped and re-added while its old push is in
-		// flight can briefly push twice at once; a per-node mutex if it matters.
 		l.running = true
 		if s.ctx == nil {
 			s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -305,22 +306,28 @@ func (s *Syncer) runLane(ctx context.Context, l *lane) {
 		retry bool // the last push failed and nothing newer arrived
 	)
 	for {
+		// The node's push lock is taken before the dropped check, so a lane
+		// replaced while it waited for the lock sees it and pushes nothing.
+		l.push.Lock()
 		s.mu.Lock()
 		switch {
 		case l.dropped:
 			l.running = false
 			s.mu.Unlock()
+			l.push.Unlock()
 			return
 		case l.has:
 			cfg, gen, l.has = l.cfg, l.gen, false
 		case !retry:
 			l.running = false
 			s.mu.Unlock()
+			l.push.Unlock()
 			return
 		}
 		s.mu.Unlock()
 
 		err := s.PushNode(ctx, l.Node, cfg)
+		l.push.Unlock()
 
 		s.mu.Lock()
 		if l.dropped || ctx.Err() != nil {

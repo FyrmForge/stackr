@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -198,4 +199,35 @@ func TestOfflineWorkerDialTimeout(t *testing.T) {
 	if _, err = (workerDocker{d}).List(ctx, nil); errors.As(err, &nu) {
 		t.Fatalf("the caller gave up: %v", err)
 	}
+}
+
+// hungTransport takes the request and never answers.
+type hungTransport struct{}
+
+func (hungTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// A listing that never answers is a node not reached after 30 s, while the
+// caller's own context still runs. A caller that gives up first is not.
+func TestOfflineWorkerHungListing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d, err := docker.NewRemote("tcp://10.0.0.1:7443", &http.Client{Transport: hungTransport{}})
+		must(t, err)
+		var nu *NodeUnreachableError
+		ctx, cancel := context.WithTimeout(context.Background(), domain.Timeout)
+		defer cancel()
+		start := time.Now()
+		_, err = (workerDocker{d}).List(ctx, nil)
+		if !errors.As(err, &nu) || time.Since(start) != 30*time.Second {
+			t.Fatalf("a listing that hangs: %v after %v", err, time.Since(start))
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err = (workerDocker{d}).List(ctx, nil); errors.As(err, &nu) {
+			t.Fatalf("the caller gave up: %v", err)
+		}
+	})
 }
