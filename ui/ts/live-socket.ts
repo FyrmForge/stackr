@@ -174,6 +174,7 @@ export class Conn {
   wait = 500;
   heard = false; // a message came on this connection: the backoff may reset
   probing = false; // a panel check is out
+  yes = false; // a panel check said yes: one more failed connect must say it again
   timer: unknown = null;
 
   constructor(live: Live, url: string, isLogs = false) {
@@ -220,6 +221,7 @@ export class Conn {
   onOpen(): void {
     this.open = true;
     this.fails = 0;
+    this.yes = false;
     for (const s of this.sources.slice()) if (!s.done) s.subscribe();
   }
 
@@ -264,18 +266,23 @@ export class Conn {
     this.timer = this.live.env.setTimeout(() => this.connect(), backoff(this, this.live.env));
   }
 
-  // Five failures in a row: does the panel answer? Yes means the socket is the problem
-  // (fallback). No, or no answer, means the panel is down: keep retrying, ask at the next failure.
+  // Five failures in a row: does the panel answer? Two yeses with a failed connect between
+  // mean the socket is the problem (fallback). No, or no answer, means the panel is down: keep
+  // retrying, ask at the next failure.
   probe(): void {
     this.probing = true;
     const g = this.gen;
     const answer = (ok: boolean) => {
       this.probing = false;
       if (g === this.gen && !this.open && !this.stopped) {
-        if (ok) this.live.fallback(this);
+        // a yes only proves the sockets are blocked when a connect fails after it
+        if (!ok) this.yes = false;
+        else if (this.yes) this.live.fallback(this);
+        else this.yes = true;
         return;
       }
       // a stale answer: a failure since then has no answer of its own yet
+      this.yes = false;
       if (this.fails >= 5 && this.sock === null && !this.stopped) this.probe();
     };
     this.live.env.alive().then(answer, () => answer(false));

@@ -8,6 +8,7 @@ package tile
 import (
 	"cmp"
 	"context"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,9 @@ func Drawer(v View, body templ.Component) templ.Component {
 	}
 	if v.Live != "" && v.Tab != "terminal" { // the shell session of the Terminal tab is left alone
 		d.Stream = v.Live + "?tab=" + v.Tab
+		if v.Was != "" {
+			d.Stream += "&was=" + url.QueryEscape(v.Was)
+		}
 	}
 	if v.NewDigest != "" || v.OutsideFile {
 		d.Strip = strips(v)
@@ -67,6 +71,7 @@ type View struct {
 	Error    string // a refused action's message
 	Note     string // what an action did ("Saved. A redeploy is queued.")
 	Status   string // a TileBadge word; "" = unknown
+	Was      string // the word drawn: the stream starts from it, so a change since the draw is sent
 	Held     int    // addresses of the tile the proxy holds closed: the header's chip
 	Stopped  bool   // offer Start, not Stop / Restart
 	Paused   bool   // cron: offer Resume

@@ -450,7 +450,7 @@ test("five failed connects: one reload; the next page gives native EventSources,
   const w = world();
   const first = new Live(page(w), URL);
   first.create(SRC);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -464,7 +464,7 @@ test("five failed connects: one reload; the next page gives native EventSources,
   const got: string[] = [];
   src.onopen = () => opens++;
   src.addEventListener("graph", (e: any) => got.push(e.data));
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -486,7 +486,7 @@ test("five failed connects while busy: no reload, native EventSources at once", 
   w.busy = true;
   const live = new Live(page(w), URL);
   live.create(SRC);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -522,6 +522,67 @@ test("panel check that rejects counts as no", async () => {
   w.answer = "reject";
   await fiveDown(w, new Live(page(w), URL));
   assert.deepEqual([w.reloads, w.natives.length, w.asks], [0, 0, 1]);
+});
+
+// n failures in a row on whatever socket was made last, the clock moving on after each
+async function drops(w: World, n: number) {
+  for (let i = 0; i < n; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+}
+
+test("a panel yes alone is not fallback: the next connect succeeds, nothing reloads, streams resubscribe", async () => {
+  for (const busy of [false, true]) {
+    const w = world();
+    w.busy = busy;
+    const src: any = new Live(page(w), URL).create(SRC);
+    await drops(w, 5);
+    assert.deepEqual([w.reloads, w.natives.length], [0, 0], `busy ${busy}: after the yes`);
+    last(w).up();
+    last(w).frame(open(1));
+    assert.equal(subs(last(w)).length, 1, `busy ${busy}: resubscribed`);
+    assert.equal(src.readyState, 1);
+    assert.deepEqual([w.reloads, w.natives.length], [0, 0], `busy ${busy}: after the connect`);
+  }
+});
+
+test("the panel answers yes but sockets keep failing: the second yes falls back, ui and logs sockets", async () => {
+  const w = world();
+  w.busy = true;
+  const live = new Live(page(w), URL);
+  const ui: any = live.create(SRC);
+  await drops(w, 5);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0], "one yes is not enough");
+  await drops(w, 1);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 1], "the second yes falls back");
+  assert.equal(ui.readyState, 0);
+
+  const lw = world();
+  const live2 = new Live(page(lw), URL);
+  const ui2: any = live2.create(SRC);
+  lw.sockets[0].up();
+  lw.sockets[0].frame(open(1));
+  const logs: any = live2.create(LOG);
+  await drops(lw, 5);
+  assert.equal(lw.natives.length, 0, "logs: one yes is not enough");
+  await drops(lw, 1);
+  assert.equal(lw.natives.length, 1, "logs: the second yes falls back");
+  assert.equal(logs.readyState, 0);
+  assert.equal(ui2.readyState, 1, "the ui socket is untouched");
+  assert.equal(lw.reloads, 0);
+});
+
+test("yes, a failed connect, no, yes: no fallback yet", async () => {
+  const w = world();
+  const src: any = new Live(page(w), URL).create(SRC);
+  await drops(w, 5);
+  w.answer = false;
+  await drops(w, 1);
+  w.answer = true;
+  await drops(w, 1);
+  assert.deepEqual([w.reloads, w.natives.length, src.readyState], [0, 0, 0]);
 });
 
 test("while the panel check runs, a further failure starts no second check", async () => {
@@ -867,7 +928,7 @@ test("five failed logs connects: no reload while the ui socket is fine, the log 
   w.sockets[0].up();
   w.sockets[0].frame(open(1));
   const logs: any = live.create(LOG);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);

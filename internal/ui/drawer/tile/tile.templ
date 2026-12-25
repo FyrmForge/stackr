@@ -1496,7 +1496,7 @@ templ domainList(v View, d DomainsView) {
 		// rows: the drawer's stream sends "domains" when the rendered rows change;
 		// an open editor holds the read and it is tried again after (data-poll-retry)
 		if v.Live != "" {
-			<span hidden data-poll-guard="region rows" data-poll-retry="sse:domains" hx-get={ v.Base + "?tab=settings" } hx-trigger="sse:domains" hx-select="#live-domains" hx-select-oob="#live-rename-cuts" hx-target="#live-domains" hx-swap="morph"></span>
+			<span hidden data-poll-guard="region rows dirty-drawer" data-poll-retry="sse:domains" hx-get={ v.Base + "?tab=settings" } hx-trigger="sse:domains" hx-select="#live-domains" hx-select-oob="#live-rename-cuts" hx-target="#live-domains" hx-swap="morph"></span>
 		}
 		@domainRowsList(v, d)
 	</div>

@@ -7,6 +7,7 @@ package instance
 import (
 	"hash/fnv"
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type View struct {
 	Base               string // the drawer URL: tabs add ?tab=, actions add /<verb>
 	Tab                string
 	Status             string // a TileBadge word
+	Was                string // the word drawn: the stream starts from it, so a change since the draw is sent
 	Running            bool   // offer Stop, not Deploy (v0 dbActions)
 	ReadOnly           bool   // the viewer may not write: no Deploy, Stop, pairs or delete
 	Location, EnvColor string
@@ -81,6 +83,9 @@ func Drawer(v View, body templ.Component) templ.Component {
 	}
 	if v.Live != "" {
 		d.Stream = v.Live + "?tab=" + v.Tab
+		if v.Was != "" {
+			d.Stream += "&was=" + url.QueryEscape(v.Was)
+		}
 	}
 	return c.Drawer(d, body)
 }

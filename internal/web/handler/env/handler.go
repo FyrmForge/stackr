@@ -582,6 +582,7 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		Base:     render.EnvURL(c) + "/-/instances/" + t.Slug,
 		Tab:      instance.Tab(tab),
 		Status:   st.Word,
+		Was:      st.Word,
 		Running:  st.Word == "running",
 		ReadOnly: !can(c, s, "tile.write"),
 		Location: s.Stack.Name + " / " + s.Env.Name,

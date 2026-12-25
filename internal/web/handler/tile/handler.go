@@ -150,6 +150,7 @@ func (h *handler) view(c *echo.Context, tab string) (ui.View, head, error) {
 		Terminal: canShell(c, s),
 		ReadOnly: !can(c, "tile.write"),
 		Status:   st.Word,
+		Was:      statusWord(st),
 		Held:     h.orch.HeldCount(t.ID),
 		Stopped:  st.Word == "stopped",
 		Paused:   t.Paused,

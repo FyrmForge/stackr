@@ -102,6 +102,7 @@ export class Conn {
     wait = 500;
     heard = false;
     probing = false;
+    yes = false;
     timer = null;
     constructor(live, url, isLogs = false) {
         this.live = live;
@@ -148,6 +149,7 @@ export class Conn {
     onOpen() {
         this.open = true;
         this.fails = 0;
+        this.yes = false;
         for (const s of this.sources.slice())
             if (!s.done)
                 s.subscribe();
@@ -207,10 +209,15 @@ export class Conn {
         const answer = (ok) => {
             this.probing = false;
             if (g === this.gen && !this.open && !this.stopped) {
-                if (ok)
+                if (!ok)
+                    this.yes = false;
+                else if (this.yes)
                     this.live.fallback(this);
+                else
+                    this.yes = true;
                 return;
             }
+            this.yes = false;
             if (this.fails >= 5 && this.sock === null && !this.stopped)
                 this.probe();
         };

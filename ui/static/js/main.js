@@ -198,9 +198,9 @@ document.addEventListener('htmx:sseOpen', function (evt) {
 });
 
 // Live regions that hold one stream each ([data-stream]: the header's problem
-// banner, Overview's tab) are connected only while the tab is visible. A
-// browser allows 6 connections per host over HTTP/1.1, and a few background
-// tabs would use them all. Hidden: the stream is closed and sse-connect taken
+// banner, Overview's tab) are connected only while the tab is visible, so a
+// background tab costs no reads. With STACKR_LIVE=sse it also saves
+// connections: a browser allows 6 per host over HTTP/1.1. Hidden: the stream is closed and sse-connect taken
 // off. Visible again: the attribute is back and htmx processes the element
 // anew, so the sse extension opens a fresh stream, which sends the current
 // state at connect. The extension's own reconnect after an error is left alone
