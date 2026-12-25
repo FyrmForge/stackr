@@ -126,20 +126,22 @@ func (o *Orchestrator) takeTicket(ticket, sessionID, userID, nodeID string) erro
 }
 
 // shellCoolingOff is true when the user's password was set, changed or reset,
-// or the user was made admin, within the last 24 hours. An error means the
-// log could not be read; the caller fails closed.
+// the user was made admin, or the account was turned back on, within the last
+// 24 hours. A removed admin and a disable do not hold. An error means the log
+// could not be read; the caller fails closed.
 func (o *Orchestrator) shellCoolingOff(ctx context.Context, userID string) (bool, error) {
 	since := time.Now().Add(-shellCoolOff)
 	log := securitylog.New(o.store.SecurityEvents)
-	for _, action := range []string{securitylog.PasswordSet, securitylog.PasswordChange, securitylog.PasswordReset, securitylog.UserAdmin} {
+	for _, action := range []string{securitylog.PasswordSet, securitylog.PasswordChange, securitylog.PasswordReset, securitylog.UserAdmin, securitylog.UserEnable} {
 		rows, err := log.List(ctx, store.SecurityFilter{Action: action, TargetKind: "user", TargetID: userID, Since: since})
 		if err != nil {
 			return false, err
 		}
 		for _, r := range rows {
-			if r.Action != securitylog.UserAdmin || r.Detail == adminGranted {
-				return true, nil
+			if r.Action == securitylog.UserAdmin && r.Detail != adminGranted {
+				continue
 			}
+			return true, nil
 		}
 	}
 	return false, nil

@@ -82,6 +82,8 @@ const (
 	NodeShellClose       = "node.shell_close"       // a node shell ended (detail: shell id, duration, exit code, reason)
 	NodeShellSetting     = "node.shell_setting"     // the node shell switch really changed (detail: on or off, panel or server file)
 	UserAdmin            = "user.admin"             // a user was made or unmade admin (detail: granted or removed)
+	UserEnable           = "user.enable"            // a user's account was turned back on
+	UserDisable          = "user.disable"           // a user's account was turned off
 )
 
 // Event is what a caller records; Append stamps the id and time.

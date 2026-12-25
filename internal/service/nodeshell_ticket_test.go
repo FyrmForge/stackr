@@ -155,7 +155,7 @@ func TestNodeShellCoolingOff(t *testing.T) {
 			must(t, w.orch.SetPassword(ctx, id, "new password 2"))
 		}, true},
 		{"password changed now", func(t *testing.T, w *world, id string) {
-			must(t, w.orch.ChangePassword(ctx, id, adminPW, "new password 2", pwMeta))
+			must(t, w.orch.ChangePassword(ctx, id, "sess-1", adminPW, "new password 2", pwMeta))
 		}, true},
 		{"password reset an hour ago", func(t *testing.T, w *world, id string) {
 			row(w, id, securitylog.PasswordReset, "", time.Hour)
@@ -168,6 +168,15 @@ func TestNodeShellCoolingOff(t *testing.T) {
 		}, false},
 		{"another user's password set now", func(t *testing.T, w *world, id string) {
 			row(w, uuid.NewString(), securitylog.PasswordSet, "", 0)
+		}, false},
+		{"enabled again an hour ago", func(t *testing.T, w *world, id string) {
+			row(w, id, "user.enable", "", time.Hour)
+		}, true},
+		{"disabled an hour ago", func(t *testing.T, w *world, id string) {
+			row(w, id, "user.disable", "", time.Hour)
+		}, false},
+		{"enabled 25 hours ago", func(t *testing.T, w *world, id string) {
+			row(w, id, "user.enable", "", 25*time.Hour)
 		}, false},
 		{"admin removed an hour ago", func(t *testing.T, w *world, id string) {
 			row(w, id, securitylog.UserAdmin, adminRemoved, time.Hour)
@@ -441,5 +450,39 @@ func TestNodeShellTicketStateAgrees(t *testing.T) {
 				t.Errorf("ticket err = %v, want reason %q", err, c.reason)
 			}
 		})
+	}
+}
+
+// An admin who was disabled and enabled again is held for a day, with the
+// right password.
+// Fails first: no enable row was written, so the shell was not held.
+func TestNodeShellHeldAfterDisableThenEnable(t *testing.T) {
+	t.Parallel()
+	w, by := shellWorld(t)
+	ctx := context.Background()
+	two, err := w.orch.users.Register(ctx, "two@x.test", pwHash(t, adminPW), "Two")
+	must(t, err)
+	must(t, w.orch.SetAdmin(ctx, two.ID, true)) // a second admin, so the first may be disabled
+	must(t, w.orch.DisableUser(ctx, by.User.ID))
+	must(t, w.orch.EnableUser(ctx, by.User.ID))
+	tk, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta)
+	if !refusedAs(err, ShellCoolingOff) || tk != "" {
+		t.Fatalf("err = %v, want cooling off", err)
+	}
+}
+
+// Enabling an account that is already on writes no row and holds nothing.
+// Fails first: this is the no-op case of the rule, it passes today unless
+// the row is written unconditionally; kept as the guard for that rule.
+func TestEnableOfActiveAdminWritesNoHold(t *testing.T) {
+	t.Parallel()
+	w, by := shellWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.EnableUser(ctx, by.User.ID))
+	if n := count(t, w, `SELECT COUNT(*) FROM security_events WHERE action = ?`, "user.enable"); n != 0 {
+		t.Fatalf("user.enable rows = %d, want 0", n)
+	}
+	if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); err != nil {
+		t.Fatalf("ticket after a no-op enable: %v", err)
 	}
 }

@@ -38,6 +38,8 @@ var securityActions = []struct{ Key, Label string }{
 	{"node.shell_close", "node shell closed"},
 	{"node.shell_setting", "node shell setting changed"},
 	{"user.admin", "admin rights changed"},
+	{"user.enable", "user enabled"},
+	{"user.disable", "user disabled"},
 	{"grant.approve", "host access approved"},
 	{"grant.revoke", "host access revoked"},
 	{"grant.fwd_cut", "forward auth approvals cut"},

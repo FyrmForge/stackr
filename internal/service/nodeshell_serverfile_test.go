@@ -51,7 +51,7 @@ func TestServerFileNodeShellTakesTrueOrFalseOnly(t *testing.T) {
 func TestServerFileNodeShellNullConverges(t *testing.T) {
 	ctx := context.Background()
 	r := newFileRig(t)
-	if err := r.env.Orch.SetSetting(ctx, "node_shell", "true"); err != nil {
+	if err := r.env.Store.Settings.Set(ctx, "node_shell", "true"); err != nil {
 		t.Fatal(err)
 	}
 	file := []byte("version: 1\nsettings:\n  node_shell:\n")

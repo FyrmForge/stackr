@@ -39,7 +39,7 @@ func shellAdmin(t *testing.T, s *webtest.Site) string {
 // setShell writes the node shell switch through the Nodes section form.
 func setShell(t *testing.T, s *webtest.Site, root, on string) {
 	t.Helper()
-	if rec := s.As(t, root, "POST", "/-/admin/settings/nodes", url.Values{"node_shell": {on}}); rec.Code != http.StatusOK {
+	if rec := s.As(t, root, "POST", "/-/admin/settings/nodes", url.Values{"node_shell": {on}, "password": {shellPW}}); rec.Code != http.StatusOK {
 		t.Fatalf("switch = %d\n%s", rec.Code, rec.Body)
 	}
 }

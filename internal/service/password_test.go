@@ -107,18 +107,18 @@ func TestChangePasswordWeakNewCostsNoSlot(t *testing.T) {
 	w, adm := secWorld(t)
 	ctx := context.Background()
 	for range 10 {
-		err := w.orch.ChangePassword(ctx, adm.User.ID, adminPW, "short", pwMeta)
+		err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-1", adminPW, "short", pwMeta)
 		if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "password" || limited(err) {
 			t.Fatalf("weak new password: err = %v", err)
 		}
 	}
 	for i := range 5 {
-		err := w.orch.ChangePassword(ctx, adm.User.ID, "wrong", "a new long password", pwMeta)
+		err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-1", "wrong", "a new long password", pwMeta)
 		if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "current_password" || limited(err) {
 			t.Fatalf("wrong current %d: err = %v", i+1, err)
 		}
 	}
-	if err := w.orch.ChangePassword(ctx, adm.User.ID, "wrong", "a new long password", pwMeta); !limited(err) {
+	if err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-1", "wrong", "a new long password", pwMeta); !limited(err) {
 		t.Fatalf("sixth wrong current: err = %v, want limited", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestChangePasswordNeedsItsRow(t *testing.T) {
 	ctx := store.WithActor(context.Background(), adm.User.ID, "")
 	before := adm.User.PasswordHash
 	breakAudit(t, w)
-	if err := w.orch.ChangePassword(ctx, adm.User.ID, adminPW, "a new long password", pwMeta); err == nil {
+	if err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-1", adminPW, "a new long password", pwMeta); err == nil {
 		t.Fatal("the change passed with a broken log")
 	}
 	if u, _ := w.orch.users.Get(ctx, adm.User.ID); u.PasswordHash != before {
@@ -229,5 +229,95 @@ func TestPasswordRefusedRowSurvivesAHangUp(t *testing.T) {
 	must(t, err)
 	if len(es) != 1 {
 		t.Fatalf("rows = %d, want 1", len(es))
+	}
+}
+
+// Bad change-password tries in one panel session do not lock another session
+// or the recovery key prompt; only the same session is held.
+// Fails first: every change-password try shared the user's window.
+func TestChangePasswordLimitIsPerSession(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := context.Background()
+	for range 5 {
+		_ = w.orch.ChangePassword(ctx, adm.User.ID, "sess-a", "wrong", "a new long password", pwMeta)
+	}
+	if err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-a", "wrong", "a new long password", pwMeta); !limited(err) {
+		t.Fatalf("sixth try in session a: err = %v, want limited", err)
+	}
+	err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-b", "wrong", "a new long password", pwMeta)
+	if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "current_password" || limited(err) {
+		t.Fatalf("session b: err = %v, want a wrong current password", err)
+	}
+	if err := w.orch.checkPassword(ctx, adm.User.ID, adminPW, "show recovery key", pwMeta); err != nil {
+		t.Fatalf("recovery key prompt: err = %v", err)
+	}
+}
+
+// The API passes no session, so every key of a user shares one change
+// password bucket: five bad tries over two keys block a third key.
+// Fails first: the same bucket also held session a's prompt, not only the keys.
+func TestChangePasswordAPIKeysShareOneBucket(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := context.Background()
+	for range 3 {
+		_ = w.orch.ChangePassword(ctx, adm.User.ID, "", "wrong", "a new long password", pwMeta) // key one
+	}
+	for range 2 {
+		_ = w.orch.ChangePassword(ctx, adm.User.ID, "", "wrong", "a new long password", pwMeta) // key two
+	}
+	if err := w.orch.ChangePassword(ctx, adm.User.ID, "", "wrong", "a new long password", pwMeta); !limited(err) {
+		t.Fatalf("third key: err = %v, want limited", err)
+	}
+	err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-a", "wrong", "a new long password", pwMeta)
+	if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "current_password" || limited(err) {
+		t.Fatalf("panel session: err = %v, want a wrong current password", err)
+	}
+}
+
+// Bad recovery key tries do not lock change password for the session.
+// Fails first: both prompts shared the user's window.
+func TestBadRecoveryTriesDoNotBlockChangePassword(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := context.Background()
+	for range 5 {
+		_ = w.orch.checkPassword(ctx, adm.User.ID, "wrong", "show recovery key", pwMeta)
+	}
+	if err := w.orch.ChangePassword(ctx, adm.User.ID, "sess-a", adminPW, "a new long password", pwMeta); err != nil {
+		t.Fatalf("change password after bad recovery tries: err = %v", err)
+	}
+}
+
+// A window that ended leaves the map when a new window starts, so the map
+// holds the users with a live window and nothing else.
+// Fails first: the expired entry stayed in the map.
+func TestPasswordExpiredWindowsAreDropped(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var p pwTries
+		p.take("a")
+		time.Sleep(passwordWindow + time.Second)
+		p.take("b")
+		if len(p.m) != 1 {
+			t.Fatalf("windows held = %d, want 1 (only b)", len(p.m))
+		}
+	})
+}
+
+// The password change row names the address and the agent of the request.
+// Fails first: the row had neither.
+func TestPasswordSetAndChangeRowsKeepAddress(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := store.WithActor(context.Background(), adm.User.ID, "")
+	must(t, w.orch.ChangePassword(ctx, adm.User.ID, "sess-a", adminPW, "a new long password", pwMeta))
+	if e := one(t, w, "password.change"); e.IP != pwMeta.IP || e.UserAgent != pwMeta.UserAgent {
+		t.Errorf("password.change row ip %q agent %q, want %q %q", e.IP, e.UserAgent, pwMeta.IP, pwMeta.UserAgent)
+	}
+	must(t, w.orch.SetPassword(WithMeta(ctx, pwMeta), adm.User.ID, "another long password"))
+	if e := one(t, w, "password.set"); e.IP != pwMeta.IP || e.UserAgent != pwMeta.UserAgent {
+		t.Errorf("password.set row ip %q agent %q, want %q %q", e.IP, e.UserAgent, pwMeta.IP, pwMeta.UserAgent)
 	}
 }

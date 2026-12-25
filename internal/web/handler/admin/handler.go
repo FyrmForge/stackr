@@ -915,9 +915,15 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 	if from, _, ok := strings.Cut(f.Get("confirm_root"), ">"); ok && from != "" {
 		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
 	}
+	if form == "nodes" {
+		ctx = service.WithPassword(ctx, f.Get("password")) // turning node shells on checks it
+	}
 	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
+	}
+	if bad, ok := errs.IsInvalid(actErr); ok && bad.Field == "password" && form == "nodes" {
+		return h.nodeShellAsk(c, f, actErr)
 	}
 	if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
 		// the root domain move opens private sites: the form draws again as typed, with the one yes
@@ -993,8 +999,26 @@ func heldOf(v comp.SettingsFormView) string {
 	return ""
 }
 
+// nodeShellAsk is the form as stored (off) with the password dialog open. Only
+// a password that was sent gets the refusal under it.
+func (h *handler) nodeShellAsk(c *echo.Context, f url.Values, refused error) error {
+	v, err := h.settings(c, "nodes", nil)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	msg := ""
+	if f.Has("password") {
+		msg, _ = render.Refused(refused)
+	}
+	slot := ui.NodeShellAsk(ui.Base+"/settings/nodes?node_shell=true", msg)
+	return respond.HTML(c, http.StatusUnprocessableEntity, templ.Join(comp.SettingsForm(v), slot))
+}
+
 // formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
 func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+	if form == "nodes" {
+		return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.NodeShellAsk("", "")))
+	}
 	if form != "domains" {
 		return respond.HTML(c, status, comp.SettingsForm(v))
 	}

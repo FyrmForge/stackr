@@ -181,14 +181,14 @@ func TestAdminInternetRow(t *testing.T) {
 // The node shell switch's row reads in words on the security log.
 func TestSecurityLogNodeShellSetting(t *testing.T) {
 	s := webtest.New(t)
-	root := s.Session(t, s.User(t, "root@x.test", true))
+	uid, root := shellAdminUser(t, s)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	must(s.Orch.SetSetting(t.Context(), "node_shell", "true"))
+	must(s.Orch.SetSetting(service.WithPassword(service.WithActor(t.Context(), uid, ""), shellPW), "node_shell", "true"))
 	b := s.As(t, root, "GET", "/-/admin/security-log", nil).Body.String()
 	for _, x := range []string{"node shell setting changed", "on, panel"} {
 		if !strings.Contains(b, x) {

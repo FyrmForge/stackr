@@ -8,6 +8,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/auth"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -31,6 +32,39 @@ func WithMeta(ctx context.Context, m RequestMeta) context.Context {
 func metaFrom(ctx context.Context) RequestMeta {
 	m, _ := ctx.Value(metaKey{}).(RequestMeta)
 	return m
+}
+
+type passwordKey struct{}
+
+// WithPassword puts the password a panel prompt was answered with in ctx. Only
+// the node shell switch reads it: a save that turns the shell on checks it.
+func WithPassword(ctx context.Context, pw string) context.Context {
+	return context.WithValue(ctx, passwordKey{}, pw)
+}
+
+// checkNodeShellOn is the password a save needs to turn the node shell on from
+// off. A server file is approved already, and off or on already needs nothing.
+// An API key cannot switch it on, and a panel save proves the admin's password.
+func (o *Orchestrator) checkNodeShellOn(ctx context.Context, raw string) error {
+	if !nodeShellOn(raw) || ctx.Value(serverFileKey{}) != nil {
+		return nil
+	}
+	was, err := o.settings.Get(ctx, "node_shell")
+	if err != nil || nodeShellOn(was) {
+		return err
+	}
+	user, key := store.ActorFrom(ctx)
+	switch {
+	case key != "":
+		return errs.Invalidf("node_shell", "An API key cannot switch node shells on. Do it in the panel.")
+	case user == "":
+		return errs.Refusedf("Only a signed in admin can switch node shells on.")
+	}
+	pw, _ := ctx.Value(passwordKey{}).(string)
+	if pw == "" {
+		return errs.Invalid{Field: "password", Msg: "Enter your password."}
+	}
+	return o.checkPassword(ctx, user, pw, "node shell setting", metaFrom(ctx))
 }
 
 // agent is the user agent, clipped for the audit log.

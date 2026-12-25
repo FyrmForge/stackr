@@ -44,11 +44,17 @@ type (
 
 func (o *Orchestrator) Users(ctx context.Context) ([]User, error) { return o.users.List(ctx) }
 
-// ChangePassword is the user's own change. The current password goes through
-// the shared limit; the row commits with the change or the change does not happen.
-func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string, meta RequestMeta) error {
+// ChangePassword is the user's own change. The current password has its own
+// limit: one per panel session (sessionID), and one for every API key of the
+// user when sessionID is "". The row commits with the change or the change
+// does not happen.
+func (o *Orchestrator) ChangePassword(ctx context.Context, userID, sessionID, current, next string, meta RequestMeta) error {
+	limit := userID + "/key"
+	if sessionID != "" {
+		limit = userID + "/" + sessionID
+	}
 	var old, hash string
-	err := o.guardPassword(ctx, userID, "change password", "current_password", meta, func() (err error) {
+	err := o.guardPasswordKey(ctx, limit, userID, "change password", "current_password", meta, func() (err error) {
 		old, hash, err = o.users.HashChange(ctx, userID, current, next)
 		return err
 	})
@@ -65,6 +71,7 @@ func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next
 		}
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.PasswordChange, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
 		})
 	})
 	if err != nil {
@@ -97,6 +104,7 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 		return err
 	}
 	by, key := store.ActorFrom(ctx)
+	meta := metaFrom(ctx)
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, userID, hash); err != nil {
 			return err
@@ -106,6 +114,7 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 		}
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.PasswordSet, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
 		})
 	})
 	if err != nil {
@@ -585,6 +594,9 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 		if err := o.checkRootDomain(ctx, raw); err != nil {
 			return err
 		}
+	}
+	if key == "node_shell" {
+		return o.checkNodeShellOn(ctx, raw)
 	}
 	return nil
 }

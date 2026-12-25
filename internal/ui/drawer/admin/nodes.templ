@@ -591,6 +591,7 @@ templ Nodes(v NodesView) {
 			if v.Knobs != nil {
 				<div class="mb-4">
 					@c.SettingsForm(*v.Knobs)
+					<div id="node-shell-ask"></div>
 				</div>
 			}
 			<ul class="space-y-3">
@@ -1570,4 +1571,21 @@ templ joinCommand(oneLine, twoStep string) {
 		<pre class="rounded bg-rw-inset px-3 py-2 text-xs font-mono whitespace-pre-wrap break-all select-all" hx-history="false">{ twoStep }</pre>
 		<button type="button" data-copy={ twoStep } hx-history="false" class="btn btn-ghost btn-sm">Copy</button>
 	}
+}
+
+// NodeShellAsk is the password dialog for turning node shells on, swapped in
+// under the form; action "" empties the slot.
+templ NodeShellAsk(action, errMsg string) {
+	<div id="node-shell-ask" hx-swap-oob="true">
+		if action != "" {
+			{{ d := keyAsk{
+				ID: "node-shell-switch", Button: "Turn on", Title: "Turn on node shells?", Submit: "Turn on",
+				Warning: "Server admins can then open a root shell on every node.",
+				Action: action, Target: "#admin-nodes", Error: errMsg, Open: true, Abort: true,
+			} }}
+			@keyDialog(d) {
+				@passwordForm(d)
+			}
+		}
+	</div>
 }

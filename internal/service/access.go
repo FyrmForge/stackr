@@ -135,13 +135,39 @@ func (o *Orchestrator) Resolve(ctx context.Context, org, stack, env, tile string
 // DisableUser turns the account off and closes all its access (B16).
 func (o *Orchestrator) DisableUser(ctx context.Context, userID string) error {
 	defer o.accessChanged(userID) // also on an error: the row may have changed
-	return o.users.SetActive(ctx, userID, false)
+	return o.setActive(ctx, userID, false)
 }
 
 // EnableUser turns the account back on. Only the flag returns: the sessions
 // and keys DisableUser closed stay closed.
 func (o *Orchestrator) EnableUser(ctx context.Context, userID string) error {
-	return o.users.SetActive(ctx, userID, true)
+	return o.setActive(ctx, userID, true)
+}
+
+// setActive flips the flag and its row in one transaction, as SetAdmin does.
+// A repeat of the same change writes no row. The node shell's hold reads the
+// enable rows.
+func (o *Orchestrator) setActive(ctx context.Context, userID string, active bool) error {
+	by, key := store.ActorFrom(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		users := user.New(tx.Users, tx.Sessions, tx.APIKeys)
+		u, err := users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if err := users.SetActive(ctx, userID, active); err != nil || u.Active == active {
+			return err
+		}
+		action := securitylog.UserDisable
+		if active {
+			action = securitylog.UserEnable
+		}
+		meta := metaFrom(ctx)
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: action, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
+	})
 }
 
 // SetAdmin grants or takes the stackr admin role. Taking it closes the

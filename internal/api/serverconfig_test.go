@@ -87,3 +87,16 @@ func TestSettingRefusesServerConfigKnobs(t *testing.T) {
 		t.Errorf("PUT cleanup_schedule = %d %s", code, out)
 	}
 }
+
+// An admin key cannot switch the node shell on: the panel's password is the
+// step-up, and a key has none. Switching it off is still allowed.
+func TestSettingNodeShellOnNeedsThePanel(t *testing.T) {
+	w := newWorld(t)
+	code, out := w.do(t, w.admin, "PUT", "/admin/settings/node_shell", `{"value":"true"}`)
+	if code < 400 || !strings.Contains(out, "Do it in the panel") {
+		t.Errorf("PUT node_shell true with a key = %d %s, want a refusal to use the panel", code, out)
+	}
+	if code, out := w.do(t, w.admin, "PUT", "/admin/settings/node_shell", `{"value":"false"}`); code != 204 && code != 200 {
+		t.Errorf("PUT node_shell false with a key = %d %s", code, out)
+	}
+}

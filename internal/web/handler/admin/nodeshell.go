@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/FyrmForge/hamr/pkg/auth"
-	hctx "github.com/FyrmForge/hamr/pkg/ctx"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
 
@@ -75,7 +73,7 @@ func (h *handler) nodeShellOpen(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	tk, err := h.orch.NodeShellTicket(ctx, middleware.Principal(c), sessionID(c), d.ID, c.FormValue("password"),
+	tk, err := h.orch.NodeShellTicket(ctx, middleware.Principal(c), middleware.SessionID(c), d.ID, c.FormValue("password"),
 		service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()})
 	if err != nil {
 		msg, ok := render.Refused(err)
@@ -95,15 +93,6 @@ func (h *handler) nodeShellOpen(c *echo.Context) error {
 	return respond.HTML(c, http.StatusOK, ui.NodeShellAnswer(v))
 }
 
-// sessionID is the browser session a ticket is bound to.
-func sessionID(c *echo.Context) string {
-	s, _ := hctx.GetAs[*auth.Session](c, hctx.SessionKey)
-	if s == nil {
-		return ""
-	}
-	return s.ID
-}
-
 // nodeShellSocket is GET /-/admin/nodes/:node/terminal, the shell's socket.
 // The origin and the access are checked before the upgrade; the shell opens
 // on the first frame, and anything after the upgrade ends with an exit frame.
@@ -117,7 +106,7 @@ func (h *handler) nodeShellSocket(c *echo.Context) error {
 	}
 	defer release()
 	// Open runs after the upgrade and must not touch c: it gets copies.
-	by, sid, node := middleware.Principal(c), sessionID(c), c.Param("node")
+	by, sid, node := middleware.Principal(c), middleware.SessionID(c), c.Param("node")
 	meta := service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()}
 	return stream.Terminal(c, stream.TermOptions{
 		Idle: 15 * time.Minute,

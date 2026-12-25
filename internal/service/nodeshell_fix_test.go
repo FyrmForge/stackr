@@ -120,6 +120,12 @@ func TestNodeShellChecksAgainAfterRecheck(t *testing.T) {
 			if sess != nil || !refusedAs(err, c.reason) {
 				t.Fatalf("sess = %v, err = %v; want reason %q", sess, err, c.reason)
 			}
+			var sr ShellRefusal
+			if errors.As(err, &sr) {
+				if _, nested := sr.Err.(ShellRefusal); nested {
+					t.Errorf("the refusal wraps another refusal: %v", sr.Err)
+				}
+			}
 			if n := callCount(w, "ExecTTY", ""); n != 0 {
 				t.Errorf("ExecTTY calls = %d, want 0", n)
 			}
@@ -399,7 +405,7 @@ func TestNodeShellOffRowSurvivesHangUp(t *testing.T) {
 func TestSettingAndAdminRowsCarryTheCaller(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
-	ctx := WithMeta(WithActor(context.Background(), by.User.ID, ""), pwMeta)
+	ctx := WithPassword(WithMeta(WithActor(context.Background(), by.User.ID, ""), pwMeta), adminPW)
 	must(t, w.orch.SetSetting(ctx, "node_shell", "false"))
 	must(t, w.orch.SetSetting(ctx, "node_shell", "true"))
 	other, err := w.orch.users.Register(ctx, "two@x.test", pwHash(t, adminPW), "Two")
@@ -491,13 +497,14 @@ func TestPasswordSlotIsNotRefundedAcrossWindows(t *testing.T) {
 func TestNodeShellSettingTakesTrueOrFalseOnly(t *testing.T) {
 	t.Parallel()
 	w, _ := secWorld(t)
+	ctx := withServerFile(context.Background()) // the one way on without a password
 	for _, v := range []string{"TRUE", "True", "1", "t", " true", "false ", "0"} {
-		if err := w.orch.SetSetting(context.Background(), "node_shell", v); err == nil {
+		if err := w.orch.SetSetting(ctx, "node_shell", v); err == nil {
 			t.Errorf("SetSetting(%q) passed", v)
 		}
 	}
 	for _, v := range []string{"true", "false", ""} {
-		must(t, w.orch.SetSetting(context.Background(), "node_shell", v))
+		must(t, w.orch.SetSetting(ctx, "node_shell", v))
 	}
 }
 
@@ -569,25 +576,39 @@ func TestNodeShellRowSurvivesHangUp(t *testing.T) {
 	}
 }
 
-// The helper gives up once the panel has not touched it for 90 seconds. The
-// loop runs for real, against a stat that answers an age.
+// The helper gives up after 18 missed 5 second rounds in a row (90 seconds)
+// or after 5760 rounds (8 hours). The loop runs for real, with its numbers cut
+// down: 0.05 second rounds, 3 missed, 3 rounds for the cap.
 func TestNodeShellHelperGivesUpAfter90Seconds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		age  string
-		ends bool
-	}{{"80", false}, {"100", true}} {
-		t.Run(c.age, func(t *testing.T) {
+		name   string
+		touch  bool
+		rounds string
+		ends   bool
+	}{
+		{"no touch gives up", false, "5760", true},
+		{"touched but at the cap", true, "3", true},
+		{"touched and under the cap", true, "5760", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			must(t, os.WriteFile(filepath.Join(dir, "stat"), []byte("#!/bin/sh\necho $(( $(date +%s) - "+c.age+" ))\n"), 0o700))
+			beat := filepath.Join(dir, "beat")
+			loop := strings.NewReplacer(shellBeatFile, beat, "sleep 5", "sleep 0.05", "-lt 18", "-lt 3", "-lt 5760", "-lt "+c.rounds).Replace(shellBeatLoop)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "sh", "-c", strings.ReplaceAll(shellBeatLoop, shellBeatFile, filepath.Join(dir, "beat")))
-			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
-			err := cmd.Run()
+			if c.touch { // the panel's touch, every 10 ms
+				go func() {
+					for ctx.Err() == nil {
+						_ = os.WriteFile(beat, nil, 0o600)
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+			err := exec.CommandContext(ctx, "sh", "-c", loop).Run()
 			if ended := ctx.Err() == nil; ended != c.ends {
-				t.Errorf("age %ss: ended = %v (%v), want %v", c.age, ended, err, c.ends)
+				t.Errorf("ended = %v (%v), want %v", ended, err, c.ends)
 			}
 		})
 	}
@@ -624,4 +645,96 @@ func TestNodeShellRevokeIsNotClientLeft(t *testing.T) {
 			t.Errorf("refused rows = %+v", es)
 		}
 	})
+}
+
+// A helper that will not come off is tried again in the background, and the
+// close row says so until it is gone. A removal that works the first time
+// leaves the row as it is.
+func TestNodeShellFinishRetriesARemoval(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		fail bool
+	}{{"removal fails once", true}, {"removal works", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellDockerWorld(t, withShellPace(shellPace{retry: 20 * time.Millisecond}))
+			sess, err := openShell(t, w, by, "w1", nil, nil)
+			must(t, err)
+			if c.fail {
+				w.fake.Err = map[string]error{"StopRemove": errors.New("busy")}
+			}
+			sess.Finish("test")
+			wantRows, want := 0, 1 // a removal that fails once is tried again
+			if c.fail {
+				wantRows, want = 1, 2
+			}
+			if got := closeRows(t, w, "helper not removed"); got != wantRows {
+				t.Fatalf("close rows saying the helper is not removed = %d, want %d", got, wantRows)
+			}
+			if c.fail {
+				w.fake.Edit(func() { delete(w.fake.Err, "StopRemove") }) // the retry works
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for callCount(w, "StopRemove", "stackr-shell-") < want && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(100 * time.Millisecond) // a further try would show here
+			if n := callCount(w, "StopRemove", "stackr-shell-"); n != want {
+				t.Errorf("removals = %d, want %d", n, want)
+			}
+		})
+	}
+}
+
+// Boot closes an open row however old it is, and says the duration is at most
+// that long.
+func TestNodeShellReconcileClosesAnOldRow(t *testing.T) {
+	t.Parallel()
+	w, _ := shellWorld(t)
+	ctx := context.Background()
+	// security_events is append only, so the old row goes in by hand
+	_, err := w.orch.db.Exec(`INSERT INTO security_events (id, at, action, target_kind, target_id, detail) VALUES ('old-row', ?, ?, 'node', 'w1', 'old2, w1')`,
+		time.Now().Add(-20*time.Hour), securitylog.NodeShellOpen)
+	must(t, err)
+	must(t, w.orch.reconcileShells(ctx))
+	if n := closeRows(t, w, "old2, at most 20h"); n != 1 {
+		t.Errorf("close rows for the 20 hour old row = %d, want 1: %+v", n, events(t, w, securitylog.NodeShellClose))
+	}
+}
+
+// The checks can fail to read with the client still there: one refused row
+// with start failed, and the plain refusal, not the database error.
+func TestNodeShellChecksReadFailIsStartFailed(t *testing.T) {
+	t.Parallel()
+	var armed atomic.Bool
+	w, by := shellDockerWorld(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
+		return failingSettings{SettingStore: s, armed: &armed}
+	}))
+	tk, err := w.orch.NodeShellTicket(context.Background(), by, "sess-1", "w1", adminPW, pwMeta)
+	must(t, err)
+	armed.Store(true)
+	_, err = w.orch.NodeShell(context.Background(), by, "sess-1", "w1", tk, pwMeta, io.Discard, nil)
+	if !refusedAs(err, ShellStartFailed) || err.Error() != "The shell could not start on this node." {
+		t.Fatalf("err = %v, want %q with the plain message", err, ShellStartFailed)
+	}
+	if n := shellRefusedRows(t, w); n != 1 {
+		t.Errorf("refused rows = %d, want 1", n)
+	}
+	if n := len(events(t, w, securitylog.NodeShellOpen)); n != 0 {
+		t.Errorf("open rows = %d, want 0", n)
+	}
+}
+
+// failingSettings fails every read of the node shell switch once armed.
+type failingSettings struct {
+	store.SettingStore
+	armed *atomic.Bool
+}
+
+func (f failingSettings) Get(ctx context.Context, k string) (string, bool, error) {
+	if k == "node_shell" && f.armed.Load() {
+		return "", false, errors.New("settings read failed")
+	}
+	return f.SettingStore.Get(ctx, k)
 }
