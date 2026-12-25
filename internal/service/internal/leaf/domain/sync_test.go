@@ -491,3 +491,40 @@ func TestLaneWakeSkipsBackoff(t *testing.T) {
 		s.Wake("none")
 	})
 }
+
+// A build that built nothing keeps every lane, is not "pushed", and is retried.
+func TestSyncNothingBuiltKeepsLanes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var builds, after int
+		broken := false
+		s := &domain.Syncer{
+			BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+				builds++
+				if broken {
+					return nil, errors.New("no database")
+				}
+				return map[string]json.RawMessage{"w": json.RawMessage(`1`)}, nil
+			},
+			PushNode: func(context.Context, string, json.RawMessage) error { return errors.New("w is away") },
+			Soft:     func(string) bool { return true },
+			After:    func() { after++ },
+		}
+		defer s.Close()
+		ctx := context.Background()
+		if err := s.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		broken, after = true, 0
+		if s.Sync(ctx) == nil {
+			t.Fatal("no error")
+		}
+		if n := s.Nodes(); len(n) != 1 || after != 0 {
+			t.Fatalf("lanes = %v, after = %d", n, after)
+		}
+		_ = s.Retry(ctx)
+		if builds != 3 {
+			t.Fatalf("builds = %d, want the retry", builds)
+		}
+	})
+}

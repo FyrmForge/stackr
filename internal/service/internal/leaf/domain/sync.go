@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,7 +47,7 @@ type Syncer struct {
 	want uint64     // requests so far
 	done uint64     // requests covered by a finished run
 	err  error      // that run's error
-	hard bool       // the last run's inline push failed (the controller's own Caddy)
+	hard bool       // Retry is due: an inline push failed, nothing built, or a build used memory
 	runs uint64     // runs started
 
 	nodes  map[string]*lane // every node of the last run
@@ -105,36 +106,40 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), Timeout)
 	defer cancel()
-	pushed, err := s.once(rctx, run)
+	pushed, stale, err := s.once(rctx, run)
 	if s.After != nil && pushed {
 		s.After()
 	}
 	s.mu.Lock()
-	s.done, s.err, s.hard = covers, err, !pushed
+	s.done, s.err, s.hard = covers, err, !pushed || stale
 	s.mu.Unlock()
 	return err
 }
 
 // once is one build and push. A partial build (a row held, a node
 // whose config failed) still pushes what built; its error still returns.
-// pushed is false when an inline push failed (lanes retry themselves and do
-// not count: one worker down must not hold every other record).
-func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) {
+// pushed is false when nothing built or an inline push failed (lanes retry
+// themselves and do not count: one worker down must not hold every other
+// record). stale says the build used memory for a node it could not ask: not
+// a failure of this run, but it is built again.
+func (s *Syncer) once(ctx context.Context, run uint64) (pushed, stale bool, err error) {
+	mark := new(atomic.Bool)
+	ctx = context.WithValue(ctx, staleKey{}, mark)
 	if s.BuildAll == nil || s.PushNode == nil {
 		cfg, err := s.Build(ctx)
 		if cfg == nil && err != nil {
-			err = errors.Join(err, ErrNothingBuilt)
+			return false, mark.Load(), errors.Join(err, ErrNothingBuilt)
 		}
 		if cfg != nil {
 			if perr := s.Push(ctx, cfg); perr != nil {
-				return false, perr
+				return false, mark.Load(), perr
 			}
 		}
-		return true, err
+		return true, mark.Load(), err
 	}
 	cfgs, err := s.BuildAll(ctx)
-	if len(cfgs) == 0 && err != nil {
-		err = errors.Join(err, ErrNothingBuilt)
+	if len(cfgs) == 0 && err != nil { // the lanes keep what they have
+		return false, mark.Load(), errors.Join(err, ErrNothingBuilt)
 	}
 	s.keep(cfgs)
 	errs, pushed := []error{err}, true
@@ -151,7 +156,34 @@ func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) 
 			errs = append(errs, &NodePushError{Node: node, Err: perr})
 		}
 	}
-	return pushed, errors.Join(errs...)
+	return pushed, mark.Load(), errors.Join(errs...)
+}
+
+type staleKey struct{}
+
+// MarkStale says the build running under ctx used memory for a node it could
+// not ask, so the Syncer builds again. Outside a run it does nothing.
+func MarkStale(ctx context.Context) {
+	if m, ok := ctx.Value(staleKey{}).(*atomic.Bool); ok {
+		m.Store(true)
+	}
+}
+
+// Drop throws a node's lane away with the config it holds, so a node that was
+// away never gets an old one. The next run makes a new lane.
+func (s *Syncer) Drop(node string) {
+	s.mu.Lock()
+	l := s.nodes[node]
+	if l != nil {
+		l.dropped, l.has = true, false
+		l.signal()
+		// A new lane in its place: the node stays in Nodes until the next run.
+		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1)}
+	}
+	s.mu.Unlock()
+	if l != nil {
+		s.changed()
+	}
 }
 
 // keep drops the lanes of nodes the build no longer returns.

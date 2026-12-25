@@ -544,7 +544,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 
 	want := map[string]string{}
 	var failed []error
-	changed := false
+	changed, back := false, false
 	for _, cd := range cands {
 		n := cd.n
 		allowed := !cd.up || o.versionAllowed(ctx, cd.ver)
@@ -589,7 +589,9 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 			if status == node.StatusOnline {
 				o.workerBack(ctx, n, &cd.f)
 				if o.sync != nil {
-					o.sync.Wake(n.ID)
+					// Its saved config is from before the outage.
+					o.sync.Drop(n.ID)
+					back = true
 				}
 				o.reconcileShares(ctx) // volumes a delete left while it was away
 			}
@@ -623,7 +625,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 		}
 		d.SetTool(move.RsyncImage) // loaded from the registry, see EnsureTool
 		d.SetClusterSource(o.clusterImage)
-		r.Set(n.ID, d)
+		r.Set(n.ID, workerDocker{d})
 		if nv, ok := o.vip.(*nodeVIPs); ok {
 			vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			if !cd.up {
@@ -656,6 +658,15 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 	}
 	if changed || len(gone) > 0 {
 		o.kickMesh()
+	}
+	if back {
+		// Only now are its clients in place. Off this goroutine, which is the
+		// refresh loop: a push can run for minutes.
+		o.detach(ctx, func(ctx context.Context) {
+			if err := o.sync.Sync(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("proxy: rebuild after a node came back", "err", err)
+			}
+		})
 	}
 	return errors.Join(failed...)
 }
@@ -752,6 +763,35 @@ func (o *Orchestrator) watchNodeClients() {
 
 // dailyChoresBudget is the deadline of one day's chores.
 const dailyChoresBudget = 30 * time.Minute
+
+// NodeUnreachableError is a Docker call that never got to its node: the
+// transport failed, the node answered nothing.
+type NodeUnreachableError struct{ Err error }
+
+func (e *NodeUnreachableError) Error() string   { return e.Err.Error() }
+func (e *NodeUnreachableError) Unwrap() []error { return []error{e.Err, docker.ErrUnreachable} }
+
+// NodeUnreachable says the node could not be asked.
+func (e *NodeUnreachableError) NodeUnreachable() bool { return true }
+
+// NodeUnreachable: an offline node is not asked at all.
+func (e *NodeDownError) NodeUnreachable() bool { return true }
+
+// workerDocker is a worker's Docker client whose listing failures say when the
+// node was not reached.
+// ponytail: only List is typed, the one call the proxy build makes on a node.
+type workerDocker struct{ *docker.Client }
+
+func (d workerDocker) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
+	cs, err := d.Client.List(ctx, labels)
+	// A dial timeout looks like a deadline to the SDK, so any net.Error counts
+	// while the caller's own ctx still runs. An answer of the node is neither.
+	var ne net.Error
+	if err != nil && ctx.Err() == nil && (docker.Unreachable(err) || errors.As(err, &ne)) {
+		err = &NodeUnreachableError{err}
+	}
+	return cs, err
+}
 
 // nodeExtras is the extras API client for a worker node (facts, iptables,
 // wg, saved state, Caddy). The controller has none: it is local.

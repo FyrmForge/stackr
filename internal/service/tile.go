@@ -391,8 +391,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 			return t, nil, err
 		}
 	}
+	// Every effect runs: the row is saved, so a failed one must not leave the
+	// rest unapplied.
 	var j *Job
+	var failed []error
 	for _, e := range effects {
+		var err error
 		switch e {
 		case tile.Route:
 			err = o.sync.Sync(ctx)
@@ -403,14 +407,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 		case tile.Rules:
 			o.rerouteVIPsAsync(ctx) // new port sources, no redeploy
 		}
-		if err != nil {
-			return t, j, err
-		}
+		failed = append(failed, err)
 	}
 	if old.Kind == tile.Cron && t.Kind != tile.Cron {
 		o.sched.Reload(ctx) // its entry goes
 	}
-	return t, j, nil
+	return t, j, errors.Join(failed...)
 }
 
 // RenameTile moves name and slug, the tile's auto domains, and every slice
