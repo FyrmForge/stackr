@@ -32,3 +32,18 @@ test("a clock reads mm:ss, h:mm:ss from an hour", () => {
   assert.equal(elapsed(-5), "00:00");
   assert.equal(elapsed(3_725_000), "1:02:05");
 });
+
+test("a page of rows builds one formatter pair per zone", () => {
+  const Orig = Intl.DateTimeFormat;
+  let built = 0;
+  Intl.DateTimeFormat = function (...a: ConstructorParameters<typeof Orig>) {
+    built++;
+    return new Orig(...a);
+  } as unknown as typeof Intl.DateTimeFormat;
+  try {
+    for (let i = 0; i < 1000; i++) fmtTime(at, "15:04:05", "Europe/Berlin");
+  } finally {
+    Intl.DateTimeFormat = Orig;
+  }
+  assert.ok(built <= 2, `built ${built} formatters for 1000 rows`);
+});

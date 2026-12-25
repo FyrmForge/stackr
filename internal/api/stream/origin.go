@@ -1,13 +1,18 @@
 package stream
 
 import (
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/labstack/echo/v5"
 )
+
+// schemeWarned keeps the BASE_URL warning to one a process.
+var schemeWarned sync.Once
 
 // CheckBrowser is Check for a socket a browser opens with its cookie. A
 // browser always sends Origin, so a missing one is refused here, unlike Check.
@@ -34,7 +39,13 @@ func CheckBrowser(c *echo.Context, secure bool) error {
 	}
 	// Browsers keep Secure cookies on plain http for loopback, so dev signs in there.
 	schemeOK := u.Scheme == want || (u.Scheme == "http" && loopback(u.Hostname()))
-	if !schemeOK || !strings.EqualFold(u.Host, r.Host) {
+	sameHost := strings.EqualFold(u.Host, r.Host)
+	if sameHost && !secure && u.Scheme == "https" && !schemeOK {
+		schemeWarned.Do(func() {
+			slog.Warn("stream: live socket refused, the panel is served over https but BASE_URL is http: set BASE_URL to the https address")
+		})
+	}
+	if !schemeOK || !sameHost {
 		return refused
 	}
 	return nil

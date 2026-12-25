@@ -35,7 +35,7 @@ type logSite struct {
 func newLogSite(t *testing.T) *logSite {
 	t.Helper()
 	s := &logSite{Site: webtest.New(t), lines: make(chan string, 4000)}
-	s.Env.Replica(s.Tile.ID, "10.0.0.2")
+	s.Replica(s.Tile.ID, "10.0.0.2")
 	s.id = "c-" + s.Tile.ID
 	s.Docker.StreamFn = func(ctx context.Context, _ string) (<-chan string, func(), error) {
 		s.since.Store(0)
@@ -178,6 +178,12 @@ func TestLiveLogsResume(t *testing.T) {
 				}
 				if since := s.since.Load(); (since == 0) != tc.reset || (!tc.reset && since != logStamp(5).UnixNano()) {
 					t.Errorf("asked the log since %d", since)
+				}
+				// a resume is bounded, the first visit keeps the page's tail
+				var tail int
+				s.Docker.Locked(func() { tail = s.Docker.StreamTail })
+				if want := map[bool]int{true: 200, false: 5000}[tc.reset]; tail != want {
+					t.Errorf("asked a tail of %d, want %d", tail, want)
 				}
 			})
 		})

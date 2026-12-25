@@ -37,3 +37,24 @@ test("a refused poll says access ended, a restart does not", () => {
     assert.equal(t.textContent, "Access ended. Reload the page.");
   }
 });
+
+test("a background poll whose block was swapped out still clears Reconnecting", () => {
+  const t = new Toast();
+  t.connectedCallback();
+  let attached = true; // the poller, swapped out by its own answer
+  const elt = { closest: () => (attached ? { getAttribute: () => "every 3s" } : null), getAttribute: () => null };
+  on["htmx:configRequest"]({ detail: { elt } });
+  attached = false;
+  const real = Date.now;
+  try {
+    on["htmx:responseError"]({ detail: { elt, xhr: { status: 502, statusText: "" } } }); // starts the clock
+    assert.equal(t.textContent, "");
+    Date.now = () => real() + 11_000;
+    on["htmx:responseError"]({ detail: { elt, xhr: { status: 502, statusText: "" } } });
+    assert.equal(t.textContent, "Reconnecting\u2026");
+  } finally {
+    Date.now = real;
+  }
+  on["htmx:afterRequest"]({ detail: { elt, successful: true } });
+  assert.ok("leaving" in t.attrs, "the warning fades out once a poll works");
+});

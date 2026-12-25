@@ -206,31 +206,38 @@ document.addEventListener('htmx:sseOpen', function (evt) {
 // state at connect. The extension's own reconnect after an error is left alone
 // while the tab is visible (a stream still connecting or open is never doubled).
 (function () {
-    // every stream the sse extension opens, by url: the one place that can close
-    // them all, whatever the extension or a morph did to the element since
-    var made = {};
-    var create = htmx.createEventSource || function (u) { return new EventSource(u, { withCredentials: true }); };
-    htmx.createEventSource = function (u) {
-        // one stream per region, by construction: a newer one replaces any older
-        if (document.querySelector('[data-stream="' + CSS.escape(u) + '"]')) liveSources(u).forEach(function (o) { o.close(); });
-        var e = create(u);
-        (made[u] = made[u] || []).push(e);
-        return e;
-    };
-    function liveSources(u) {
-        made[u] = (made[u] || []).filter(function (e) { return e.readyState !== 2; });
-        return made[u];
+    // Each element that has a stream. htmx does not close a stream
+    // whose element was dropped without its cleanup (a morph, a clone, a drawer
+    // emptied by replaceChildren), so the sweep closes those once they are off the page.
+    var opened = new Set();
+    // when the element is processed, not at sseOpen: one dropped while still connecting must go too
+    document.addEventListener('htmx:afterProcessNode', function (evt) {
+        if (evt.target.hasAttribute && evt.target.hasAttribute('sse-connect')) opened.add(evt.target);
+    });
+    function sweep() {
+        opened.forEach(function (el) {
+            if (el.isConnected) return;
+            opened.delete(el);
+            var d = el['htmx-internal-data'];
+            if (d && d.sseEventSource) d.sseEventSource.close();
+        });
+    }
+    document.addEventListener('htmx:afterSettle', sweep);
+    document.addEventListener('drawer-closed', sweep);
+    function live(el) {
+        var d = el['htmx-internal-data'], s = d && d.sseEventSource;
+        return !!s && s.readyState !== 2; // open, or the extension is reconnecting it
     }
     function connect(el) {
-        var u = el.getAttribute('data-stream');
-        if (liveSources(u).length) return; // open, or the extension is reconnecting it
-        el.setAttribute('sse-connect', u);
+        if (live(el)) return;
+        el.setAttribute('sse-connect', el.getAttribute('data-stream'));
         var d = el['htmx-internal-data'];
         if (d) d.initHash = null; // same attributes as before: make htmx process it again
         htmx.process(el);
     }
     function disconnect(el) {
-        liveSources(el.getAttribute('data-stream')).forEach(function (e) { e.close(); });
+        var d = el['htmx-internal-data'];
+        if (d && d.sseEventSource) d.sseEventSource.close();
         el.removeAttribute('sse-connect'); // a reconnect timer then finds nothing to open
     }
     function sync(root) {

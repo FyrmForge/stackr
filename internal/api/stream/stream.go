@@ -414,7 +414,10 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		if gone() {
 			return nil
 		}
-		if errors.Is(err, ErrEnd) { // nothing to follow: 204 also tells an EventSource to stop asking
+		// Nothing to follow: a 204 stops a bare EventSource. The htmx sse
+		// extension (STACKR_LIVE=sse) opens a new one instead, at most every
+		// 4 s, while the element stays on the page.
+		if errors.Is(err, ErrEnd) {
 			return c.NoContent(http.StatusNoContent)
 		}
 		return err

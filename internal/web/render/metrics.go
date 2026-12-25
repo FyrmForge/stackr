@@ -8,7 +8,6 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
-	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
 )
@@ -72,44 +71,6 @@ func MetricsEvents(c *echo.Context, orch *service.Orchestrator, s service.Metric
 		if body == nil {
 			return nil, nil
 		}
-		return []stream.Msg{{Name: "points", Body: WirePoints(body)}}, nil
+		return []stream.Msg{{Name: "points", Body: body}}, nil
 	})
-}
-
-// WirePoints is body in the wire's types, which a socket checks exactly. The
-// JSON is the same: nil stays null, an empty map stays {}.
-func WirePoints(body any) any {
-	switch b := body.(type) {
-	case service.Series:
-		return wireSeries(b)
-	case service.TileMetricsOut:
-		var reps map[string]wire.Series
-		if b.Replicas != nil {
-			reps = make(map[string]wire.Series, len(b.Replicas))
-			for r, s := range b.Replicas {
-				reps[r] = wireSeries(s)
-			}
-		}
-		return wire.TileMetrics{Tile: wireSeries(b.Tile), Replicas: reps}
-	}
-	return body
-}
-
-func wireSeries(s service.Series) wire.Series {
-	if s == nil {
-		return nil
-	}
-	out := make(wire.Series, len(s))
-	for name, xs := range s {
-		if xs == nil {
-			out[name] = nil
-			continue
-		}
-		ys := make([]wire.Sample, len(xs))
-		for i, x := range xs {
-			ys[i] = wire.Sample{T: x.T, V: x.V}
-		}
-		out[name] = ys
-	}
-	return out
 }

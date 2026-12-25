@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"reflect"
 	"strings"
 
 	"github.com/labstack/echo/v5"
@@ -61,11 +60,8 @@ func fits(ct wire.Contract, name string, v any) bool {
 	case wire.HTML:
 		_, ok = v.(HTML)
 	case wire.JSON:
-		t := reflect.TypeOf(v)
-		ok = false
-		for _, want := range ev.Types {
-			ok = ok || t == want
-		}
+		_, html := v.(HTML)
+		ok = v != nil && !html
 	}
 	return ok
 }

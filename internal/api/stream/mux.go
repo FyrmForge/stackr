@@ -112,16 +112,14 @@ type mux struct {
 	lastID uint64 // the reader's alone
 
 	// mu is never held across anything that blocks or calls out.
-	mu      sync.Mutex
-	wake    chan struct{} // closed and replaced when the queue changes
-	q       []frame
-	events  int // held event frames: queued or being written
-	bytes   int // and their size
-	answers int // held open and closed frames
-	subs    map[uint64]*sub
-	// the log flusher: started by the first log sub, turn rotates who is first
-	flushing bool
-	turn     uint64
+	mu       sync.Mutex
+	wake     chan struct{} // closed and replaced when the queue changes
+	q        []frame
+	events   int // held event frames: queued or being written
+	bytes    int // and their size
+	answers  int // held open and closed frames
+	subs     map[uint64]*sub
+	flushing bool // the log flusher: started by the first log sub
 }
 
 func newMux(conn FrameConn, e *echo.Echo, handshake *http.Request, kinds func(wire.Kind) bool) *mux {
@@ -178,16 +176,26 @@ func (m *mux) read(ctx context.Context) {
 	}
 }
 
+// beat tells the browser that a quiet socket is alive. It is not queued, so
+// no limit counts it.
+var beat = []byte(`{"op":"beat"}`)
+
 func (m *mux) write() {
 	defer m.wg.Done()
+	every := Heartbeat
+	quiet := time.NewTimer(every) // since the last write
+	defer quiet.Stop()
 	for {
+		var f frame
 		m.mu.Lock()
-		for len(m.q) == 0 && m.ctx.Err() == nil {
+		for f.b == nil && len(m.q) == 0 && m.ctx.Err() == nil {
 			wake := m.wake
 			m.mu.Unlock()
 			select {
 			case <-wake:
 			case <-m.ctx.Done():
+			case <-quiet.C:
+				f.b = beat
 			}
 			m.mu.Lock()
 		}
@@ -195,8 +203,11 @@ func (m *mux) write() {
 			m.mu.Unlock()
 			return
 		}
-		f := m.q[0]
-		m.q = slices.Delete(m.q, 0, 1) // still counted until written
+		queued := f.b == nil
+		if queued {
+			f = m.q[0]
+			m.q = slices.Delete(m.q, 0, 1) // still counted until written
+		}
 		m.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(m.ctx, writeLimit)
@@ -205,6 +216,10 @@ func (m *mux) write() {
 		if err != nil {
 			m.end(websocket.StatusNormalClosure, "write failed")
 			return
+		}
+		quiet.Reset(every)
+		if !queued {
+			continue
 		}
 		m.mu.Lock()
 		m.release(f)

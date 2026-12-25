@@ -82,9 +82,9 @@ type Shell struct {
 	// TimeZone is the viewer's users.time_zone, <body data-tz> for <local-time>:
 	// "" = the browser's, else an IANA name.
 	TimeZone string
-	// LiveWS is the stream paths that ride the shared live socket, space
-	// separated; "" = none (STACKR_LIVE=sse).
-	LiveWS string
+	// LiveWS puts data-live-ws on <body>: the streams ride the shared live
+	// sockets. false = STACKR_LIVE=sse, every stream on EventSource.
+	LiveWS bool
 }
 
 type themeKey struct{}

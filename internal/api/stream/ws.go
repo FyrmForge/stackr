@@ -125,7 +125,7 @@ func socket(c *echo.Context, before func()) (ws *websocket.Conn, ctx context.Con
 			}
 		})
 	})
-	go keepalive(ctx, cancel, ws)
+	go keepalive(ctx, cancel, ws, PingEvery)
 	done = func() {
 		release()
 		// a cancel now would drop the connection under the guard's close
@@ -154,15 +154,15 @@ func (h *hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
-func keepalive(ctx context.Context, cancel func(), ws *websocket.Conn) {
-	t := time.NewTicker(PingEvery)
+func keepalive(ctx context.Context, cancel func(), ws *websocket.Conn, every time.Duration) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pctx, stop := context.WithTimeout(ctx, PingEvery)
+			pctx, stop := context.WithTimeout(ctx, every)
 			err := ws.Ping(pctx)
 			stop()
 			if err != nil {

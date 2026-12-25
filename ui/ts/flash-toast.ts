@@ -22,7 +22,11 @@ type ReqDetail = { elt?: Element; successful?: boolean; timeout?: number };
 // background: the request comes from an `every` poll. Polls and `load`
 // triggers both start without a user event, so the event can't tell them
 // apart; a `load` is drawer content the user just opened, its error shows.
+// A poll's element is swapped out by its own answer, so it is remembered at
+// request start: afterwards it has no hx-trigger to read.
+const polls = new WeakSet<Element>();
 function background(d: ReqDetail): boolean {
+  if (d.elt && polls.has(d.elt)) return true;
   const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
   return /\bevery\b/.test(t);
 }
@@ -54,7 +58,10 @@ class FlashToast extends HTMLElement {
 
   private onConfigRequest = (e: Event): void => {
     const d = (e as CustomEvent<ReqDetail>).detail;
-    if (background(d)) d.timeout = POLL_TIMEOUT_MS;
+    if (background(d)) {
+      d.timeout = POLL_TIMEOUT_MS;
+      if (d.elt) polls.add(d.elt);
+    }
   };
 
   private onTimeout = (e: Event): void => {

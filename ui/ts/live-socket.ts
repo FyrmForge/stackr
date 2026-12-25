@@ -1,9 +1,9 @@
 // Browser side of the shared live sockets (/-/live/ui?v=1, and /-/live/logs?v=1
 // for log views). htmx.createEventSource hands out one LiveSource per stream
-// url. Streams whose path is listed in <body data-live-ws> ride a socket; every
-// other url gets a native EventSource. The classes take everything outside through Env, so the tests
-// drive them with a fake socket and a fake clock. The bootstrap at the bottom
-// only runs in a browser.
+// url. When <body data-live-ws> is present, streams whose path ends in one of
+// WS_PATHS ride a socket; every other url gets a native EventSource. The
+// classes take everything outside through Env, so the tests drive them with a
+// fake socket and a fake clock. The bootstrap at the bottom only runs in a browser.
 
 export type Listener = (e: { type: string; data: string; lastEventId: string }) => void;
 
@@ -38,9 +38,17 @@ export type Env = {
   bar: (show: boolean) => void;
   busy: () => boolean;
   native: (url: string) => Native;
-  liveWs: () => string;
+  liveWs: () => boolean; // the page carries data-live-ws: sockets are on
   alive: () => Promise<boolean>; // does the panel answer (health check)
 };
+
+// the stream endings that ride the sockets; logs go on the logs socket
+const WS_PATHS = ["/events", "/live", "/logs/stream"];
+// a socket that heard nothing this long is dead (the server beats every 15 s of quiet)
+const IDLE_MS = 40000;
+// the panel has too many live sockets for this user: retry slowly, never fall back
+const TOO_MANY = 4429;
+const TOO_MANY_MS = 30000;
 
 type Frame = {
   op?: string;
@@ -51,13 +59,6 @@ type Frame = {
   last?: string;
   status?: number;
 };
-
-// the generated contract (ui/ts/wire.gen.ts, loaded first): event names and body classes per kind
-type Wire = { ok(kind: unknown, event: unknown, data: unknown): boolean };
-
-function good(f: Frame): boolean {
-  return (globalThis as unknown as { stackrWire: Wire }).stackrWire.ok(f.kind, f.event, f.data);
-}
 
 // 0.5 s doubling to 4 s, up to 25% shorter at random
 function backoff(o: { wait: number }, env: Env): number {
@@ -102,7 +103,7 @@ export class Live {
 
   create(url: string): Native {
     const path = new URL(url, "http://local").pathname;
-    const rides = this.env.liveWs().split(/\s+/).some((p) => p !== "" && path.endsWith(p));
+    const rides = this.env.liveWs() && WS_PATHS.some((p) => path.endsWith(p));
     const logs = path.endsWith(LOGS_PATH);
     if (!rides || this.native || (logs && this.logsNative)) return this.env.native(url);
     const c = logs ? (this.logs ??= new Conn(this, this.logsUrl, true)) : (this.conn ??= new Conn(this, this.socketUrl));
@@ -125,6 +126,12 @@ export class Live {
     this.env.bar(false);
     // nothing is live here either; log views that went native do not count
     if (this.conn?.stopped || (this.logs?.stopped && !this.logsNative)) this.askReload();
+  }
+
+  // the page woke up or the network came back: an open socket checks how long it has been quiet
+  check(): void {
+    this.conn?.check();
+    this.logs?.check();
   }
 
   // signed out: reload at once, busy or not, the server sends the login page
@@ -173,9 +180,11 @@ export class Conn {
   fails = 0;
   wait = 500;
   heard = false; // a message came on this connection: the backoff may reset
+  lastHeard = 0; // when the open socket last sent anything
   probing = false; // a panel check is out
   yes = false; // a panel check said yes: one more failed connect must say it again
   timer: unknown = null;
+  watch: unknown = null; // the idle check of the open socket
 
   constructor(live: Live, url: string, isLogs = false) {
     this.live = live;
@@ -222,6 +231,8 @@ export class Conn {
     this.open = true;
     this.fails = 0;
     this.yes = false;
+    this.lastHeard = this.live.env.now();
+    this.arm(IDLE_MS);
     for (const s of this.sources.slice()) if (!s.done) s.subscribe();
   }
 
@@ -231,6 +242,7 @@ export class Conn {
   }
 
   onMessage(raw: string): void {
+    this.lastHeard = this.live.env.now();
     // a proxy can accept and drop at once: the backoff only resets once the server has spoken
     if (!this.heard) {
       this.heard = true;
@@ -254,36 +266,64 @@ export class Conn {
     const wasOpen = this.open;
     this.sock = null;
     this.open = false;
+    this.unwatch();
     if (code === 4401) return this.live.login();
     if (code === 1008 || code === 4400) {
       this.stop();
       return this.live.askReload();
     }
-    if (!wasOpen) this.fails++;
+    // a refused socket is no failed connect: the panel is up, so it never falls back
+    const busy = code === TOO_MANY;
+    if (!wasOpen && !busy) this.fails++;
     for (const s of this.sources.slice()) s.lostSocket();
-    if (!wasOpen && this.fails >= 5 && !this.probing) this.probe();
+    if (!wasOpen && !busy && this.fails >= 5 && !this.probing) this.probe();
     if (!this.sources.some((s) => !s.done)) return; // nothing left to carry: the next add connects
-    this.timer = this.live.env.setTimeout(() => this.connect(), backoff(this, this.live.env));
+    this.timer = this.live.env.setTimeout(() => this.connect(), busy ? TOO_MANY_MS : backoff(this, this.live.env));
+  }
+
+  // a socket that heard nothing for IDLE_MS is dead: the close path, then a fresh socket now
+  watchdog(): void {
+    this.unwatch();
+    if (!this.open || !this.sock) return;
+    const idle = this.live.env.now() - this.lastHeard;
+    if (idle < IDLE_MS) return this.arm(IDLE_MS - idle);
+    this.sock.close();
+    this.lost(this.gen, 0);
+    if (this.timer !== null) {
+      this.clear();
+      this.connect();
+    }
+  }
+
+  check(): void {
+    if (this.open) this.watchdog();
+  }
+
+  arm(ms: number): void {
+    this.unwatch();
+    this.watch = this.live.env.setTimeout(() => {
+      this.watch = null;
+      this.watchdog();
+    }, ms);
+  }
+
+  unwatch(): void {
+    if (this.watch !== null) this.live.env.clearTimeout(this.watch);
+    this.watch = null;
   }
 
   // Five failures in a row: does the panel answer? Two yeses with a failed connect between
   // mean the socket is the problem (fallback). No, or no answer, means the panel is down: keep
-  // retrying, ask at the next failure.
+  // retrying, ask at the next failure. An answer counts until a socket opens or the conn stops.
   probe(): void {
     this.probing = true;
-    const g = this.gen;
     const answer = (ok: boolean) => {
       this.probing = false;
-      if (g === this.gen && !this.open && !this.stopped) {
-        // a yes only proves the sockets are blocked when a connect fails after it
-        if (!ok) this.yes = false;
-        else if (this.yes) this.live.fallback(this);
-        else this.yes = true;
-        return;
-      }
-      // a stale answer: a failure since then has no answer of its own yet
-      this.yes = false;
-      if (this.fails >= 5 && this.sock === null && !this.stopped) this.probe();
+      if (this.open || this.stopped) return;
+      // a yes only proves the sockets are blocked when a connect fails after it
+      if (!ok) this.yes = false;
+      else if (this.yes) this.live.fallback(this);
+      else this.yes = true;
     };
     this.live.env.alive().then(answer, () => answer(false));
   }
@@ -312,6 +352,7 @@ export class Conn {
   park(): void {
     this.clear();
     this.clearIdle();
+    this.unwatch();
     const s = this.sock;
     this.sock = null;
     this.open = false;
@@ -323,6 +364,7 @@ export class Conn {
     this.stopped = true;
     this.clear();
     this.clearIdle();
+    this.unwatch();
     const s = this.sock;
     this.sock = null;
     this.open = false;
@@ -364,7 +406,6 @@ export class LiveSource {
   last: string | undefined = undefined;
   wasOpen = false;
   done = false; // no more retries on this page
-  bad = 0; // guard failures in a row
   wait = 500;
   timer: unknown = null;
   healthy: unknown = null;
@@ -472,16 +513,6 @@ export class LiveSource {
   }
 
   event(f: Frame): void {
-    const env = this.conn.live.env;
-    if (!good(f)) {
-      this.bad++;
-      this.unsubscribe();
-      this.fail();
-      if (this.bad === 1) this.subscribe();
-      else this.schedule(backoff(this, env));
-      return;
-    }
-    this.bad = 0;
     if (typeof f.last === "string") this.last = f.last;
     // an event without its own id carries the last one seen, as an EventSource does
     const e = { type: f.event as string, data: f.data as string, lastEventId: this.last ?? "" };
@@ -544,13 +575,18 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
     },
     busy: () => !!document.querySelector("term-pane") || !!(window as Win).pollDirty?.(document.body),
     native: (url) => new EventSource(url, { withCredentials: true }) as unknown as Native,
-    liveWs: () => document.body?.dataset.liveWs ?? "",
+    liveWs: () => document.body?.hasAttribute("data-live-ws") ?? false,
     alive: () => fetch(HEALTH_URL, { cache: "no-store" }).then((r) => r.ok, () => false),
   };
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const live = new Live(env, `${proto}//${location.host}/-/live/ui?v=1`);
   htmx.createEventSource = (url) => live.create(url);
   for (const e of ["htmx:afterSettle", "htmx:historyRestore"]) document.addEventListener(e, () => live.moved());
+  // a sleeping laptop or a changed network leaves a dead socket that only the idle check finds
+  window.addEventListener("online", () => live.check());
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) live.check();
+  });
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) live.resume();
   });
