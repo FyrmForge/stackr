@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/wgapply"
 	"github.com/FyrmForge/stackr/internal/worker"
@@ -219,5 +224,53 @@ func TestExitUpgradeRungOnAForgottenServer(t *testing.T) {
 	must(t, clearDeadExits(ctx, n.st))
 	if _, own := exitOf(t, n.st, n.dev.ID); !own {
 		t.Error("lone server: the upgrade took an env's internet")
+	}
+}
+
+// A default exit that is still rejoining is not gone: the upgrade keeps it.
+func TestExitUpgradeKeepsRejoiningDefault(t *testing.T) {
+	t.Parallel()
+	n := newTwoNodes(t, withNoMeshNodes())
+	ctx := context.Background()
+	must(t, n.st.Nodes.Create(ctx, store.Node{ID: "rj", Name: "rj", Slug: "rj", Role: node.Worker,
+		Tags: `["egress"]`, Status: node.StatusPending, WGAddress: "10.209.0.9", CreatedAt: time.Now()}))
+	must(t, n.st.Settings.Set(ctx, settingDefaultExit, "rj"))
+
+	must(t, clearDeadExits(ctx, n.st))
+	if id, set, _ := n.st.Settings.Get(ctx, settingDefaultExit); !set || id != "rj" {
+		t.Errorf("rejoining default exit was cleared: %q %v", id, set)
+	}
+}
+
+// A long list of cleared exits keeps its count in the notice, and every name
+// stays in the security log: the notice itself is cut by oneLine.
+func TestExitUpgradeNoticeKeepsEveryName(t *testing.T) {
+	t.Parallel()
+	n := newTwoNodes(t, withNoMeshNodes())
+	ctx := context.Background()
+	must(t, n.st.Nodes.Delete(ctx, "w1"))
+	var ids []string
+	for i := range 12 {
+		p := addPlacement(t, n, fmt.Sprintf("old-placement-%02d-with-a-long-environment-path", i), "h9", true)
+		ids = append(ids, p.ID)
+	}
+	must(t, n.st.ExitLadders.Set(ctx, ScopeEnv, n.dev.ID, ids))
+
+	must(t, clearDeadExits(ctx, n.st))
+	raw, ok, err := n.st.Settings.Get(ctx, problemKey(alertExitStale))
+	must(t, err)
+	var row problemRow
+	must(t, json.Unmarshal([]byte(raw), &row))
+	if !ok || !strings.Contains(row.Message, "12") || strings.Contains(row.Message, "…") {
+		t.Errorf("notice does not show the count: %q", row.Message)
+	}
+	evs, err := securitylog.New(n.st.SecurityEvents).List(ctx, securitylog.Filter{})
+	must(t, err)
+	found := false
+	for _, e := range evs {
+		found = found || strings.Contains(e.Detail, "old-placement-11-")
+	}
+	if !found {
+		t.Error("security log lost the names of the cleared exits")
 	}
 }

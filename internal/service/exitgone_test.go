@@ -163,7 +163,7 @@ func TestExitUpgradeClearsDeadOnce(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("problems = %v", keys)
 	}
-	want := "The exit h9, nowhere was set but its server is gone. These apps use their own line: acme/shop/dev."
+	want := "Exits set to a gone server: 2. Apps on their own line: 1. The security log names them."
 	if ps[i].Message != want {
 		t.Errorf("message = %q", ps[i].Message)
 	}
