@@ -34,6 +34,9 @@ var elements = map[string]int{
 	"waiting-select":  150,
 }
 
+// Page scripts without a tag of their own (plan C of work pack 25-12).
+var pageScripts = []string{"live-socket"}
+
 // The contract each element keeps with its templ wrapper: the attribute,
 // event and selector names the source must carry. Session C's templ
 // renders against these (step-6.md "Element contract").
@@ -129,6 +132,9 @@ func TestElementWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	files = slices.DeleteFunc(files, func(f string) bool {
+		return slices.Contains(pageScripts, strings.TrimSuffix(filepath.Base(f), ".ts"))
+	})
 	var got []string
 	for _, f := range files {
 		got = append(got, strings.TrimSuffix(filepath.Base(f), ".ts"))

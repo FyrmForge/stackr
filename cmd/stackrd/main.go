@@ -65,7 +65,12 @@ var (
 	envEmailMock      = config.GetEnvOrDefaultBool("EMAIL_MOCK", false)
 	envHamrDevURL     = config.GetEnvOrDefault("HAMR_DEV_URL", "http://localhost:3000")
 	envTrustedProxies = config.GetEnvCSV("TRUSTED_PROXIES")
+	// STACKR_LIVE=sse turns the live socket off; any other value is on.
+	envLiveSSE = liveSSE(config.GetEnvOrDefault("STACKR_LIVE", ""))
 )
+
+// liveSSE is the STACKR_LIVE switch: exactly "sse" means no live socket.
+func liveSSE(v string) bool { return v == "sse" }
 
 func main() {
 	generateFlag := flag.Bool("generate", false, "generate static pages and exit")
@@ -353,6 +358,7 @@ func run(log *slog.Logger, generate bool) error {
 		EmailSender:   emailSender,
 		GitHubWeb:     cfg.KindOptions["github"]["url"],
 		GitHubAvatars: cfg.GitHubAvatars,
+		LiveSSE:       envLiveSSE,
 	})
 
 	if spec != nil {

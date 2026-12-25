@@ -479,7 +479,10 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
       setItem: (k, v) => sessionStorage.setItem(k, v),
     },
     now: () => Date.now(),
-    path: location.pathname,
+    // read when asked: htmx navigation moves the page to another path
+    get path() {
+      return location.pathname;
+    },
     reload: () => location.reload(),
     bar: () => {
       const b = document.getElementById("stale-page");

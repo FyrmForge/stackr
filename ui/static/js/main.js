@@ -696,6 +696,10 @@ document.addEventListener('htmx:beforeRequest', function (evt) {
     var b = evt.detail.elt;
     if (b.getAttribute && b.getAttribute('aria-disabled') === 'true' && b.hasAttribute('data-act')) evt.preventDefault();
 });
+// The out of date bar's Reload (live-socket.ts reveals it). A listener, not an inline handler: the CSP forbids those.
+document.addEventListener('click', function (evt) {
+    if (evt.target.closest && evt.target.closest('[data-reload]')) location.reload();
+});
 // Enter held down repeats: only the first press acts, never the row that moved up under the focus.
 document.addEventListener('keydown', function (evt) {
     if (evt.repeat && (evt.key === 'Enter' || evt.key === ' ') && evt.target.closest && evt.target.closest('[data-act]')) {

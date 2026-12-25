@@ -56,6 +56,9 @@ type Deps struct {
 	// GitHubAvatars is the host release author pictures load from; "" means
 	// avatars.githubusercontent.com (dev.env points it at the fake).
 	GitHubAvatars string
+	// LiveSSE is STACKR_LIVE=sse: streams stay on EventSource and the page
+	// gets no live socket. The zero value keeps the socket on.
+	LiveSSE bool
 }
 
 // CookieSecure reports whether cookies carry Secure: always, whoever
@@ -113,7 +116,11 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			r := c.Request()
-			c.SetRequest(r.WithContext(components.WithAvatarHost(r.Context(), avatars)))
+			ctx := components.WithAvatarHost(r.Context(), avatars)
+			if deps.LiveSSE {
+				ctx = components.WithLiveSSE(ctx)
+			}
+			c.SetRequest(r.WithContext(ctx))
 			return next(c)
 		}
 	})

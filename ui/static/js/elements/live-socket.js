@@ -415,7 +415,9 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
             setItem: (k, v) => sessionStorage.setItem(k, v),
         },
         now: () => Date.now(),
-        path: location.pathname,
+        get path() {
+            return location.pathname;
+        },
         reload: () => location.reload(),
         bar: () => {
             const b = document.getElementById("stale-page");

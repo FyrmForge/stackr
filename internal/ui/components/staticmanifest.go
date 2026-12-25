@@ -4,7 +4,7 @@ package components
 
 // StaticManifest maps original asset paths to fingerprinted paths.
 var StaticManifest = map[string]string{
-	"css/output.css": "css/output.ad2182cfc5a2.css",
+	"css/output.css": "css/output.df9bd6e9e94a.css",
 	"css/uplot.min.css": "css/uplot.min.df630c6a8d6f.css",
 	"css/xterm.css": "css/xterm.854a7c0fb70e.css",
 	"images/apple-touch-icon.png": "images/apple-touch-icon.bf7ad3fd7ca1.png",
@@ -15,6 +15,7 @@ var StaticManifest = map[string]string{
 	"js/elements/flash-toast.js": "js/elements/flash-toast.501050e8900f.js",
 	"js/elements/graph-canvas.js": "js/elements/graph-canvas.1f0412f2c20d.js",
 	"js/elements/graph-node.js": "js/elements/graph-node.1f8fc46a398f.js",
+	"js/elements/live-socket.js": "js/elements/live-socket.b050aade9d07.js",
 	"js/elements/local-time.js": "js/elements/local-time.8c2649648e5f.js",
 	"js/elements/log-pane.js": "js/elements/log-pane.695cb2926c42.js",
 	"js/elements/metric-chart.js": "js/elements/metric-chart.05d6564a1e3f.js",
@@ -29,7 +30,7 @@ var StaticManifest = map[string]string{
 	"js/elements/term-pane.js": "js/elements/term-pane.1bab59542dc4.js",
 	"js/elements/theme-toggle.js": "js/elements/theme-toggle.2b6c88b4c400.js",
 	"js/elements/waiting-select.js": "js/elements/waiting-select.39880bfd345f.js",
-	"js/main.js": "js/main.02f811346096.js",
+	"js/main.js": "js/main.3c4f1fae13be.js",
 	"js/vendor/htmx.min.js": "js/vendor/htmx.min.e209dda5c823.js",
 	"js/vendor/idiomorph.min.js": "js/vendor/idiomorph.min.4cbd535caf76.js",
 	"js/vendor/sse.min.js": "js/vendor/sse.min.c7f4ceb4d6c6.js",
