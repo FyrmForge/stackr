@@ -318,6 +318,7 @@ func TestNoticeOldPassNeverClearsANewerProblem(t *testing.T) {
 
 	read, write := make(chan struct{}), make(chan struct{})
 	var first atomic.Bool
+	r.o.SettleForTest()                    // the boot's own pass reads the clock too
 	r.o.addr.seam.now = func() time.Time { // a pass asks the time after its reads, before its writes
 		if first.CompareAndSwap(false, true) {
 			close(read)
