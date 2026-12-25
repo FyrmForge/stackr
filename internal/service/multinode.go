@@ -98,6 +98,22 @@ func (o *Orchestrator) startMesh(ctlID string) {
 	}
 }
 
+// exitsAfterRestore puts the exit rules back right after each rebuild of the
+// controller's chains, which empties them: until then a forced env is offline.
+// A worker does the same itself. A failure is left to the 30 s loop.
+func exitsAfterRestore(t *vip.Table, reassert func(context.Context) error) {
+	restore := t.Restore
+	t.Restore = func(ctx context.Context, script string) error {
+		if err := restore(ctx, script); err != nil {
+			return err
+		}
+		if err := reassert(ctx); err != nil {
+			slog.Warn("mesh: controller exit rules", "err", err)
+		}
+		return nil
+	}
+}
+
 // meshNodes is the mesh's way to a node; self is the controller's own, nil =
 // not in the mesh.
 func (o *Orchestrator) meshNodes(ctlID string, self MeshNode, stateDir string) MeshNodes {
