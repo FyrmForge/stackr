@@ -133,3 +133,26 @@ func TestKeptVolumeReviewedPlanShapeIsUnchanged(t *testing.T) {
 		t.Errorf("reviewed plan digest = %s\n%s", got, raw)
 	}
 }
+
+// A move does not carry a kept volume, so one taken back while it runs would
+// come up empty on the other server.
+func TestKeptVolumeNotTakenBackDuringAMove(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	kept := keptVolume(t, w.st, w.env, "old")
+	m := store.EnvMove{ID: "mv1", EnvID: w.env, Format: store.EnvMoveLegacy, Phase: "starting", StartedAt: time.Now().UTC()}
+	must(t, w.st.Moves.Create(ctx, m))
+	scope := volume.Scope{Kind: "env", ID: w.env}
+	if _, _, err := w.orch.volumes.Declare(ctx, scope, "old", nil); err == nil || !strings.Contains(err.Error(), "while the environment moves") {
+		t.Fatalf("declare during the move = %v", err)
+	}
+	if v, err := w.st.Volumes.Get(ctx, kept.ID); err != nil || v.OrphanedAt == nil {
+		t.Fatalf("volume = %+v, %v; want it still kept", v, err)
+	}
+	m.Phase = "done"
+	must(t, w.st.Moves.Update(ctx, m))
+	if _, adopted, err := w.orch.volumes.Declare(ctx, scope, "old", nil); err != nil || !adopted {
+		t.Fatalf("after the move: adopted %v, %v", adopted, err)
+	}
+}
