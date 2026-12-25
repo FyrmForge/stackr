@@ -90,7 +90,8 @@ class TermPane extends HTMLElement {
       const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
       if (this.ticketed && !live && !x) term.write("\r\n[could not connect]\r\n");
       else term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
-      if (this.ticketed) this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
+      // the page refreshes on this event; without access that is only an error
+      if (this.ticketed && x?.reason !== "revoked") this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
     };
     term.onData((d) => {
       if (ws.readyState !== WebSocket.OPEN) return;

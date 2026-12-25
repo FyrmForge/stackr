@@ -71,7 +71,7 @@ class TermPane extends HTMLElement {
                 term.write("\r\n[could not connect]\r\n");
             else
                 term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
-            if (this.ticketed)
+            if (this.ticketed && x?.reason !== "revoked")
                 this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
         };
         term.onData((d) => {

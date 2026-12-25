@@ -197,3 +197,13 @@ test("without a ticket the tile terminal is unchanged", () => {
   p.connect();
   assert.equal(sockets.length, 2);
 });
+
+test("a revoked shell does not ask the page to refresh", () => {
+  const p = make({ url: "/x", ticket: "T1" });
+  p.connect();
+  const ws = lastSocket();
+  up(ws);
+  ws.onmessage({ data: JSON.stringify({ type: "exit", code: 1, reason: "revoked" }) });
+  ws.onclose({ code: 1008, reason: "" });
+  assert.equal(p.events.length, 0);
+});
