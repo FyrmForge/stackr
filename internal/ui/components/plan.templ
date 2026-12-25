@@ -409,7 +409,8 @@ func planSignClass(c ChangeView) string {
 // ticked keys; a plan with impact lines asks "are you sure?" first and the
 // yes adds confirm.
 templ PlanReview(v PlanReviewView) {
-	<form novalidate class="group/rm space-y-4">
+	// templint:ignore no-native-form-actions -- its buttons post it; a native submit would put a typed secret in the URL
+	<form novalidate class="group/rm space-y-4" method="dialog">
 		if v.Origin != "" {
 			<p class="text-xs text-rw-muted">{ v.Origin }</p>
 		}

@@ -494,7 +494,8 @@ templ Plan(v PlanView) {
 			}
 			if len(v.Gaps) > 0 {
 				for i, g := range v.Gaps {
-					<form novalidate hx-post={ g.Post } class="rounded bg-rw-inset p-3 mb-4 space-y-2">
+					// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+					<form novalidate method="post" action={ templ.SafeURL(g.Post) } hx-post={ g.Post } class="rounded bg-rw-inset p-3 mb-4 space-y-2">
 						<div class="flex flex-wrap items-center gap-2 text-sm">
 							<label for={ "gap-" + strconv.Itoa(i) } class="text-rw-warning">{ g.Label } has no value yet.</label>
 							<input type="password" id={ "gap-" + strconv.Itoa(i) } name={ g.Field } class="input ml-auto w-56" autocomplete="off"/>

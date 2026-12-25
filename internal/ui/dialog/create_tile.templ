@@ -218,7 +218,8 @@ templ reviewFoot(v CreateTileView) {
 
 templ CreateTile(v CreateTileView) {
 	@Wizard("New tile") {
-		<form id="create-tile" hx-post={ v.Action } hx-target="#create-tile" hx-swap="outerHTML" hx-encoding="multipart/form-data" novalidate>
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form id="create-tile" method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action } hx-target="#create-tile" hx-swap="outerHTML" hx-encoding="multipart/form-data" novalidate>
 			// the step shown: Enter on a step before the review moves on, never creates
 			@hid("step", strconv.Itoa(v.at()))
 			// the steps not shown keep their answers

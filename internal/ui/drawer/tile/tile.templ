@@ -510,7 +510,8 @@ templ Env(v View, e EnvView) {
 			</ul>
 			@readOnlyWhy()
 		case e.Raw:
-			<form novalidate id="tile-set-variables" data-bar data-raw hx-post={ v.Base + "/env?open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form novalidate id="tile-set-variables" data-bar data-raw method="post" action={ templ.SafeURL(v.Base + "/env?open=variables&raw=1") } hx-post={ v.Base + "/env?open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 				<div data-field>
 					<label class="label" for="env-text">Variables</label>
 					@c.RefHint(e.Refs) {
@@ -524,7 +525,8 @@ templ Env(v View, e EnvView) {
 				<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML">Rows</button>
 			</form>
 		default:
-			<form novalidate id="tile-set-variables" data-bar hx-post={ v.Base + "/env?open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form novalidate id="tile-set-variables" data-bar method="post" action={ templ.SafeURL(v.Base + "/env?open=variables") } hx-post={ v.Base + "/env?open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
 				if len(e.Rows) == 0 {
 					<p class="text-rw-muted text-sm">No variables set yet.</p>
 				} else {
@@ -822,7 +824,8 @@ templ rowForm(v View, s SettingsView, row string, keys []string) {
 		</fieldset>
 		@readOnlyWhy()
 	} else {
-		<form novalidate id={ "tile-set-" + row } data-bar hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate id={ "tile-set-" + row } data-bar method="post" action={ templ.SafeURL(v.Base + "/settings?open=" + row) } hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			<input type="hidden" name="fields" value={ s.Keys(keys...) }/>
 			{ children... }
 		</form>
@@ -1598,7 +1601,8 @@ templ domainRowsList(v View, d DomainsView) {
 					if d.Admin && !v.ReadOnly {
 						<details class="mt-1" open?={ r.Raw != "" }>
 							<summary class="text-xs text-rw-faint hover:text-rw-text cursor-pointer select-none">Raw Caddy route (admin)</summary>
-							<form id={ "bar-raw-" + r.ID } data-bar novalidate hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
+							// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+							<form id={ "bar-raw-" + r.ID } data-bar novalidate method="post" action={ templ.SafeURL(v.Base + "/domains/" + r.ID + "/raw?open=network") } hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
 								<label class="settings-help" for={ "raw-" + r.ID }>Replaces the generated route verbatim (empty = generated).</label>
 								<textarea id={ "raw-" + r.ID } name="raw_caddy" rows="3" class="input font-mono text-xs">{ r.Raw }</textarea>
 							</form>

@@ -177,7 +177,8 @@ templ keyDialog(d keyAsk) {
 // passwordForm is the ask inside a keyDialog: what the action does, the
 // password, and the refusal under it.
 templ passwordForm(d keyAsk) {
-	<form hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" class="contents">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form method="post" action={ templ.SafeURL(d.Action) } hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" class="contents">
 		<div class="modal-body">
 			<p>{ d.Warning }</p>
 			<div>

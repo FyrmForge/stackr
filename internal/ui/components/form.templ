@@ -31,7 +31,8 @@ type FieldView struct {
 // Form is an htmx form that re-renders itself: the handler answers 422
 // with the same component and the errors filled in.
 templ Form(id, action string) {
-	<form id={ id } hx-post={ action } hx-target={ "#" + id } hx-swap="outerHTML" class="space-y-4" novalidate>
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form id={ id } method="post" action={ templ.SafeURL(action) } hx-post={ action } hx-target={ "#" + id } hx-swap="outerHTML" class="space-y-4" novalidate>
 		{ children... }
 	</form>
 }

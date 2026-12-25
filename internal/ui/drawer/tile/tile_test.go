@@ -432,3 +432,15 @@ func TestEntrypointFieldRenders(t *testing.T) {
 		}
 	}
 }
+
+// The variables row editor posts natively as well as through htmx: without
+// scripts its values (secrets are often here) must not land in the URL.
+func TestEnvRowEditorPostsNatively(t *testing.T) {
+	var b strings.Builder
+	if err := Env(View{Base: "/t"}, EnvView{Rows: []EnvRow{{Name: "A", Value: "1"}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `action="/t/env?open=variables"`) {
+		t.Errorf("variables row editor without a native action: %s", b.String())
+	}
+}
