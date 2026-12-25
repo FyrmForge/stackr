@@ -378,7 +378,6 @@ type Orchestrator struct {
 	hostgrant  *hostgrant.Leaf
 	creds      *credential.Leaf
 	regs       *registry.Leaf
-	regCleaned lastRegistryClean
 	conns      *connector.Leaf
 	extconn    *extconn.Leaf
 	extapi     *connAPI

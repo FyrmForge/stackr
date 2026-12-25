@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
@@ -50,14 +49,6 @@ type RegistryClean struct {
 // pressed "Clean up now", "" for the schedule.
 type registryCleanJob struct {
 	By string `json:"by"`
-}
-
-// lastRegistryClean is unused: the newest result is read from its settings row.
-// Remove it with the regCleaned field in orchestrator.go.
-type lastRegistryClean struct {
-	mu  sync.Mutex
-	res RegistryClean
-	ok  bool
 }
 
 // registryCleanKey is the settings row holding the newest sweep's result as
