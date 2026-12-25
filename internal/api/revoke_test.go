@@ -290,6 +290,30 @@ func TestForwardRevoked(t *testing.T) {
 	r.forwardEnds(t, tilePath+"api/forward?port="+strconv.Itoa(port), far)
 }
 
+// The tile never reads, so the copy into its socket is stuck in a write. A
+// revoke still ends the handler: it returns only once conn is closed.
+func TestForwardRevokedTileNotReading(t *testing.T) {
+	r := newRevoked(t)
+	r.env.Docker.Containers = nil
+	r.env.Replica(r.tile.ID, "127.0.0.1")
+	port, far := tileListener(t)
+	ws := r.dial(t, tilePath+"api/forward?port="+strconv.Itoa(port))
+	c := <-far
+	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { // enough to fill both socket buffers: the write into c blocks
+		chunk := make([]byte, 64<<10)
+		for range 256 {
+			if ws.Write(ctx, websocket.MessageBinary, chunk) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	r.cleaned(t, r.disable(t))
+}
+
 func TestSliceForwardRevoked(t *testing.T) {
 	r := newRevoked(t)
 	ctx := context.Background()
