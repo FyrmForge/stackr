@@ -113,10 +113,10 @@ func Bare(c *echo.Context, status int, title string, body templ.Component) error
 	return respond.HTML(c, status, components.Layout(s, body))
 }
 
-// liveWSPaths are the stream endings that ride the shared live socket
+// liveWSPaths are the stream endings that ride the live sockets
 // (ui/ts/live-socket.ts matches them against the url's path). Every stream
-// route ends in one of them; logs end in /logs/stream and stay on EventSource.
-const liveWSPaths = "/events /live"
+// route ends in one of them; logs go on the logs socket.
+const liveWSPaths = "/events /live /logs/stream"
 
 // Shell reads what the layout shows off the request. Every read tolerates
 // its middleware being absent (static generation, tests).

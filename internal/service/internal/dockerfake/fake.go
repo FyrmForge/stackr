@@ -104,15 +104,17 @@ type Fake struct {
 	TTYHang       bool                      // ExecTTY answers only once its ctx ends: a setup that never finishes
 	Resizes       [][2]uint                 // every resize ExecTTY got, cols then rows
 	LogsOut       string
-	StreamOut     []string             // the lines StreamLogs sends
-	ExitCode      int                  // what Wait answers
-	WaitBlock     bool                 // Wait blocks until its ctx ends
-	StreamHold    bool                 // StreamLogs keeps its channel open until stop is called
-	WaitFor       time.Duration        // Wait takes this long first (ctx ends it early)
-	PullFor       time.Duration        // Pull takes this long first (ctx ends it early)
-	Usages        []docker.Usage       // what Stats answers, one per call; the last repeats
-	Host          docker.HostInfo      // what HostInfo answers; zero = unknown, no ceiling
-	Addrs         map[string][2]string // network -> what MemberAddr answers (ip, cidr)
+	StreamOut     []string // the lines StreamLogs sends
+	ExitCode      int      // what Wait answers
+	WaitBlock     bool     // Wait blocks until its ctx ends
+	StreamHold    bool     // StreamLogs keeps its channel open until stop is called
+	// StreamFn, if set, answers StreamLogs in place of StreamOut.
+	StreamFn func(ctx context.Context, id string) (<-chan string, func(), error)
+	WaitFor  time.Duration        // Wait takes this long first (ctx ends it early)
+	PullFor  time.Duration        // Pull takes this long first (ctx ends it early)
+	Usages   []docker.Usage       // what Stats answers, one per call; the last repeats
+	Host     docker.HostInfo      // what HostInfo answers; zero = unknown, no ceiling
+	Addrs    map[string][2]string // network -> what MemberAddr answers (ip, cidr)
 	// Helper scripts one-shot containers: it is asked of every spec Create
 	// gets and, for ok, that container is the helper's: Wait answers its exit
 	// code and Logs its output, whatever ExitCode and LogsOut say.
@@ -865,7 +867,13 @@ func (f *Fake) Logs(_ context.Context, id string, _ int) (string, error) {
 	return f.LogsOut, f.rec("Logs", id)
 }
 
-func (f *Fake) StreamLogs(_ context.Context, id string, _ int) (<-chan string, func(), error) {
+func (f *Fake) StreamLogs(ctx context.Context, id string, _ int) (<-chan string, func(), error) {
+	if f.StreamFn != nil {
+		if err := f.rec("StreamLogs", id); err != nil {
+			return nil, nil, err
+		}
+		return f.StreamFn(ctx, id)
+	}
 	ch := make(chan string, len(f.StreamOut))
 	for _, l := range f.StreamOut {
 		ch <- l

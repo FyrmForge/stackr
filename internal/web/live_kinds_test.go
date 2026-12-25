@@ -78,7 +78,7 @@ func slicesHas(ts []reflect.Type, t reflect.Type) bool {
 	return false
 }
 
-// Every events or live route of the web server is a stream, so a socket can
+// Every events, live or log route of the web server is a stream, so a socket can
 // subscribe to it and the browser's contract covers it.
 func TestEveryLiveRouteIsMarked(t *testing.T) {
 	env := servicetest.New(t)
@@ -88,7 +88,8 @@ func TestEveryLiveRouteIsMarked(t *testing.T) {
 	}
 	web.RegisterRoutes(srv, &web.Deps{Orch: env.Orch, Access: middleware.NewAccess(env.Orch), DevMode: true})
 	for _, r := range srv.Echo().Router().Routes() {
-		if r.Method != http.MethodGet || !(strings.HasSuffix(r.Path, "/events") || strings.HasSuffix(r.Path, "/live")) {
+		if r.Method != http.MethodGet || !(strings.HasSuffix(r.Path, "/events") || strings.HasSuffix(r.Path, "/live") ||
+			strings.HasSuffix(r.Path, "/logs/stream")) {
 			continue
 		}
 		if _, ok := stream.Recorded(r.Path); !ok {

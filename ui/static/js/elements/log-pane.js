@@ -31,6 +31,10 @@ class LogPane extends HTMLElement {
     onState = (e) => {
         this.setAttribute("state", STATE[e.type]);
     };
+    onReset = () => {
+        this.lines()?.replaceChildren();
+        this.pinned = 0;
+    };
     onScroll = () => {
         const l = this.lines();
         if (!l || !this.follow || l.scrollTop >= this.pinned - 4)
@@ -51,6 +55,7 @@ class LogPane extends HTMLElement {
         this.addEventListener("change", this.onInput);
         for (const t of Object.keys(STATE))
             this.addEventListener(t, this.onState);
+        this.addEventListener("sse:reset", this.onReset);
         const lines = this.lines();
         if (!lines)
             return;
@@ -73,6 +78,7 @@ class LogPane extends HTMLElement {
         this.removeEventListener("change", this.onInput);
         for (const t of Object.keys(STATE))
             this.removeEventListener(t, this.onState);
+        this.removeEventListener("sse:reset", this.onReset);
         this.lines()?.removeEventListener("scroll", this.onScroll);
     }
     lines() {

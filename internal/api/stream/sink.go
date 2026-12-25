@@ -37,6 +37,8 @@ type sub struct {
 	isCut    bool
 	revoked  bool
 	final    bool // lastWord: events pass despite the cut
+
+	log *logBuf // rows waiting for the next batch; nil unless a log
 }
 
 var (

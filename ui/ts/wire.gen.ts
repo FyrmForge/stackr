@@ -28,7 +28,7 @@ function ok(kind: unknown, event: unknown, data: unknown): boolean {
   }
 }
 
-export type Kind = "address" | "canvas" | "cluster" | "drawer" | "flip" | "job" | "metrics" | "move" | "overview" | "problems";
+export type Kind = "address" | "canvas" | "cluster" | "drawer" | "flip" | "job" | "logs" | "metrics" | "move" | "overview" | "problems";
 export type Series = { [k: string]: ({ t: string; v: number })[] | null } | null;
 export type TileMetrics = { tile: { [k: string]: ({ t: string; v: number })[] | null } | null; replicas: { [k: string]: { [k: string]: ({ t: string; v: number })[] | null } | null } | null };
 
@@ -77,6 +77,11 @@ const kinds: Record<string, Spec[]> = {
   ],
   "job": [
     { name: "update", prefix: false, body: "html" },
+    { name: "end", prefix: false, body: "end" },
+  ],
+  "logs": [
+    { name: "line", prefix: false, body: "html" },
+    { name: "reset", prefix: false, body: "trigger" },
     { name: "end", prefix: false, body: "end" },
   ],
   "metrics": [

@@ -24,7 +24,7 @@ func TestLiveSocketSwitch(t *testing.T) {
 		sse  bool
 		want string
 	}{
-		{"socket on", false, `data-live-ws="/events /live"`},
+		{"socket on", false, `data-live-ws="/events /live /logs/stream"`},
 		{"sse", true, `data-live-ws=""`},
 	} {
 		env := servicetest.New(t)

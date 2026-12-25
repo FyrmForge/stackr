@@ -119,6 +119,9 @@ type mux struct {
 	bytes   int // and their size
 	answers int // held open and closed frames
 	subs    map[uint64]*sub
+	// the log flusher: started by the first log sub, turn rotates who is first
+	flushing bool
+	turn     uint64
 }
 
 func newMux(conn FrameConn, e *echo.Echo, handshake *http.Request, kinds func(wire.Kind) bool) *mux {

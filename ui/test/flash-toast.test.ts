@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const on: Record<string, (e: unknown) => void> = {};
 Object.assign(globalThis, {
   window: { setTimeout: () => 0, clearTimeout: () => {} },
-  document: { visibilityState: "visible", addEventListener: (n: string, f: (e: unknown) => void) => (on[n] = f), removeEventListener: () => {} },
+  document: { visibilityState: "visible", getElementById: () => null, addEventListener: (n: string, f: (e: unknown) => void) => (on[n] = f), removeEventListener: () => {} },
   HTMLElement: class {
     textContent = "";
     attrs: Record<string, string> = {};

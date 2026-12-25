@@ -667,6 +667,17 @@ func (o *Orchestrator) FollowLogs(
 	tileID, containerID string,
 	tail int,
 ) (<-chan string, func(), error) {
+	return o.FollowLogsSince(ctx, tileID, containerID, tail, nil)
+}
+
+// FollowLogsSince is FollowLogs for a viewer coming back: since is asked for
+// the replica that gets followed, and a time it answers replaces the tail.
+func (o *Orchestrator) FollowLogsSince(
+	ctx context.Context,
+	tileID, containerID string,
+	tail int,
+	since func(replica string) time.Time,
+) (<-chan string, func(), error) {
 	ctx, err := o.withTileNode(ctx, tileID)
 	if err != nil {
 		return nil, nil, err
@@ -678,7 +689,16 @@ func (o *Orchestrator) FollowLogs(
 	if err != nil {
 		return nil, nil, err
 	}
-	return o.tiles.Follow(ctx, tileID, id, tail)
+	return o.tiles.Follow(logsSince(ctx, id, since), tileID, id, tail)
+}
+
+func logsSince(ctx context.Context, replica string, since func(string) time.Time) context.Context {
+	if since != nil {
+		if t := since(replica); !t.IsZero() {
+			return docker.WithLogsSince(ctx, t)
+		}
+	}
+	return ctx
 }
 
 var errNoContainer = errors.New("no container")

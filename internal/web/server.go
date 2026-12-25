@@ -168,9 +168,12 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.Use(setup.Pending)
 	auth := deps.Access.Browser()
 
-	// GET /-/live/ui: the shared live socket. Off with STACKR_LIVE=sse.
+	// The shared live sockets. Off with STACKR_LIVE=sse. Logs get one of
+	// their own, so a flood holds nothing else back.
 	if !deps.LiveSSE {
-		site.GET("/-/live/ui", liveUI(e, CookieSecure(deps.BaseURL)))
+		secure := CookieSecure(deps.BaseURL)
+		site.GET("/-/live/ui", liveSocket(e, secure, func(k wire.Kind) bool { return k != wire.Logs }))
+		site.GET("/-/live/logs", liveSocket(e, secure, func(k wire.Kind) bool { return k == wire.Logs }))
 	}
 
 	// Dev-only sample email endpoint. Sends a test message through the

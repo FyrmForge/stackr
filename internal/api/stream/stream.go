@@ -240,6 +240,37 @@ func pollAs(
 // Lines sends each line as a "line" event until the source closes or the
 // client leaves; stop releases the source.
 func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error {
+	return relay(c, lines, stop, func() (func(T) error, func()) {
+		return func(l T) error { return event(c, "line", l) }, nil
+	})
+}
+
+// Line is one rendered log row. ID is what a viewer coming back sends as
+// Last-Event-ID.
+type Line struct {
+	HTML HTML
+	ID   string
+}
+
+// LinesID is Lines for a log view that can resume. reset says first that the
+// view must be emptied. On a socket the rows go in batches that never hold the
+// source back; gap draws the row that stands for n dropped ones.
+func LinesID(c *echo.Context, lines <-chan Line, stop func(), reset bool, gap func(n int) HTML) error {
+	return relay(c, lines, stop, func() (func(Line) error, func()) {
+		if s := sinkOf(c); s != nil {
+			s.buffer(reset, gap)
+			return s.line, s.drain
+		}
+		if reset {
+			_ = event(c, "reset", nil)
+		}
+		return func(l Line) error { return eventID(c, "line", l.ID, l.HTML) }, nil
+	})
+}
+
+// relay is the loop of Lines: begin runs once the stream is open and gives
+// what takes a line and, if any, what runs before "end".
+func relay[T any](c *echo.Context, lines <-chan T, stop func(), begin func() (send func(T) error, finish func())) error {
 	defer stop()
 	if head(c) {
 		start(c)
@@ -253,6 +284,7 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 	_, gone := detach(c, g)
 	start(c)
 	cutWrites(c, g)
+	send, finish := begin()
 	tick := time.NewTicker(Heartbeat)
 	defer tick.Stop()
 	// A cancelled request lets go of the source at once; a deadline does not.
@@ -274,9 +306,12 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 				return nil
 			}
 			if !ok {
+				if finish != nil {
+					finish()
+				}
 				return event(c, "end", nil)
 			}
-			if event(c, "line", l) != nil {
+			if send(l) != nil {
 				return nil
 			}
 		case <-tick.C:

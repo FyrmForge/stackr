@@ -14,10 +14,11 @@ const (
 	closeSignedOut = 4401 // no session: the page goes to login
 )
 
-// liveUI is GET /-/live/ui?v=1, the one socket a page's streams ride. Auth is
-// per subscription (each stream's own route); here only a signed in user may
-// keep the socket open.
-func liveUI(e *echo.Echo, secure bool) echo.HandlerFunc {
+// liveSocket is GET /-/live/ui?v=1, the one socket a page's streams ride, and
+// /-/live/logs?v=1, the one its logs ride; kinds says which streams it takes.
+// Auth is per subscription (each stream's own route); here only a signed in
+// user may keep the socket open.
+func liveSocket(e *echo.Echo, secure bool, kinds func(wire.Kind) bool) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		if err := stream.CheckBrowser(c, secure); err != nil {
 			return err
@@ -32,8 +33,7 @@ func liveUI(e *echo.Echo, secure bool) echo.HandlerFunc {
 		case middleware.Principal(c) == nil:
 			_ = conn.Close(closeSignedOut, "signed out")
 		default:
-			// logs get a socket of their own, so a flood holds nothing else back
-			stream.ServeMux(conn, e, c.Request(), func(k wire.Kind) bool { return k != "logs" })
+			stream.ServeMux(conn, e, c.Request(), kinds)
 		}
 		return nil
 	}

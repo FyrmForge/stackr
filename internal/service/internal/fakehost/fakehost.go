@@ -1303,16 +1303,29 @@ func (d *Docker) StreamLogs(ctx context.Context, id string, n int) (<-chan strin
 		d.mu.Unlock()
 		return nil, nil, notFound("container", id)
 	}
-	lines, done, cid := tail(c.lines(), n), d.exits[c.ID], c.ID
+	// a resume (WithLogsSince) reads everything and keeps what is from its time on,
+	// as the daemon does; the lines printed at start carry the start time
+	since, resume := docker.LogsSinceFrom(ctx)
+	lines := c.lines()
+	if !resume {
+		lines = tail(lines, n)
+	}
+	done, cid, started := d.exits[c.ID], c.ID, c.Started
 	d.mu.Unlock()
+	if started == "" {
+		started = now()
+	}
 
 	ch := make(chan string, 64)
 	quit := make(chan struct{})
 	var once sync.Once
 	stop := func() { once.Do(func() { close(quit) }) }
-	send := func(s string) bool {
+	send := func(at, s string) bool {
+		if t, err := time.Parse(time.RFC3339Nano, at); resume && err == nil && t.Before(since) {
+			return true
+		}
 		select {
-		case ch <- "O " + now() + " " + s:
+		case ch <- "O " + at + " " + s:
 			return true
 		case <-quit:
 			return false
@@ -1323,7 +1336,7 @@ func (d *Docker) StreamLogs(ctx context.Context, id string, n int) (<-chan strin
 	go func() {
 		defer close(ch)
 		for _, l := range lines {
-			if !send(l) || !d.chaos.pause(ctx, quit) {
+			if !send(started, l) || !d.chaos.pause(ctx, quit) {
 				return
 			}
 		}
@@ -1340,7 +1353,7 @@ func (d *Docker) StreamLogs(ctx context.Context, id string, n int) (<-chan strin
 				}
 				d.mu.Unlock()
 				if last != "" {
-					send(last)
+					send(now(), last)
 				}
 				return
 			case <-quit:
