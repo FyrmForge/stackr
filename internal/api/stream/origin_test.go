@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,7 +44,7 @@ func TestCheckBrowser(t *testing.T) {
 				r.Header.Set("Upgrade", "websocket")
 				r.Header.Set("Connection", "Upgrade")
 				r.Header.Set("Sec-WebSocket-Version", "13")
-				r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+				r.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString([]byte("the sample nonce")))
 			}
 			for _, o := range tc.origins {
 				r.Header.Add("Origin", o)
@@ -80,7 +81,7 @@ func TestCheckBrowserLoopback(t *testing.T) {
 		r.Host = tc.host
 		r.Header = http.Header{
 			"Upgrade": {"websocket"}, "Connection": {"Upgrade"}, "Origin": {tc.origin},
-			"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="},
+			"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {base64.StdEncoding.EncodeToString([]byte("the sample nonce"))},
 		}
 		if err := CheckBrowser(echo.New().NewContext(r, httptest.NewRecorder()), true); (err == nil) != tc.ok {
 			t.Errorf("host %s origin %s: %v, want ok %v", tc.host, tc.origin, err, tc.ok)
