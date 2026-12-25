@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,5 +169,78 @@ func TestOldCopy(t *testing.T) {
 		if got := volume.OldCopy(c.v); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// nodeRecorder notes which node each volume removal was sent to.
+type nodeRecorder struct {
+	*dockerfake.Fake
+	removedOn []string
+}
+
+func (r *nodeRecorder) RemoveVolume(ctx context.Context, name string) error {
+	node, _ := docker.NodeFrom(ctx)
+	r.removedOn = append(r.removedOn, node)
+	return r.Fake.RemoveVolume(ctx, name)
+}
+
+// A kept volume is only taken back on the server that holds it.
+func TestKeptVolumeOnAnotherServerIsRefused(t *testing.T) {
+	st := servicetest.Store(t)
+	here := "a"
+	l := volume.New(st.Volumes, dockerfake.New()).
+		WithNode(func(context.Context, string, string) (string, error) { return here, nil })
+	v, _, err := l.Declare(ctx, env, "data", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := l.Orphan(ctx, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.NodeID = "b"
+	if err := st.Volumes.Update(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.Declare(ctx, env, "data", nil); !isConflict(err) {
+		t.Errorf("declare = %v", err)
+	}
+	if _, err := l.Restore(ctx, o); !isConflict(err) {
+		t.Errorf("restore = %v", err)
+	}
+	here = "b"
+	if _, err := l.Restore(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := l.Get(ctx, v.ID); got.OrphanedAt != nil || got.NodeID != "" {
+		t.Errorf("taken back = %+v", got)
+	}
+}
+
+// DeleteOrphan removes on the server the row names now, not the one it named
+// when the caller read it.
+func TestDeleteOrphanUsesTheServerReadUnderTheLock(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := &nodeRecorder{Fake: dockerfake.New()}
+	l := volume.New(st.Volumes, fake).
+		WithNode(func(context.Context, string, string) (string, error) { return "a", nil })
+	v, _, err := l.Declare(ctx, env, "data", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Orphan(ctx, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := snap
+	moved.NodeID = "b"
+	if err := st.Volumes.Update(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.DeleteOrphan(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fake.removedOn, []string{"b"}) {
+		t.Errorf("removed on %v, want b", fake.removedOn)
 	}
 }

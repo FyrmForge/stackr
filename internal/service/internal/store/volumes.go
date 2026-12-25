@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -43,6 +44,10 @@ type VolumeStore interface {
 	// RepointNode moves every volume pinned to node from onto node to (an
 	// adopt hands a dead node's orphans to the adopting node). Idempotent.
 	RepointNode(ctx context.Context, from, to string) error
+	// PinKept notes nodeID on the env's kept (orphaned) volumes that name no
+	// node yet, so they are still found after the env changes server. except
+	// lists volume names that move with the env. A no-op when nodeID is "".
+	PinKept(ctx context.Context, envID, nodeID string, except ...string) error
 }
 
 var volumesT = newTable[Volume]("volumes", nil)
@@ -67,6 +72,19 @@ func (s volumes) ListByNode(ctx context.Context, nodeID string) ([]Volume, error
 
 func (s volumes) RepointNode(ctx context.Context, from, to string) error {
 	_, err := s.q.ExecContext(ctx, `UPDATE volumes SET node_id = ? WHERE node_id = ? AND node_id != ''`, to, from)
+	return mapErr(err)
+}
+
+func (s volumes) PinKept(ctx context.Context, envID, nodeID string, except ...string) error {
+	q := `UPDATE volumes SET node_id = ? WHERE scope_kind = 'env' AND scope_id = ? AND orphaned_at IS NOT NULL AND node_id = ''`
+	args := []any{nodeID, envID}
+	if len(except) > 0 {
+		q += " AND name NOT IN (?" + strings.Repeat(",?", len(except)-1) + ")"
+		for _, n := range except {
+			args = append(args, n)
+		}
+	}
+	_, err := s.q.ExecContext(ctx, q, args...)
 	return mapErr(err)
 }
 

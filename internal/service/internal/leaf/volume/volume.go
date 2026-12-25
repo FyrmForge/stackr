@@ -48,6 +48,9 @@ type Leaf struct {
 	// Node, when set, is the node a scope's volumes live on: an env's own
 	// node; "" (a stack, an org, a share) is the controller.
 	Node func(ctx context.Context, scopeKind, scopeID string) (nodeID string, err error)
+	// Server, when set, names a node for a refusal; gone = it was forgotten.
+	// Unset, the node id is the name.
+	Server func(ctx context.Context, nodeID string) (name string, gone bool, err error)
 	// Created, when set, is called with each volume Declare makes new (never
 	// an adopted orphan). The service uses it to give the volume its default
 	// backup schedule; a failure there never fails the declare.
@@ -67,6 +70,63 @@ type Leaf struct {
 func (l *Leaf) WithNode(f func(ctx context.Context, scopeKind, scopeID string) (string, error)) *Leaf {
 	l.Node = f
 	return l
+}
+
+// WithServers sets how the leaf names a node in a refusal.
+func (l *Leaf) WithServers(f func(ctx context.Context, nodeID string) (string, bool, error)) *Leaf {
+	l.Server = f
+	return l
+}
+
+// CheckHere refuses to take back a kept env volume whose data is on another
+// server than the env runs on: it would come back empty.
+func (l *Leaf) CheckHere(ctx context.Context, v store.Volume) error {
+	if v.OrphanedAt == nil || v.ScopeKind != "env" || v.NodeID == "" || l.Node == nil {
+		return nil
+	}
+	here, err := l.Node(ctx, v.ScopeKind, v.ScopeID)
+	if err != nil || here == v.NodeID {
+		return err
+	}
+	name := func(id string) (string, bool, error) {
+		if l.Server == nil {
+			return id, false, nil
+		}
+		return l.Server(ctx, id)
+	}
+	kept, gone, err := name(v.NodeID)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return errs.Conflictf("%s: Server %s is gone. Delete the kept volume.", v.Slug, kept)
+	}
+	runs, _, err := name(here)
+	if err != nil {
+		return err
+	}
+	return errs.Conflictf("%s is kept on server %s. This environment now runs on %s. Move the environment back, or delete the kept volume.", v.Slug, kept, runs)
+}
+
+// takeBack writes v's row as live again, under the orphan lock and on a fresh
+// read of where the data is. A live volume names no node: it follows its env.
+func (l *Leaf) takeBack(ctx context.Context, v *store.Volume, set func(*store.Volume)) error {
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
+	cur, err := l.volumes.Get(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	if err := l.CheckHere(ctx, cur); err != nil {
+		return err
+	}
+	if cur.OrphanedAt != nil && cur.ScopeKind == "env" && l.Node != nil {
+		cur.NodeID = ""
+	}
+	cur.OrphanedAt = nil
+	set(&cur)
+	*v = cur
+	return l.volumes.Update(ctx, cur)
 }
 
 // at is ctx for Docker calls on the node v lives on, and that node's id ("" when
@@ -179,10 +239,10 @@ func (l *Leaf) Declare(
 		return v, false, err
 	}
 	adopted = v.OrphanedAt != nil
-	v.OrphanedAt, v.InstanceID, v.FromInstance = nil, instanceID, false
-	l.orphanMu.Lock()
-	defer l.orphanMu.Unlock()
-	return v, adopted, l.volumes.Update(ctx, v)
+	err = l.takeBack(ctx, &v, func(cur *store.Volume) {
+		cur.InstanceID, cur.FromInstance = instanceID, false
+	})
+	return v, adopted, err
 }
 
 // Ensure makes the Docker volume; an existing one is fine. Returns its name.
@@ -298,10 +358,6 @@ func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	if v.OrphanedAt == nil {
 		return false, nil
 	}
-	ctx, node, err := l.at(ctx, v)
-	if err != nil {
-		return false, err
-	}
 	l.orphanMu.Lock()
 	defer l.orphanMu.Unlock()
 	cur, err := l.volumes.Get(ctx, v.ID)
@@ -313,6 +369,11 @@ func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	}
 	if cur.OrphanedAt == nil || !cur.OrphanedAt.Truncate(time.Second).Equal(v.OrphanedAt.Truncate(time.Second)) {
 		return false, nil
+	}
+	// the node comes from the row read under the lock: a move may have noted it
+	ctx, node, err := l.at(ctx, cur)
+	if err != nil {
+		return false, err
 	}
 	if err := l.RemoveNamed(ctx, node, v.Name); err != nil {
 		return true, err
@@ -522,10 +583,8 @@ func (l *Leaf) Wipe(ctx context.Context, v store.Volume) error {
 // Restore takes an orphan back: it is live again with its data. Re-declaring
 // the same slug does the same.
 func (l *Leaf) Restore(ctx context.Context, v store.Volume) (store.Volume, error) {
-	v.OrphanedAt = nil
-	l.orphanMu.Lock()
-	defer l.orphanMu.Unlock()
-	return v, l.volumes.Update(ctx, v)
+	err := l.takeBack(ctx, &v, func(*store.Volume) {})
+	return v, err
 }
 
 // ensureOnDisk is at, plus EnsureNamed when the node has a disk row (or the

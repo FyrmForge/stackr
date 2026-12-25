@@ -836,7 +836,12 @@ func (o *Orchestrator) pmRestoreEnv(ctx context.Context, by *Principal, e store.
 	if err := o.noLiveMembers(ctx, vs); err != nil {
 		return Job{}, err
 	}
-	if err := o.store.Environments.SetNode(ctx, e.ID, toNode); err != nil {
+	if err := o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := tx.Volumes.PinKept(ctx, e.ID, e.NodeID); err != nil {
+			return err
+		}
+		return tx.Environments.SetNode(ctx, e.ID, toNode)
+	}); err != nil {
 		return Job{}, err
 	}
 	o.pmAudit(ctx, by, auditEnvRestore, "env", e.ID, "to node "+o.nodeName(ctx, toNode))

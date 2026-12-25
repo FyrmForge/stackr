@@ -613,6 +613,10 @@ func (o *Orchestrator) startBackupMoveTarget(ctx context.Context, m EnvMove, sta
 		if err := tx.Environments.SetPlacement(ctx, m.EnvID, p.Placement); err != nil {
 			return err
 		}
+		// kept volumes do not move: note where their data stays
+		if err := tx.Volumes.PinKept(ctx, m.EnvID, p.From); err != nil {
+			return err
+		}
 		if err := tx.Environments.SetNode(ctx, m.EnvID, p.To); err != nil {
 			return err
 		}
