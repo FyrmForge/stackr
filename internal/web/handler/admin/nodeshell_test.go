@@ -96,7 +96,7 @@ func TestNodeShellTabAtRest(t *testing.T) {
 
 	setShell(t, s, root, "false")
 	body = s.As(t, root, "GET", base+"?tab=shell", nil).Body.String()
-	if !strings.Contains(body, "Node shells are off.") || !strings.Contains(body, ">Settings</a>") || strings.Contains(body, ">Open shell</button>") {
+	if !strings.Contains(body, "Node shells are off.") || !strings.Contains(body, ">Settings</a>") || strings.Contains(body, ">Open shell</button>") || strings.Contains(body, "systemd-run") {
 		t.Errorf("switch off: tab says\n%s", body)
 	}
 	if list := s.As(t, root, "GET", "/-/admin/nodes", nil).Body.String(); strings.Contains(list, `aria-label="Shell on`) {

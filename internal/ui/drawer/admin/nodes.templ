@@ -589,7 +589,9 @@ templ Nodes(v NodesView) {
 		}
 		@c.Section("", "", "") {
 			if v.Knobs != nil {
-				@c.SettingsForm(*v.Knobs)
+				<div class="mb-4">
+					@c.SettingsForm(*v.Knobs)
+				</div>
 			}
 			<ul class="space-y-3">
 				for _, r := range v.Rows {
