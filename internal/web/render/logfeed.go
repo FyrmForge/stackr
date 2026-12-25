@@ -2,6 +2,8 @@ package render
 
 import (
 	"context"
+	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -112,6 +114,13 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 	out := make(chan stream.Line)
 	go func() {
 		defer close(out)
+		// outside echo's Recover, and it parses what a container printed
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("render: log view panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		first := f.resumed
 		for {
 			select {
 			case l, ok := <-lines:
@@ -119,6 +128,10 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 					return
 				}
 				v := LogView(l)
+				// A resume starts with the line the viewer left off at. A newer
+				// one first means the bounded tail or a rotation cut some off.
+				gap := first && v.Time.After(f.from)
+				first = false
 				id, news := f.id(v.Time)
 				if !news {
 					continue
@@ -126,6 +139,9 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 				b, err := Event(ctx, components.LogLine(v))
 				if err != nil {
 					return
+				}
+				if gap {
+					b = `<div class="text-rw-faint" data-gap>Some lines may be missing here.</div>` + b
 				}
 				select {
 				case out <- stream.Line{HTML: b, ID: id}:

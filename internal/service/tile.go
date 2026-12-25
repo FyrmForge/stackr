@@ -671,7 +671,8 @@ func (o *Orchestrator) FollowLogs(
 }
 
 // FollowLogsSince is FollowLogs for a viewer coming back: since is asked for
-// the replica that gets followed, and a time it answers replaces the tail.
+// the replica that gets followed, and a time it answers is where to read from,
+// with the last resumeTail lines from there at most.
 func (o *Orchestrator) FollowLogsSince(
 	ctx context.Context,
 	tileID, containerID string,
@@ -689,16 +690,21 @@ func (o *Orchestrator) FollowLogsSince(
 	if err != nil {
 		return nil, nil, err
 	}
-	return o.tiles.Follow(logsSince(ctx, id, since), tileID, id, tail)
+	ctx, tail = logsSince(ctx, id, tail, since)
+	return o.tiles.Follow(ctx, tileID, id, tail)
 }
 
-func logsSince(ctx context.Context, replica string, since func(string) time.Time) context.Context {
+// resumeTail bounds a resume: the time comes from the viewer, and one far in
+// the past would replay the whole log.
+const resumeTail = 5000
+
+func logsSince(ctx context.Context, replica string, tail int, since func(string) time.Time) (context.Context, int) {
 	if since != nil {
 		if t := since(replica); !t.IsZero() {
-			return docker.WithLogsSince(ctx, t)
+			return docker.WithLogsSince(ctx, t), resumeTail
 		}
 	}
-	return ctx
+	return ctx, tail
 }
 
 var errNoContainer = errors.New("no container")

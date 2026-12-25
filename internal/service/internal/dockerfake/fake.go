@@ -108,6 +108,7 @@ type Fake struct {
 	ExitCode      int      // what Wait answers
 	WaitBlock     bool     // Wait blocks until its ctx ends
 	StreamHold    bool     // StreamLogs keeps its channel open until stop is called
+	StreamTail    int      // the tail the last StreamLogs asked for
 	// StreamFn, if set, answers StreamLogs in place of StreamOut.
 	StreamFn func(ctx context.Context, id string) (<-chan string, func(), error)
 	WaitFor  time.Duration        // Wait takes this long first (ctx ends it early)
@@ -867,7 +868,10 @@ func (f *Fake) Logs(_ context.Context, id string, _ int) (string, error) {
 	return f.LogsOut, f.rec("Logs", id)
 }
 
-func (f *Fake) StreamLogs(ctx context.Context, id string, _ int) (<-chan string, func(), error) {
+func (f *Fake) StreamLogs(ctx context.Context, id string, tail int) (<-chan string, func(), error) {
+	f.mu.Lock()
+	f.StreamTail = tail
+	f.mu.Unlock()
 	if f.StreamFn != nil {
 		if err := f.rec("StreamLogs", id); err != nil {
 			return nil, nil, err

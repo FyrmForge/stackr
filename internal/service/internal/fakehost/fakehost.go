@@ -1303,13 +1303,10 @@ func (d *Docker) StreamLogs(ctx context.Context, id string, n int) (<-chan strin
 		d.mu.Unlock()
 		return nil, nil, notFound("container", id)
 	}
-	// a resume (WithLogsSince) reads everything and keeps what is from its time on,
+	// a resume (WithLogsSince) takes the tail and keeps what is from its time on,
 	// as the daemon does; the lines printed at start carry the start time
 	since, resume := docker.LogsSinceFrom(ctx)
-	lines := c.lines()
-	if !resume {
-		lines = tail(lines, n)
-	}
+	lines := tail(c.lines(), n)
 	done, cid, started := d.exits[c.ID], c.ID, c.Started
 	d.mu.Unlock()
 	if started == "" {
