@@ -7,6 +7,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/user"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -144,10 +145,28 @@ func (o *Orchestrator) EnableUser(ctx context.Context, userID string) error {
 }
 
 // SetAdmin grants or takes the stackr admin role. Taking it closes the
-// user's sessions and keys (B16).
+// user's sessions and keys (B16). A real change commits with its log row: the
+// node shell's 24 hour hold reads it.
 func (o *Orchestrator) SetAdmin(ctx context.Context, userID string, admin bool) error {
 	defer o.accessChanged(userID)
-	return o.users.SetAdmin(ctx, userID, admin)
+	by, key := store.ActorFrom(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		users := user.New(tx.Users, tx.Sessions, tx.APIKeys)
+		u, err := users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if err := users.SetAdmin(ctx, userID, admin); err != nil || u.Admin() == admin {
+			return err
+		}
+		word := adminRemoved
+		if admin {
+			word = adminGranted
+		}
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.UserAdmin, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID, Detail: word,
+		})
+	})
 }
 
 // RemoveMember takes a user out of an org and applies the revoke rule.

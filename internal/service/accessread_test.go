@@ -75,7 +75,7 @@ func TestAccessRevokePointsCutStreams(t *testing.T) {
 			must0(t, env.Orch.Logout(ctx, token))
 		}},
 		{"change password", false, false, func(t *testing.T, env *servicetest.Env, _ *outbox, _, id, _ string, _ *service.Principal) {
-			must0(t, env.Orch.ChangePassword(ctx, id, pw, next))
+			must0(t, env.Orch.ChangePassword(ctx, id, pw, next, service.RequestMeta{}))
 		}},
 		{"set password", false, false, func(t *testing.T, env *servicetest.Env, _ *outbox, _, id, _ string, _ *service.Principal) {
 			must0(t, env.Orch.SetPassword(ctx, id, next))

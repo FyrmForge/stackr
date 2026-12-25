@@ -354,3 +354,38 @@ func TestNodeShellTicketRace(t *testing.T) {
 		t.Fatalf("wins = %d, want 1", wins)
 	}
 }
+
+// A real grant holds the new admin's node shell, a removal does not, and a
+// save that changes nothing writes nothing. No row, no grant.
+func TestNodeShellAdminGrantIsLogged(t *testing.T) {
+	t.Parallel()
+	w, by := shellWorld(t)
+	ctx := WithActor(context.Background(), by.User.ID, "k-1")
+	u, err := w.orch.users.Register(ctx, "second@x.test", pwHash(t, adminPW), "Second")
+	must(t, err)
+	must(t, w.orch.SetAdmin(ctx, u.ID, true))
+	must(t, w.orch.SetAdmin(ctx, u.ID, true))
+	es := events(t, w, securitylog.UserAdmin)
+	if len(es) != 1 || es[0].Detail != adminGranted || es[0].ActorID != by.User.ID || es[0].KeyID != "k-1" || es[0].TargetKind != "user" || es[0].TargetID != u.ID {
+		t.Fatalf("grant rows = %+v", es)
+	}
+	second, err := w.orch.SessionPrincipal(ctx, u.ID)
+	must(t, err)
+	if _, err := w.orch.NodeShellTicket(ctx, second, "sess-2", "w1", adminPW, pwMeta); !refusedAs(err, ShellCoolingOff) {
+		t.Errorf("new admin: err = %v, want cooling off", err)
+	}
+	if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); err != nil {
+		t.Errorf("the admin who granted is held too: %v", err)
+	}
+	must(t, w.orch.SetAdmin(ctx, u.ID, false))
+	if es := events(t, w, securitylog.UserAdmin); len(es) != 2 || es[0].Detail != adminRemoved {
+		t.Fatalf("removal rows = %+v", es)
+	}
+	breakAudit(t, w)
+	if err := w.orch.SetAdmin(ctx, u.ID, true); err == nil {
+		t.Error("granted with no row")
+	}
+	if got, _ := w.orch.users.Get(ctx, u.ID); got.Admin() {
+		t.Error("the refused grant went through")
+	}
+}
