@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,16 +25,17 @@ import (
 const (
 	shellRole     = "node-shell"
 	labelShellID  = "stackr.shell-id"
-	labelShellEnd = "stackr.shell-deadline"
 	shellPrefix   = "stackr-shell-"
 	shellBeatFile = "/tmp/stackr-shell-beat"
 	shellDevImage = "stackr-node-shell:dev"
 	shellLife     = 8 * time.Hour
-	shellSlack    = 10 * time.Minute // a helper's deadline label sits this far past its life
-	shellLogBack  = 9 * time.Hour
 	shellExecWait = 10 * time.Second // one heartbeat touch
 	shellExitWait = 2 * time.Second  // reading the exit code of a shell that ended itself
-	shellBeatLoop = `touch ` + shellBeatFile + `; end=$(( $(date +%s) + 28800 )); while [ $(date +%s) -lt $end ] && [ $(( $(date +%s) - $(stat -c %Y ` + shellBeatFile + `) )) -le 90 ]; do sleep 5; done`
+	shellRetry    = 10 * time.Second // between the tries at a helper that will not come off
+	// The helper rm's the beat file every 5 seconds: a miss is a round the panel
+	// did not touch it (every 30 seconds). 18 misses in a row is 90 seconds, and
+	// 5760 rounds is the 8 hour life.
+	shellBeatLoop = `touch ` + shellBeatFile + `; missed=0; rounds=0; while [ $rounds -lt 5760 ] && [ $missed -lt 18 ]; do rounds=$((rounds+1)); if rm ` + shellBeatFile + ` 2>/dev/null; then missed=0; else missed=$((missed+1)); fi; sleep 5; done`
 )
 
 // Refusal and end reasons, as the security log shows them.
@@ -59,12 +59,12 @@ var shellCmd = []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
 	`cd "$HOME" 2>/dev/null || cd /; command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l`}
 
 // shellPace is how often an open shell is checked; zero means defaultPace (tests shorten it).
-type shellPace struct{ beat, check, max, grace, sweep, start, attach time.Duration }
+type shellPace struct{ beat, check, max, grace, sweep, start, attach, retry time.Duration }
 
 // sweep, start and attach bound a Docker line that accepts and then says
 // nothing; the image pull has its own budget.
 var defaultPace = shellPace{beat: 30 * time.Second, check: 10 * time.Second, max: shellLife, grace: 10 * time.Second,
-	sweep: 10 * time.Second, start: time.Minute, attach: 15 * time.Second}
+	sweep: 10 * time.Second, start: time.Minute, attach: 15 * time.Second, retry: shellRetry}
 
 // shellSet holds the ids this panel is starting or has open; the sweep skips them.
 type shellSet struct {
@@ -77,6 +77,7 @@ func (s *shellSet) timing() shellPace {
 	return shellPace{
 		beat: cmp.Or(p.beat, d.beat), check: cmp.Or(p.check, d.check), max: cmp.Or(p.max, d.max), grace: cmp.Or(p.grace, d.grace),
 		sweep: cmp.Or(p.sweep, d.sweep), start: cmp.Or(p.start, d.start), attach: cmp.Or(p.attach, d.attach),
+		retry: cmp.Or(p.retry, d.retry),
 	}
 }
 
@@ -136,9 +137,10 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 	}
 	r, err := o.shellRefusal(ctx, by.User.ID, nodeID)
 	switch {
-	case err != nil && ctx.Err() == nil:
-		return nil, err
-	case err != nil || r.Reason != "":
+	case err != nil:
+		slog.Error("node shell: checks", "node", n.Name, "err", err.Error())
+		return nil, refused(ShellStartFailed, errs.Refused{Msg: "The shell could not start on this node."})
+	case r.Reason != "":
 		return nil, refused(r.Reason, r.Err)
 	}
 	sctx, stop := context.WithTimeout(ctx, p.sweep)
@@ -158,14 +160,13 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 		}
 	}()
 
-	deadline := strconv.FormatInt(time.Now().Add(shellLife+shellSlack).Unix(), 10)
 	ran := false // false = the image is what failed
 	run := func(ref string) error {
 		rctx, stop := context.WithTimeout(docker.WithNode(ctx, nodeID), p.start)
 		defer stop()
 		_, err := o.docker.Run(rctx, docker.ContainerSpec{
 			Name: s.name, Image: ref, Entrypoint: []string{"sh", "-c", shellBeatLoop}, Restart: "no",
-			Labels:     map[string]string{installspec.LabelRole: shellRole, docker.LabelSystem: shellRole, labelShellID: id, labelShellEnd: deadline},
+			Labels:     map[string]string{installspec.LabelRole: shellRole, docker.LabelSystem: shellRole, labelShellID: id},
 			Privileged: true, PidHost: true, DisableNetwork: true,
 		})
 		ran = !errors.Is(err, docker.ErrNotFound)
@@ -224,7 +225,7 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 	case err != nil:
 		return abort(ShellStartFailed, err)
 	case r.Reason != "":
-		return abort(r.Reason, refused(r.Reason, r))
+		return abort(r.Reason, refused(r.Reason, r.Err))
 	}
 	actx, stop := context.WithTimeout(docker.WithNode(ctx, nodeID), p.attach)
 	defer stop()
@@ -288,15 +289,34 @@ func (o *Orchestrator) attachShell(ctx context.Context, name string) (io.ReadWri
 	return nil, nil, nil, ctx.Err()
 }
 
-// shellRemove force removes a helper, bounded. A shell's own cleanup passes a
-// ctx cut loose from the request; a sweep passes its own.
-func (o *Orchestrator) shellRemove(ctx context.Context, nodeID, ref, id string) {
+// shellRemove force removes a helper, bounded, and says whether it is gone. A
+// shell's own cleanup passes a ctx cut loose from the request; a sweep passes its own.
+func (o *Orchestrator) shellRemove(ctx context.Context, nodeID, ref, id string) bool {
 	ctx, cancel := context.WithTimeout(docker.WithNode(ctx, nodeID), diskCleanWait)
 	defer cancel()
-	if err := o.docker.StopRemove(docker.WithForceRemoval(ctx), ref); err != nil && !errors.Is(err, docker.ErrNotFound) {
-		slog.Error("node shell: helper not removed", "container", ref, "err", err.Error())
-	}
+	err := o.docker.StopRemove(docker.WithForceRemoval(ctx), ref)
 	o.shellLive.Delete(id)
+	if err != nil && !errors.Is(err, docker.ErrNotFound) {
+		slog.Error("node shell: helper not removed", "container", ref, "err", err.Error())
+		return false
+	}
+	return true
+}
+
+// retryRemove tries a helper's removal again, three times, until it is gone or
+// the panel stops.
+func (s *shellRun) retryRemove(ctx context.Context) {
+	p := s.o.shellLive.timing()
+	for range 3 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(p.retry):
+		}
+		if s.o.shellRemove(ctx, s.nodeID, s.name, s.id) {
+			return
+		}
+	}
 }
 
 // sweepShells removes the node's shell helpers this panel does not hold.
@@ -317,12 +337,11 @@ func (o *Orchestrator) sweepShells(ctx context.Context, nodeID string) {
 // reconcileShells closes, with exit unknown, every shell the last panel left open. Log only.
 func (o *Orchestrator) reconcileShells(ctx context.Context) error {
 	log := securitylog.New(o.store.SecurityEvents)
-	since := time.Now().Add(-shellLogBack)
-	opens, err := log.List(ctx, securitylog.Filter{Action: securitylog.NodeShellOpen, Since: since})
+	opens, err := log.List(ctx, securitylog.Filter{Action: securitylog.NodeShellOpen})
 	if err != nil {
 		return err
 	}
-	closes, err := log.List(ctx, securitylog.Filter{Action: securitylog.NodeShellClose, Since: since})
+	closes, err := log.List(ctx, securitylog.Filter{Action: securitylog.NodeShellClose})
 	if err != nil {
 		return err
 	}
@@ -336,7 +355,7 @@ func (o *Orchestrator) reconcileShells(ctx context.Context) error {
 		if ended[id] {
 			continue
 		}
-		detail := fmt.Sprintf("%s, %s, exit unknown, %s, %s", id, time.Since(r.At).Round(time.Second), ShellPanelRestart, name)
+		detail := fmt.Sprintf("%s, at most %s, exit unknown, %s, %s", id, time.Since(r.At).Round(time.Second), ShellPanelRestart, name)
 		if err := o.store.Tx(ctx, func(tx store.Tx) error {
 			return audit(tx).Append(ctx, securitylog.Event{Action: securitylog.NodeShellClose, ActorID: r.ActorID, KeyID: r.KeyID,
 				TargetKind: r.TargetKind, TargetID: r.TargetID, Detail: detail, IP: r.IP, UserAgent: r.UserAgent})
@@ -376,19 +395,25 @@ func (s *shellRun) Finish(reason string) int {
 		if s.conn != nil { // nil when the shell never attached
 			go func() { _ = s.conn.Close() }()
 		}
-		s.o.shellRemove(context.Background(), s.nodeID, s.name, s.id)
-		s.o.shellEnded(s, reason, took, known)
+		gone := s.o.shellRemove(context.Background(), s.nodeID, s.name, s.id)
+		if !gone {
+			s.o.detach(context.Background(), s.retryRemove)
+		}
+		s.o.shellEnded(s, reason, took, known, gone)
 	})
 	return s.code
 }
 
 // shellEnded writes the close row for the opened row.
-func (o *Orchestrator) shellEnded(s *shellRun, reason string, took time.Duration, known bool) {
+func (o *Orchestrator) shellEnded(s *shellRun, reason string, took time.Duration, known, gone bool) {
 	exit := "exit unknown"
 	if known {
 		exit = fmt.Sprintf("exit %d", s.code)
 	}
 	detail := fmt.Sprintf("%s, %s, %s, %s, %s", s.id, took.Round(time.Second), exit, reason, s.nodeName)
+	if !gone {
+		detail += ", helper not removed"
+	}
 	if err := o.shellRow(context.Background(), securitylog.NodeShellClose, s.by, s.nodeID, detail, s.meta); err != nil {
 		slog.Error("audit", "action", securitylog.NodeShellClose, "error", err.Error())
 	}

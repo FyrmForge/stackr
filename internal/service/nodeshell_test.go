@@ -118,7 +118,7 @@ func TestNodeShellOpensTheHelperAndTheShell(t *testing.T) {
 	if s.Name != "stackr-shell-"+id || id == "" {
 		t.Errorf("name %q, id %q", s.Name, id)
 	}
-	if s.Labels[installspec.LabelRole] != "node-shell" || s.Labels[docker.LabelSystem] != "node-shell" || s.Labels["stackr.shell-deadline"] == "" {
+	if s.Labels[installspec.LabelRole] != "node-shell" || s.Labels[docker.LabelSystem] != "node-shell" {
 		t.Errorf("labels = %v", s.Labels)
 	}
 	var argv string
