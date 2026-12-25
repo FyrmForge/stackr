@@ -526,6 +526,7 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 	}{
 		{"exit blocks, ended by itself", ShellExited, func() (int, error) { select {} }, 1, "exit unknown", 3 * time.Second, true},
 		{"exit blocks, revoked", "revoked", func() (int, error) { select {} }, 1, "exit unknown", time.Second, false},
+		{"exit unreadable, ended by itself", ShellExited, func() (int, error) { return 0, errors.New("gone") }, 1, "exit unknown", time.Second, true},
 		{"exit readable, ended by itself", ShellExited, func() (int, error) { return 5, nil }, 5, "exit 5", time.Second, true},
 		{"exit readable, revoked", "revoked", func() (int, error) { return 5, nil }, 1, "exit unknown", time.Second, false},
 	}
@@ -600,10 +601,10 @@ func TestNodeShellClientLeavesDuringPull(t *testing.T) {
 	w, by := shellDockerWorld(t)
 	installPanel(w)
 	w.fake.PullFor = time.Minute
+	ctx, cancel := context.WithCancel(context.Background())
+	steer(w).pull = cancel // the client leaves with the pull under way
 	tk, err := w.orch.NodeShellTicket(context.Background(), by, "sess-1", "w1", adminPW, pwMeta)
 	must(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
 	_, err = w.orch.NodeShell(ctx, by, "sess-1", "w1", tk, pwMeta, io.Discard, nil)
 	if err == nil || !refusedAs(err, ShellClientLeft) {
 		t.Fatalf("err = %v, want reason %q", err, ShellClientLeft)

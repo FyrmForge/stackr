@@ -164,7 +164,8 @@ func setupOpen(c *echo.Context) bool {
 // request queues record who asked.
 func acting(c *echo.Context, p *service.Principal) {
 	r := c.Request()
-	c.SetRequest(r.WithContext(service.WithActor(r.Context(), p.User.ID, p.KeyID)))
+	meta := service.RequestMeta{IP: c.RealIP(), UserAgent: r.UserAgent()}
+	c.SetRequest(r.WithContext(service.WithMeta(service.WithActor(r.Context(), p.User.ID, p.KeyID), meta)))
 }
 
 // Authed gates the routes about the caller alone: /me, the org list.

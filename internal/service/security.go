@@ -21,6 +21,18 @@ type SecurityFilter = store.SecurityFilter
 // RequestMeta is what the HTTP layer knows about the caller of a login.
 type RequestMeta struct{ IP, UserAgent string }
 
+type metaKey struct{}
+
+// WithMeta puts the caller's address and agent in ctx, for the rows that keep them.
+func WithMeta(ctx context.Context, m RequestMeta) context.Context {
+	return context.WithValue(ctx, metaKey{}, m)
+}
+
+func metaFrom(ctx context.Context) RequestMeta {
+	m, _ := ctx.Value(metaKey{}).(RequestMeta)
+	return m
+}
+
 // agent is the user agent, clipped for the audit log.
 func (m RequestMeta) agent() string { return strings.ToValidUTF8(clipBytes(m.UserAgent, 512), "") }
 

@@ -71,11 +71,12 @@ func (t *pwTries) take(userID string) (ok bool, reset time.Time, first bool) {
 	return true, w.reset, false
 }
 
-// give hands back a slot taken on userID.
-func (t *pwTries) give(userID string) {
+// give hands back a slot taken on userID in the window that ends at reset; a
+// window that rolled over meanwhile is not lowered.
+func (t *pwTries) give(userID string, reset time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if w, ok := t.m[userID]; ok && w.n > 0 {
+	if w, ok := t.m[userID]; ok && w.reset.Equal(reset) && w.n > 0 {
 		w.n--
 		t.m[userID] = w
 	}
@@ -108,7 +109,7 @@ func (o *Orchestrator) guardPassword(ctx context.Context, userID, prompt, field 
 		o.logPassword(ctx, userID, prompt, meta)
 		return passwordRefusal{bad: bad}
 	}
-	o.passwords.give(userID)
+	o.passwords.give(userID, reset)
 	return err
 }
 

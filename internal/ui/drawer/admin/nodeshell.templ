@@ -23,7 +23,8 @@ type NodeShellView struct {
 // slot, which only a shell that was just opened fills. NodeBody's #node-shell
 // wraps it.
 templ NodeShellTab(v NodeShellView) {
-	<div class="space-y-4">
+	// htmx must never save a page with a ticket in it to localStorage
+	<div class="space-y-4" hx-history="false">
 		@NodeShellRow(v)
 		if v.State == "" {
 			<p class="text-sm text-rw-muted">Long jobs: use systemd-run.</p>

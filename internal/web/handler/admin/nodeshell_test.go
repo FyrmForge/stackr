@@ -12,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/auth"
 
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
 
@@ -235,5 +236,37 @@ func TestNodeShellSecretsStayOutOfLogs(t *testing.T) {
 	}
 	if out := buf.String(); strings.Contains(out, shellPW) || strings.Contains(out, m[1]) {
 		t.Errorf("log output holds the password or the ticket:\n%s", out)
+	}
+}
+
+// htmx must never put a page holding a ticket into localStorage.
+func TestNodeShellTabKeepsNoHistory(t *testing.T) {
+	s := webtest.New(t)
+	root := shellAdmin(t, s)
+	id := s.Worker(t, "w1", "fp")
+	setShell(t, s, root, "true")
+	body := s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=shell", nil).Body.String()
+	if !strings.Contains(body, `hx-history="false"`) {
+		t.Errorf("the Shell tab lets htmx keep the page:\n%s", body)
+	}
+}
+
+// The web routes hand the caller's address and agent to the rows.
+func TestNodeShellRowsCarryTheWebCaller(t *testing.T) {
+	s := webtest.New(t)
+	root := shellAdmin(t, s)
+	other := s.User(t, "two@x.test", false)
+	setShell(t, s, root, "true")
+	if rec := s.As(t, root, "POST", "/-/admin/users/"+other+"/admin?admin=true", url.Values{}); rec.Code != http.StatusOK {
+		t.Fatalf("make admin = %d\n%s", rec.Code, rec.Body)
+	}
+	for _, action := range []string{"node.shell_setting", "user.admin"} {
+		es, err := s.Orch.SecurityLog(t.Context(), service.SecurityFilter{Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(es) != 1 || es[0].IP == "" {
+			t.Errorf("%s rows = %+v, want one with an address", action, es)
+		}
 	}
 }

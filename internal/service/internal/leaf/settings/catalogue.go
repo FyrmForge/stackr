@@ -133,7 +133,7 @@ var Catalogue = []Knob{
 		Type:    TBool,
 		Default: "false",
 		Scopes:  Flat,
-		Desc:    "Admins can open a root shell on a node.",
+		Desc:    "Admins can open a root shell on a node; a stolen admin login can too.",
 	},
 	{
 		Key:     "workers",

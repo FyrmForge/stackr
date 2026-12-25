@@ -490,19 +490,25 @@ func (o *Orchestrator) setNodeShell(ctx context.Context, raw string) error {
 	if ctx.Value(serverFileKey{}) != nil {
 		from = "server file"
 	}
-	detail := word + ", " + from
+	user, key := store.ActorFrom(ctx)
+	meta := metaFrom(ctx)
+	row := securitylog.Event{
+		Action: securitylog.NodeShellSetting, ActorID: user, KeyID: key,
+		TargetKind: ScopeServer, TargetID: ScopeServer, Detail: word + ", " + from,
+		IP: meta.IP, UserAgent: meta.agent(),
+	}
 	if !on {
 		if err := o.settings.Set(ctx, "node_shell", stored); err != nil {
 			return err
 		}
-		return o.noted(ctx, nil, securitylog.NodeShellSetting, ScopeServer, ScopeServer, detail)
+		// the switch is off: a hang up now must not lose its row
+		if err := securitylog.New(o.store.SecurityEvents).Append(context.WithoutCancel(ctx), row); err != nil {
+			slog.Error("audit", "action", row.Action, "error", err.Error())
+		}
+		return nil
 	}
-	user, key := store.ActorFrom(ctx)
 	return o.store.Tx(ctx, func(tx store.Tx) error {
-		if err := audit(tx).Append(ctx, securitylog.Event{
-			Action: securitylog.NodeShellSetting, ActorID: user, KeyID: key,
-			TargetKind: ScopeServer, TargetID: ScopeServer, Detail: detail,
-		}); err != nil {
+		if err := audit(tx).Append(ctx, row); err != nil {
 			return err
 		}
 		return tx.Settings.Set(ctx, "node_shell", stored)

@@ -163,8 +163,10 @@ func (o *Orchestrator) SetAdmin(ctx context.Context, userID string, admin bool) 
 		if admin {
 			word = adminGranted
 		}
+		meta := metaFrom(ctx)
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.UserAdmin, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID, Detail: word,
+			IP: meta.IP, UserAgent: meta.agent(),
 		})
 	})
 }
