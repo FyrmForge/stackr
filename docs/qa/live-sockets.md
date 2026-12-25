@@ -29,7 +29,8 @@ Each step says what to do, then what you should see.
 
 5. **Removed access.** Online: remove the second user's membership in
    the org while their tab is open.
-   See: that tab reloads once within about 5 s. It does not loop.
+   See: that tab reloads once within about 5 s. It does not loop. One
+   update already on its way when access ends may still arrive.
 
 6. **Removed access, offline.** Take the viewer's tab offline, remove
    their access, then put it back online.
@@ -49,14 +50,23 @@ Each step says what to do, then what you should see.
    Set DevTools to offline for about 20 s, then back to online.
    See: no reload while offline. After it is back, the
    log continues with no line shown twice. Lines printed while offline
-   appear, up to the amount the log view keeps. A run log, or a container
-   that was replaced, empties the pane and shows the fresh tail instead.
+   appear, up to the amount the log view keeps. A run log empties the
+   pane and shows the fresh tail instead. A redeploy ends the open log: it
+   follows one container.
 
 10. **STACKR_LIVE=sse.** Open a tab, then restart the panel with
     `STACKR_LIVE=sse` in its environment.
     See: the tab reloads once after a few failed reconnects. After the
     reload there are no `/-/live` sockets in the Network tab; streams use
     plain EventSource. A new tab has no `/-/live` socket at all.
+
+11. **Laptop sleep.** Suspend the laptop for a few minutes with a canvas
+    open, then wake it.
+    See: the views are current again within a few seconds, no reload.
+
+12. **Owner made member.** Keep the org canvas open as an owner, and make
+    that user a member from the second browser.
+    See: the owner only cards are gone within about 5 s, no loop.
 
 ## Results
 
