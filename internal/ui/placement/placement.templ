@@ -25,7 +25,7 @@ type Option struct{ ID, Name, Hint string }
 // moving it; nil = at that end. State is in use, standby, down or "".
 type Rung struct {
 	NodeID, Name, State, Detail string
-	Own                         bool
+	Own, Gone                   bool // Gone: the placement's node was forgotten
 	Up, Down                    []string
 }
 
@@ -463,7 +463,7 @@ templ exits(v View) {
 				for i, r := range v.Rungs {
 					<li class="py-3 flex flex-wrap items-center gap-3 text-sm">
 						<span class="w-5 text-rw-faint">{ strconv.Itoa(i+1) }</span>
-						<span class="flex-1 min-w-0 truncate text-rw-text">{ r.Name }</span>
+						<span class="flex-1 min-w-0 truncate text-rw-text">{ r.Name + goneSuffix(r.Gone) }</span>
 						if r.State != "" {
 							@c.Pill(r.State, stateTone(r.State))
 						}
@@ -510,6 +510,13 @@ templ reorder(label, action string, ids []string) {
 			<button type="submit" class="btn btn-ghost btn-sm">{ label }</button>
 		</form>
 	}
+}
+
+func goneSuffix(gone bool) string {
+	if gone {
+		return " (gone)"
+	}
+	return ""
 }
 
 func stateTone(s string) string {

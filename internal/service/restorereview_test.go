@@ -238,7 +238,7 @@ func TestDumpRestoreNotQueuedQueuesNoLaterDeploy(t *testing.T) {
 	ps, err := w.orch.Problems(ctx)
 	must(t, err)
 	if !slices.ContainsFunc(ps, func(p Problem) bool {
-		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "Not started: app.")
+		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "Not started in "+w.orch.scopePath(ctx, ScopeEnv, w.env)+": app.")
 	}) {
 		t.Errorf("problems = %+v", ps)
 	}

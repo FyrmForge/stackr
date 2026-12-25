@@ -302,7 +302,7 @@ func TestRestoreFailedKeepsAppStopped(t *testing.T) {
 	ps, err := w.orch.Problems(ctx)
 	must(t, err)
 	if !slices.ContainsFunc(ps, func(p Problem) bool {
-		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "app") && strings.Contains(p.Message, "data")
+		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "app in "+w.orch.scopePath(ctx, ScopeEnv, w.env)+" was not started") && strings.Contains(p.Message, "data")
 	}) {
 		t.Errorf("problems = %+v", ps)
 	}

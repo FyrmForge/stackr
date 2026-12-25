@@ -1042,7 +1042,7 @@ func (o *Orchestrator) rebuildProblem(ctx context.Context, envID string, ts []st
 	}
 	msg := strings.Join(why, " ") + " Restore the volumes, then deploy."
 	if len(apps) > 0 {
-		msg = "Not started: " + strings.Join(apps, ", ") + ". " + msg
+		msg = "Not started in " + o.scopePath(ctx, ScopeEnv, envID) + ": " + strings.Join(apps, ", ") + ". " + msg
 	}
 	o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, msg)
 }
@@ -1081,10 +1081,10 @@ func (o *Orchestrator) restoresRefused(ctx context.Context, tileID string, resto
 			app = t.Slug
 		}
 		envID := o.tileEnvID(ctx, tileID)
-		msg := fmt.Sprintf("%s was not started. The restore of %s %s. Restore the volume, then deploy.", app, vol, what)
-		o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, msg)
+		problem := fmt.Sprintf("%s in %s was not started. The restore of %s %s. Restore the volume, then deploy.", app, o.scopePath(ctx, ScopeEnv, envID), vol, what)
+		o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, problem)
 		_ = o.noted(ctx, nil, auditEnvRestoreFailed, "env", envID, "restore failed: "+vol+"; "+app+" not started")
-		return errs.Refusedf("%s", msg)
+		return errs.Refusedf("%s was not started. The restore of %s %s. Restore the volume, then deploy.", app, vol, what)
 	}
 	return nil
 }
