@@ -63,6 +63,7 @@ function pollDirty(root) {
     if (!root) return false;
     return Array.prototype.some.call(root.querySelectorAll('input,select,textarea'), function (f) {
         if (f.type === 'hidden' || f.type === 'submit' || f.type === 'button' || f.type === 'file') return false;
+        if (f.dataset && 'look' in f.dataset) return false; // a canvas view option, kept in the browser
         if (f.type === 'checkbox' || f.type === 'radio') return f.checked !== f.defaultChecked;
         if (f.tagName === 'SELECT') {
             if (!f.multiple) {

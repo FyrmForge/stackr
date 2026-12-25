@@ -70,6 +70,7 @@ class FlashToast extends HTMLElement {
   };
 
   private backgroundFailed(): void {
+    if (document.getElementById("stale-page")?.hidden === false) return; // out of date: polls will not recover
     const now = Date.now();
     if (!this.failingSince) this.failingSince = now;
     if (this.reconnecting || now - this.failingSince < RECONNECT_MS) return;

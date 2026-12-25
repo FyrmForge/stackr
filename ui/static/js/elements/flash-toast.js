@@ -49,6 +49,8 @@ class FlashToast extends HTMLElement {
         }
     };
     backgroundFailed() {
+        if (document.getElementById("stale-page")?.hidden === false)
+            return;
         const now = Date.now();
         if (!this.failingSince)
             this.failingSince = now;
