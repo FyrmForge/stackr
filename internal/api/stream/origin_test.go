@@ -59,3 +59,31 @@ func TestCheckBrowser(t *testing.T) {
 		})
 	}
 }
+
+// Dev runs on plain http with Secure cookies, which browsers keep for loopback.
+func TestCheckBrowserLoopback(t *testing.T) {
+	for _, tc := range []struct {
+		host, origin string
+		ok           bool
+	}{
+		{"localhost:3000", "http://localhost:3000", true},
+		{"127.0.0.1:3000", "http://127.0.0.1:3000", true},
+		{"[::1]:3000", "http://[::1]:3000", true},
+		{"localhost:3000", "https://localhost:3000", true},
+		{"localhost:3000", "http://localhost:8080", false},
+		{"localhost:3000", "http://127.0.0.1:3000", false},
+		{"localhost:3000", "ws://localhost:3000", false},
+		{"localhost.evil.example", "http://localhost.evil.example", false},
+		{"192.168.1.5", "http://192.168.1.5", false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://x/-/live/ui?v=1", nil)
+		r.Host = tc.host
+		r.Header = http.Header{
+			"Upgrade": {"websocket"}, "Connection": {"Upgrade"}, "Origin": {tc.origin},
+			"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="},
+		}
+		if err := CheckBrowser(echo.New().NewContext(r, httptest.NewRecorder()), true); (err == nil) != tc.ok {
+			t.Errorf("host %s origin %s: %v, want ok %v", tc.host, tc.origin, err, tc.ok)
+		}
+	}
+}

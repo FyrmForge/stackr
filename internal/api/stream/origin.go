@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,8 +32,14 @@ func CheckBrowser(c *echo.Context, secure bool) error {
 	if secure {
 		want = "https"
 	}
-	if u.Scheme != want || !strings.EqualFold(u.Host, r.Host) {
+	// Browsers keep Secure cookies on plain http for loopback, so dev signs in there.
+	schemeOK := u.Scheme == want || (u.Scheme == "http" && loopback(u.Hostname()))
+	if !schemeOK || !strings.EqualFold(u.Host, r.Host) {
 		return refused
 	}
 	return nil
+}
+
+func loopback(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }

@@ -31,6 +31,9 @@ var PollEvery = 500 * time.Millisecond
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
 func detach(c *echo.Context, g *Guard) (ctx context.Context, gone func() bool) {
+	if s := sinkOf(c); s != nil {
+		g.OnCut(func(cause error) { s.cut(errors.Is(cause, ErrRevoked)) })
+	}
 	req := c.Request().Context()
 	return g.Context(), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() || !g.Live() }
 }
@@ -390,6 +393,9 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 	// bye sends the last word of a stream whose access ended
 	bye := func() error {
 		if last != nil && errors.Is(g.Cause(), ErrRevoked) {
+			if s := sinkOf(c); s != nil {
+				s.lastWord()
+			}
 			for _, m := range last() {
 				if event(c, m.Name, m.Body) != nil {
 					break

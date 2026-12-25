@@ -165,8 +165,17 @@ func (p *pipe) quiet(t *testing.T) {
 	}
 }
 
+// panel serves h at /t/canvas and /t/flip with a check that always passes.
 func panel(h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Echo {
+	return panelOf(allow, h, m...)
+}
+
+// panelOf is panel with its own stored check, put in place by check before m.
+func panelOf(check func(*echo.Context), h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Echo {
 	e := echo.New()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error { check(c); return next(c) }
+	})
 	e.Use(m...)
 	e.Use(Allow)
 	g := e.Group("/t")
@@ -914,6 +923,7 @@ func TestLinesCancelAndDeadline(t *testing.T) {
 	run := func(ctx context.Context) (ended, stopped chan struct{}) {
 		ended, stopped = make(chan struct{}), make(chan struct{})
 		c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil).WithContext(ctx), httptest.NewRecorder())
+		allow(c)
 		go func() {
 			_ = Lines(c, make(chan string), func() { close(stopped) })
 			close(ended)
@@ -936,6 +946,7 @@ func TestLinesCancelAndDeadline(t *testing.T) {
 	ended = make(chan struct{})
 	rec := httptest.NewRecorder()
 	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil).WithContext(late), rec)
+	allow(c)
 	go func() { _ = Lines(c, ch, func() {}); close(ended) }()
 	<-late.Done()
 	select {
@@ -949,4 +960,221 @@ func TestLinesCancelAndDeadline(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `data: "after"`) {
 		t.Fatalf("body %q", rec.Body.String())
 	}
+}
+
+// awaitClosed reads frames until sub id's closed one, and says its status and
+// how long after start it came. Other frames are skipped.
+func awaitClosed(t *testing.T, p *pipe, start time.Time, id int) (status int, after time.Duration) {
+	t.Helper()
+	for range 60 {
+		select {
+		case b := <-p.out:
+			var g got
+			if err := json.Unmarshal(b, &g); err != nil {
+				t.Fatal(err)
+			}
+			if g.Op == "closed" && g.ID == id {
+				return g.Status, time.Since(start)
+			}
+		case <-time.After(time.Second):
+		}
+	}
+	t.Fatalf("sub %d never closed", id)
+	return 0, 0
+}
+
+// A revoke of one sub on a socket: its queued events are dropped, it closes
+// with status 0, and the other sub goes on.
+func TestMuxRevokeDropsOnlyThatSub(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		var v atomic.Int64
+		bad, good := newCred(), newCred()
+		p, m, _ := dial(t, panelOf(func(c *echo.Context) {
+			if c.QueryParam("n") == "bad" {
+				SetRights(c, bad.rights(""))
+			} else {
+				SetRights(c, good.rights(""))
+			}
+		}, canvasOf(&v, 0)), nil)
+		p.sub(t, 1, "/t/canvas?n=bad")
+		p.sub(t, 2, "/t/canvas?n=good")
+		time.Sleep(time.Second) // nobody reads: the events queue up
+		v.Store(1)
+		time.Sleep(time.Second)
+		if n, _ := held(m); n < 4 {
+			t.Fatalf("holds %d event frames, want the queued ones", n)
+		}
+		bad.set(fmt.Errorf("%w: gone", ErrRevoked), nil)
+		bad.signal()
+		synctest.Wait()
+		if n, _ := held(m); n != 2 {
+			t.Fatalf("holds %d event frames after the revoke, want good's 2", n)
+		}
+		v.Store(2)
+		frames := p.drain(t)
+		var all []string
+		for _, g := range frames {
+			if g.Op == "event" && g.ID == 1 {
+				t.Fatalf("event of the revoked sub: %s", g)
+			}
+			if g.Op == "closed" && g.ID == 1 && g.Status != 0 {
+				t.Fatalf("closed %d, want 0", g.Status)
+			}
+			all = append(all, g.String())
+		}
+		if !slices.Contains(all, "event 2 graph good 2") {
+			t.Fatalf("good sub stopped: %v", all)
+		}
+		if !slices.Contains(all, "closed 1 0") {
+			t.Fatalf("no closed 1 0: %v", all)
+		}
+		running(t, 1)
+	})
+}
+
+// A check that errors, or never answers, cuts the sub exactly 20 s after the
+// start of the last good check: here the one at the 10 s tick.
+func TestMuxUnverifiedCutsAtMaxAge(t *testing.T) {
+	for _, name := range []string{"errors", "hangs", "hangs deaf to ctx"} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				f := newCred()
+				release := make(chan struct{})
+				defer close(release)
+				f.deaf = name == "hangs deaf to ctx"
+				p, _, _ := dial(t, panelOf(func(c *echo.Context) { SetRights(c, f.rights("")) },
+					canvasOf(new(atomic.Int64), 0)), nil)
+				start := time.Now()
+				p.sub(t, 1, "/t/canvas")
+				p.want(t, "open 1 canvas")
+				time.Sleep(12 * time.Second) // the 10 s tick was good
+				if name == "errors" {
+					f.set(errors.New("database is busy"), nil)
+				} else {
+					f.set(nil, release)
+				}
+				status, after := awaitClosed(t, p, start, 1)
+				if status != 503 || after != 30*time.Second {
+					t.Fatalf("closed %d after %s, want 503 after 30s (20 s from the 10 s check)", status, after)
+				}
+			})
+		})
+	}
+}
+
+// A revoke before the first frame: the route's refusal answers the sub, no
+// open and no event. A check that cannot be made answers 503 the same way.
+func TestMuxRefusedAtFirstCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"revoked", fmt.Errorf("%w: gone", ErrRevoked), "closed 1 403"},
+		{"unverified", errors.New("database is busy"), "closed 1 503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				var v atomic.Int64
+				f := newCred()
+				p, _, _ := dial(t, panelOf(func(c *echo.Context) {
+					SetRights(c, f.rights(""))
+					f.set(tc.err, nil) // between the middleware and the first frame
+				}, canvasOf(&v, 0)), nil)
+				p.sub(t, 1, "/t/canvas?n=a")
+				p.want(t, tc.want)
+				p.quiet(t)
+				running(t, 0)
+			})
+		})
+	}
+}
+
+// A Watch with OnRevoked sends its last events after a revoke, then closes 0.
+func TestMuxRevokeLastWord(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		f := newCred()
+		p, _, _ := dial(t, panelOf(func(c *echo.Context) { SetRights(c, f.rights("")) },
+			func(c *echo.Context) error {
+				OnRevoked(c, func() []Msg { return []Msg{{Name: "footer:x", Body: HTML("gone")}} })
+				return Watch(c, func(context.Context) ([]Msg, error) { return nil, nil })
+			}), nil)
+		p.sub(t, 1, "/t/canvas")
+		p.want(t, "open 1 canvas")
+		f.set(fmt.Errorf("%w: gone", ErrRevoked), nil)
+		f.signal()
+		p.want(t, "event 1 footer:x gone", "closed 1 0")
+		running(t, 0)
+	})
+}
+
+// A revoke while the producer waits on a full queue: the producer returns and
+// the queued events go.
+func TestMuxRevokeWhileProducerWaits(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		f := newCred()
+		many := make([]Msg, 40)
+		for i := range many {
+			many[i] = Msg{Name: "graph", Body: HTML("x")}
+		}
+		p, m, _ := dial(t, panelOf(func(c *echo.Context) { SetRights(c, f.rights("")) },
+			func(c *echo.Context) error {
+				return Watch(c, func(context.Context) ([]Msg, error) { return many, nil })
+			}), nil)
+		p.sub(t, 1, "/t/canvas")
+		p.want(t, "open 1 canvas")
+		synctest.Wait()
+		if n, _ := held(m); n != maxEvents {
+			t.Fatalf("holds %d, want the queue full", n)
+		}
+		f.set(fmt.Errorf("%w: gone", ErrRevoked), nil)
+		f.signal()
+		running(t, 0)
+		// the one frame the writer already holds is being written: it goes
+		if n, _ := held(m); n != 1 {
+			t.Fatalf("holds %d event frames, want only the one being written", n)
+		}
+		frames := p.drain(t)
+		if len(frames) < 2 || frames[len(frames)-1].String() != "closed 1 0" {
+			t.Fatalf("frames %v, want the one in flight then closed 0", frames)
+		}
+	})
+}
+
+// Two subs on one socket with the same Rights.Key read once per change: the
+// read takes time, so both checks overlap on the one signal.
+func TestMuxSameKeyOneRead(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		f := newCred()
+		r := f.rights("k")
+		read := r.Read
+		r.Read = func(ctx context.Context) (any, error) {
+			time.Sleep(100 * time.Millisecond)
+			return read(ctx)
+		}
+		p, _, _ := dial(t, panelOf(func(c *echo.Context) { SetRights(c, r) },
+			canvasOf(new(atomic.Int64), 0)), nil)
+		p.sub(t, 1, "/t/canvas?n=a")
+		p.sub(t, 2, "/t/canvas?n=b")
+		time.Sleep(200 * time.Millisecond) // the read takes 100 ms of fake time
+		synctest.Wait()
+		if n := f.count(); n != 1 {
+			t.Fatalf("reads for two subs at the start = %d, want 1", n)
+		}
+		time.Sleep(time.Second)
+		before := f.count()
+		f.signal()
+		time.Sleep(time.Second)
+		if n := f.count() - before; n != 1 {
+			t.Fatalf("reads for one change = %d, want 1", n)
+		}
+		if n := Active(); n != 2 {
+			t.Fatalf("Active() = %d, want both subs live", n)
+		}
+		for _, g := range p.drain(t) {
+			if g.Op == "closed" {
+				t.Fatalf("a sub closed: %s", g)
+			}
+		}
+	})
 }
