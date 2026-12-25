@@ -32,9 +32,11 @@ func (Kind) Steps() []connectors.Step {
 		Title: "API token",
 		Intro: "Make an API token in Cloudflare.",
 		List: []string{
-			"Open My Profile, API Tokens, Create Token, Create Custom Token.",
-			"Add the permissions Zone Read, DNS Edit and Zone Settings Read.",
-			"Pick the zones it may reach, create the token and copy it.",
+			"Open your profile, API credentials, API tokens, Create token.",
+			"Pick Start from scratch, then Start with a Zone policy.",
+			"Choose the zones it may reach.",
+			"Under DNS & Zones tick DNS Edit, Zone Read and Zone Settings Read.",
+			"Create the token and copy it.",
 		},
 		LinkLabel: "Open Cloudflare API tokens", LinkURL: "https://dash.cloudflare.com/profile/api-tokens",
 		Fields: []connectors.Field{
