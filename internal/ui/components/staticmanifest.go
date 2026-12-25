@@ -15,7 +15,7 @@ var StaticManifest = map[string]string{
 	"js/elements/flash-toast.js": "js/elements/flash-toast.501050e8900f.js",
 	"js/elements/graph-canvas.js": "js/elements/graph-canvas.1f0412f2c20d.js",
 	"js/elements/graph-node.js": "js/elements/graph-node.1f8fc46a398f.js",
-	"js/elements/live-socket.js": "js/elements/live-socket.b050aade9d07.js",
+	"js/elements/live-socket.js": "js/elements/live-socket.e96c37b9534d.js",
 	"js/elements/local-time.js": "js/elements/local-time.8c2649648e5f.js",
 	"js/elements/log-pane.js": "js/elements/log-pane.695cb2926c42.js",
 	"js/elements/metric-chart.js": "js/elements/metric-chart.05d6564a1e3f.js",

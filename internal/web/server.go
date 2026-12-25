@@ -10,6 +10,8 @@ import (
 	"github.com/FyrmForge/hamr/pkg/server"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
@@ -89,6 +91,9 @@ func noReferrer(next echo.HandlerFunc) echo.HandlerFunc {
 // RegisterRoutes registers all web route handlers on the server.
 func RegisterRoutes(srv *server.Server, deps *Deps) {
 	e := srv.Echo()
+	// Refuses a socket's subscription unless its route is a stream of a kind
+	// the socket carries. Plain requests pass.
+	e.Use(stream.Allow)
 
 	// Content Security Policy.
 	// No inline scripts or handlers: an injected one does not run. Styles stay
@@ -162,6 +167,11 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.Use(setup.ServerPending(deps.Orch))
 	site.Use(setup.Pending)
 	auth := deps.Access.Browser()
+
+	// GET /-/live/ui: the shared live socket. Off with STACKR_LIVE=sse.
+	if !deps.LiveSSE {
+		site.GET("/-/live/ui", liveUI(e, CookieSecure(deps.BaseURL)))
+	}
 
 	// Dev-only sample email endpoint. Sends a test message through the
 	// configured email.Sender so you can smoke-test the /__hamr/mail inbox.
@@ -244,7 +254,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	}
 	for _, l := range levels {
 		site.GET(cmp.Or(l.path, "/"), cv.Page, page, l.read)
-		site.GET(l.path+"/-/events", cv.Events, l.read)
+		stream.GET(site, l.path+"/-/events", wire.Canvas, cv.Events, l.read)
 		site.GET(l.path+"/-/banners", render.Banners, l.read)
 		if l.path != "" {
 			site.GET(l.path+"/-/job-live", render.JobLive(deps.Orch), deps.Access.Require("deployment.read"))

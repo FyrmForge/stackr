@@ -13,6 +13,7 @@ func TestEventMatch(t *testing.T) {
 	}{
 		{"graph", true},
 		{"traffic", true},
+		{"releases", true},
 		{"footer:abc", true},
 		{"footer:", false},
 		{"footer", false},

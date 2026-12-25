@@ -22,6 +22,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -55,7 +56,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
 	g.GET(b+"/domains/live", h.domainsLive, a.Require("admin.read"))
-	g.GET(b+"/connectors/live", h.connectorsLive, a.Require("admin.read"))
+	stream.GET(g, b+"/connectors/live", wire.Flip, h.connectorsLive, a.Require("admin.read"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
 	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {

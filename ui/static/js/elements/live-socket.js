@@ -1,5 +1,5 @@
 const KINDS = new Map([
-    ["canvas", (ev) => ev === "graph" || ev === "traffic" || (ev.startsWith("footer:") && ev.length > 7)],
+    ["canvas", (ev) => ev === "graph" || ev === "releases" || ev === "traffic" || (ev.startsWith("footer:") && ev.length > 7)],
     ["flip", (ev) => ev === "connectors" || ev === "tsheld" || ev === "tsmodal"],
 ]);
 function good(f) {

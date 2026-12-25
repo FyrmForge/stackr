@@ -4,16 +4,24 @@ package webtest
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/FyrmForge/hamr/pkg/email"
 	"github.com/FyrmForge/hamr/pkg/server"
+	"github.com/coder/websocket"
+	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
@@ -24,6 +32,8 @@ type Site struct {
 	*servicetest.Env
 	Org     string
 	Tile    servicetest.Tile
+	Mail    *Mail // the outbound mail the site sent, none of it goes anywhere
+	e       *echo.Echo
 	h       http.Handler
 	session string
 }
@@ -46,7 +56,8 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 	if err != nil {
 		t.Fatal(err)
 	}
-	web.RegisterRoutes(srv, &web.Deps{Orch: env.Orch, Access: middleware.NewAccess(env.Orch), DevMode: true})
+	mail := &Mail{}
+	web.RegisterRoutes(srv, &web.Deps{Orch: env.Orch, Access: middleware.NewAccess(env.Orch), DevMode: true, EmailSender: mail})
 	org := env.Org(t, "acme")
 	owner := env.User(t, "owner@acme.test", false)
 	env.Member(t, org, owner, "owner")
@@ -54,6 +65,8 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 		Env:     env,
 		Org:     org,
 		Tile:    env.Tile(t, org),
+		Mail:    mail,
+		e:       srv.Echo(),
 		h:       srv.Echo(),
 		session: env.Session(t, owner),
 	}
@@ -147,4 +160,90 @@ func (s *Site) DoNoCSRF(t *testing.T, method, path string) *httptest.ResponseRec
 	rec := httptest.NewRecorder()
 	s.h.ServeHTTP(rec, req)
 	return rec
+}
+
+// CookieHeader is the owner's Cookie header, for a request the helpers do not shape.
+func (s *Site) CookieHeader() string {
+	return s.Orch.Sessions().CookieName() + "=" + s.session
+}
+
+// Socket is the live socket over an in memory frame pair: Send queues what
+// the browser sends, Frames is what the server sent so far.
+type Socket struct {
+	in  chan string
+	mu  sync.Mutex
+	out []string
+}
+
+// Socket is SocketAs as the owner.
+func (s *Site) Socket(t *testing.T) *Socket {
+	t.Helper()
+	return s.SocketAs(t, s.session)
+}
+
+// SocketAs runs the live socket's subscriptions as session ("" = a visitor)
+// without a listener. Call it inside a synctest bubble, and CloseIn at the end.
+func (s *Site) SocketAs(t *testing.T, session string) *Socket {
+	t.Helper()
+	k := &Socket{in: make(chan string, 16)}
+	hs := httptest.NewRequest(http.MethodGet, "/-/live/ui?v=1", nil)
+	if session != "" {
+		hs.AddCookie(&http.Cookie{Name: s.Orch.Sessions().CookieName(), Value: session})
+	}
+	go stream.ServeMux(k, s.e, hs, func(wire.Kind) bool { return true })
+	return k
+}
+
+// Send queues one frame from the browser.
+func (k *Socket) Send(frame string) { k.in <- frame }
+
+// CloseIn is the browser going away: the socket closes normally.
+func (k *Socket) CloseIn() { close(k.in) }
+
+// Frames is every frame the server has sent, in order.
+func (k *Socket) Frames() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.out)
+}
+
+func (k *Socket) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case b, ok := <-k.in:
+		if !ok {
+			return nil, io.EOF
+		}
+		return []byte(b), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (k *Socket) Write(_ context.Context, b []byte) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.out = append(k.out, string(b))
+	return nil
+}
+
+func (k *Socket) Close(websocket.StatusCode, string) error { return nil }
+
+// Mail is the site's outbound mail: it keeps what was sent.
+type Mail struct {
+	mu   sync.Mutex
+	sent int
+}
+
+func (m *Mail) Send(context.Context, email.Message) (*email.Result, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent++
+	return &email.Result{}, nil
+}
+
+// Sent is how many messages were sent.
+func (m *Mail) Sent() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sent
 }

@@ -1,0 +1,40 @@
+package web
+
+import (
+	"github.com/labstack/echo/v5"
+
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
+	"github.com/FyrmForge/stackr/internal/middleware"
+)
+
+// Close codes of the live socket (contract, 4.6).
+const (
+	closeVersion   = 4400 // a protocol version this server does not know
+	closeSignedOut = 4401 // no session: the page goes to login
+)
+
+// liveUI is GET /-/live/ui?v=1, the one socket a page's streams ride. Auth is
+// per subscription (each stream's own route); here only a signed in user may
+// keep the socket open.
+func liveUI(e *echo.Echo, secure bool) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		if err := stream.CheckBrowser(c, secure); err != nil {
+			return err
+		}
+		conn, err := stream.Upgrade(c.Response(), c.Request())
+		if err != nil {
+			return nil // the upgrade has written its own failure
+		}
+		switch {
+		case c.QueryParam("v") != "1":
+			_ = conn.Close(closeVersion, "protocol version")
+		case middleware.Principal(c) == nil:
+			_ = conn.Close(closeSignedOut, "signed out")
+		default:
+			// logs get a socket of their own, so a flood holds nothing else back
+			stream.ServeMux(conn, e, c.Request(), func(k wire.Kind) bool { return k != "logs" })
+		}
+		return nil
+	}
+}

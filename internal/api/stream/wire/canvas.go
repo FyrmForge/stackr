@@ -6,6 +6,7 @@ var canvas = Contract{
 	Events: []Event{
 		{Name: "footer:*", Body: HTML},
 		{Name: "graph", Body: HTML},
+		{Name: "releases", Body: HTML},
 		{Name: "traffic", Body: HTML},
 	},
 }
