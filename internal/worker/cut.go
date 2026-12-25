@@ -13,14 +13,19 @@ import (
 // returns every non-NEW packet before the port and internet drops). Port > 0:
 // the flows of Proto to that original destination port, from a source outside
 // Keep (none = all), whose original destination is outside NotDst. Port 0:
-// the flows from Src to a destination outside Own.
+// the flows from Src to a destination outside Own. Dst set narrows that to the
+// flows from Src to the range Dst, on DstPort when set (any protocol, or tcp
+// and udp on that port). Own is still sent, so a worker that ignores Dst cuts
+// wider, never weaker.
 type Cut struct {
-	Proto  string   `json:"proto,omitempty"`
-	Port   int      `json:"port,omitempty"`
-	Keep   []string `json:"keep,omitempty"`
-	NotDst []string `json:"not_dst,omitempty"`
-	Src    string   `json:"src,omitempty"`
-	Own    []string `json:"own,omitempty"`
+	Proto   string   `json:"proto,omitempty"`
+	Port    int      `json:"port,omitempty"`
+	Keep    []string `json:"keep,omitempty"`
+	NotDst  []string `json:"not_dst,omitempty"`
+	Src     string   `json:"src,omitempty"`
+	Own     []string `json:"own,omitempty"`
+	Dst     string   `json:"dst,omitempty"`
+	DstPort int      `json:"dst_port,omitempty"`
 }
 
 func inAny(a netip.Addr, nets []string) bool {
@@ -37,7 +42,14 @@ func (c Cut) Match(src, dst netip.Addr, proto string, dport int) bool {
 	if c.Port > 0 {
 		return proto == c.Proto && dport == c.Port && !inAny(src, c.Keep) && !inAny(dst, c.NotDst)
 	}
-	return c.Src != "" && src.String() == c.Src && !inAny(dst, c.Own)
+	if c.Src == "" || src.String() != c.Src {
+		return false
+	}
+	if c.Dst != "" {
+		p, err := netip.ParsePrefix(c.Dst)
+		return err == nil && p.Contains(dst) && (c.DstPort == 0 || (dport == c.DstPort && (proto == "tcp" || proto == "udp")))
+	}
+	return !inAny(dst, c.Own)
 }
 
 type cutFilter []Cut

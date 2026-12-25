@@ -325,27 +325,44 @@ func (b Base) clusterNets() []string {
 	return []string{b.Cluster.Masked().String(), mesh.Transit.String()}
 }
 
-// lanRules are the match specs of every replica's lan grants, shared by
-// STACKR-FWD and STACKR-IN.
-// want picks the entries: a tile with no internet has its lines in the block
-// that precedes its drops, the rest after the front proxy.
-func lanRules(next, early map[string]Entry) []string {
-	var out []string
-	// A replica still at its health gate has no VIP entry yet.
+// grant is one lan grant of a replica: its address, the range it may reach
+// and the port (0 = any).
+type grant struct {
+	rep  string
+	dst  netip.Prefix
+	port int
+}
+
+// grants are the lan grants of every replica, in the order their rules render.
+// A replica still at its health gate has no VIP entry yet, hence early.
+func grants(next, early map[string]Entry) []grant {
+	var out []grant
 	next = merged(next, early)
 	for _, v := range slices.Sorted(maps.Keys(next)) {
 		e := next[v]
 		for _, rep := range e.Replicas {
 			for _, line := range e.Lan {
 				l, _ := parseLan(line)
-				if l.port == 0 {
-					out = append(out, fmt.Sprintf("-s %s/32 -d %s -j RETURN", rep, l.dst))
-					continue
-				}
-				for _, proto := range []string{"tcp", "udp"} {
-					out = append(out, fmt.Sprintf("-s %s/32 -d %s -p %s --dport %d -j RETURN", rep, l.dst, proto, l.port))
-				}
+				out = append(out, grant{rep, l.dst, l.port})
 			}
+		}
+	}
+	return out
+}
+
+// lanRules are the match specs of every replica's lan grants, shared by
+// STACKR-FWD and STACKR-IN.
+// want picks the entries: a tile with no internet has its lines in the block
+// that precedes its drops, the rest after the front proxy.
+func lanRules(next, early map[string]Entry) []string {
+	var out []string
+	for _, g := range grants(next, early) {
+		if g.port == 0 {
+			out = append(out, fmt.Sprintf("-s %s/32 -d %s -j RETURN", g.rep, g.dst))
+			continue
+		}
+		for _, proto := range []string{"tcp", "udp"} {
+			out = append(out, fmt.Sprintf("-s %s/32 -d %s -p %s --dport %d -j RETURN", g.rep, g.dst, proto, g.port))
 		}
 	}
 	return out
