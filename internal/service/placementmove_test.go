@@ -54,7 +54,7 @@ func newPMFix(t *testing.T, opts ...Option) *pmFix {
 	ctx := context.Background()
 	var m *meshSvc
 	n := &pmFix{twoNodes: newTwoNodes(t, append([]Option{withSetup(func(o *Orchestrator) {
-		m = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
+		m = newMeshSvc(o.store, fakeMeshNodes())
 		ctlID, err := o.controllerID(context.Background())
 		must(t, err)
 		facts := worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}

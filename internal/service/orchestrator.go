@@ -639,6 +639,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if o.vip == nil {
 		t := vip.New()
 		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
+		exitsAfterRestore(t, func(ctx context.Context) error {
+			if orch == nil || orch.localWorker == nil {
+				return nil
+			}
+			return orch.localWorker.Reassert(ctx)
+		})
 		if cfg.HostRoot != "" { // a real host: the boot unit restores these before Docker
 			t.Save = func(full string) error {
 				err := worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full)

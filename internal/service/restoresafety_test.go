@@ -82,7 +82,11 @@ func (w *world) restore(src, dst store.Volume, run store.BackupRun) error {
 	if err != nil {
 		return err
 	}
-	r := &jobs.Run{Job: store.Job{LockSet: append(lock, held...)}, Log: io.Discard}
+	row := store.Job{ID: uuid.NewString(), Kind: string(kindRestore), State: job.Running, Payload: "{}", LockSet: append(lock, held...)}
+	if err := w.st.Jobs.Create(ctx, row); err != nil {
+		return err
+	}
+	r := &jobs.Run{Job: row, Log: io.Discard}
 	return w.orch.runRestore(ctx, r, restoreJob{
 		RunID:          run.ID,
 		SourceVolumeID: src.ID,

@@ -486,10 +486,29 @@ func (o *Orchestrator) memberDiskDown(ctx context.Context, m InstanceMember) boo
 	return err == nil && slices.ContainsFunc(fs, func(f store.DiskFolder) bool { return f.Name == m.Volume })
 }
 
-// meshGate refuses to start anything of a forced env on a node where its
-// rules never landed: it would use the node's own line.
+// meshGate refuses to start a forced env on a node whose rules for it are not
+// known to be set: it would use the node's own line. One sync is tried first.
 func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID string) error {
-	if o.mesh == nil || !o.mesh.Unruled(nodeID, e.Subnet) {
+	// A new env has no subnet until its first deploy makes the network; the
+	// check right before the container start reads the env again by then.
+	if _, ok := envPref(e.Subnet); !ok {
+		return nil
+	}
+	if o.mesh == nil {
+		return nil
+	}
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	forced, err := o.mesh.Forced(ctx, e, n)
+	if err != nil || !forced || o.mesh.Ruled(nodeID, e.Subnet) {
+		return err
+	}
+	if err := o.mesh.Ensure(ctx, nodeID); err != nil {
+		slog.Warn("mesh: ensure at the gate", "node", nodeID, "err", err)
+	}
+	if o.mesh.Ruled(nodeID, e.Subnet) {
 		return nil
 	}
 	return errs.Refusedf("%s must use another server's internet, but its network rules could not be set on %s. Nothing was started. Try again when the server is healthy.", e.Slug, o.nodeName(ctx, nodeID))
@@ -535,7 +554,7 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 				return errs.Refusedf("The disk on %s has failed and this database keeps data on it. Check the disk first.", o.nodeName(ctx, node))
 			}
 			e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
-			if err != nil {
+			if err != nil || node != e.NodeID { // the plan rules an env only on its own node
 				return err
 			}
 			return o.meshGate(ctx, e, node)
@@ -598,6 +617,13 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 				ts = hs
 			}
 		}
+		if v.InstanceID != nil { // its apps mount nothing and need the data
+			cs, err := o.consumers(ctx, v)
+			if err != nil {
+				return err
+			}
+			ts = append(ts, cs...)
+		}
 		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
 			return refusal
 		}
@@ -605,29 +631,20 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 	return nil
 }
 
-// restoreRefusal: a restore of v is running, or the newest one that ended did
-// not end done, and ended after the calling job was queued. A job queued later
-// is a person's decision. The job row does not say whether a failed restore
-// got as far as the volume, so every one that started counts.
+// restoreRefusal: a restore of v is running, or one left it half written and
+// ended after the calling job was queued. A job queued later is a person's
+// decision.
 func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
 	js, err := o.jobRows.Restores(ctx, v.ID)
-	if err != nil {
+	if err != nil || len(js) == 0 {
 		return err
 	}
-	var since time.Time // zero: no job calls
-	if rf := ranFirstOf(ctx); rf != nil {
-		since = rf.since
+	if js[0].State == job.Running {
+		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
 	}
-	for _, j := range js {
-		switch {
-		case j.State == job.Running:
-			return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
-		case job.Live(j.State):
-			continue // queued: nothing is written yet
-		case j.State != job.Done && !since.IsZero() && j.FinishedAt != nil && !j.FinishedAt.Before(since):
-			return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
-		}
-		return nil
+	rf, at := ranFirstOf(ctx), js[0].FinishedAt
+	if rf != nil && !rf.since.IsZero() && at != nil && !at.Before(rf.since) {
+		return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
 	}
 	return nil
 }

@@ -623,6 +623,15 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			}
 			return r.Swap()
 		},
+		Half: func(half *bool) error {
+			old := r.Job.Payload
+			r.Job.Payload = withHalfWritten(old, half)
+			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row
+			if err != nil && half != nil && *half {
+				r.Job.Payload = old // nothing gets written
+			}
+			return err
+		},
 	}, r.Log)
 }
 
