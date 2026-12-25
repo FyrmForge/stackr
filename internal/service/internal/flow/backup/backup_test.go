@@ -779,3 +779,178 @@ func TestRestoreStopsWhenPreBackupLeavesAppPaused(t *testing.T) {
 		t.Error("the volume was wiped after a failed unpause")
 	}
 }
+
+// after are the container calls of a restore from call `from` on.
+func after(f *dockerfake.Fake, from int) []string {
+	var out []string
+	for _, c := range f.Calls()[from:] {
+		switch c.Method {
+		case "Stop", "Start", "UntarVolume":
+			out = append(out, c.Method)
+		}
+	}
+	return out
+}
+
+// A crash looping app holds the volume: it is stopped like a running one, for
+// a stop mode backup and for a restore.
+func TestRestoreAndStopBackupStopARestartingHolder(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	w.fake.Containers[0].State = "restarting"
+	sp := w.spec(0)
+	sp.Mode = bk.Stop
+	r, err := w.f.Backup(ctx, sub, sp, io.Discard)
+	must(t, err)
+	if got := after(w.fake, 0); !slices.Equal(got, []string{"Stop", "Start"}) {
+		t.Errorf("stop backup = %v", got)
+	}
+	before := len(w.fake.Calls())
+	must(t, w.f.Restore(ctx, Restore{
+		RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+		Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+	}, io.Discard))
+	if got := after(w.fake, before); !slices.Equal(got, []string{"Stop", "UntarVolume", "Start"}) {
+		t.Errorf("restore = %v", got)
+	}
+}
+
+// preRestore is the id of the volume's pre-restore run.
+func (w *world) preRestore(t *testing.T) string {
+	runs, err := w.f.Backups.Runs(ctx, w.vol.ID)
+	must(t, err)
+	for _, r := range runs {
+		if r.Trigger == bk.PreRestore {
+			return r.ID
+		}
+	}
+	t.Fatal("no pre-restore run")
+	return ""
+}
+
+// A half unpacked volume: the app stays stopped and the error and the log
+// name the way back, on a cancelled job too.
+func TestRestoreFailedUnpackLeavesHoldersStopped(t *testing.T) {
+	for name, cancelled := range map[string]bool{"unpack error": false, "cancelled": true} {
+		t.Run(name, func(t *testing.T) {
+			w := setup(t)
+			sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+			r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+			must(t, err)
+			cctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			fail := errors.New("disk full")
+			if cancelled {
+				fail = context.Canceled
+				w.fake.OnUntar = func(string) { cancel() }
+			}
+			w.fake.Edit(func() { w.fake.Err = map[string]error{"UntarVolume": fail} })
+			var log strings.Builder
+			before := len(w.fake.Calls())
+			err = w.f.Restore(cctx, Restore{
+				RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+				Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+			}, &log)
+			if got := after(w.fake, before); !slices.Equal(got, []string{"Stop", "UntarVolume"}) {
+				t.Errorf("calls = %v, want no start", got)
+			}
+			want := "api stays stopped. The restore failed part way. Restore again from run " + w.preRestore(t) + ", then start api."
+			if !errors.Is(err, fail) || !strings.Contains(err.Error(), want) || !strings.Contains(log.String(), want) {
+				t.Errorf("err = %v, log = %q", err, log.String())
+			}
+		})
+	}
+}
+
+// A good unpack whose app does not start is not a failed restore.
+func TestRestoreGoodUnpackFailedStart(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Start": errors.New("daemon down")} })
+	before := len(w.fake.Calls())
+	err = w.f.Restore(ctx, Restore{
+		RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+		Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+	}, io.Discard)
+	var failed interface{ NotStarted() []string }
+	if !errors.As(err, &failed) || !slices.Equal(failed.NotStarted(), []string{"api"}) ||
+		!strings.Contains(err.Error(), "the data is restored") {
+		t.Fatalf("err = %v, want api named as not started", err)
+	}
+	if got := after(w.fake, before); !slices.Equal(got, []string{"Stop", "UntarVolume", "Start"}) {
+		t.Errorf("calls = %v", got)
+	}
+}
+
+// The users of a database stay stopped from before the load until the
+// rollback ended.
+func TestRestoreUsersStayStoppedThroughRollback(t *testing.T) {
+	w, sub, r := dumpWorld(t, 3) // backup, pre-restore dump, load
+	before := len(w.fake.Calls())
+	if err := w.restore(sub, r, nil); err == nil {
+		t.Fatal("a dead load restored")
+	}
+	var got []string
+	for _, c := range w.fake.Calls()[before:] {
+		switch c.Method {
+		case "Stop", "Start", "ExecStream":
+			got = append(got, c.Method+" "+c.Args[0])
+		}
+	}
+	want := []string{"ExecStream r2", "Stop r1", "ExecStream r2", "Start r1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("restore = %v, want %v", got, want)
+	}
+}
+
+// failFromStream makes every ExecStream from the nth on fail.
+type failFromStream struct {
+	tile.Docker
+	n, from int
+}
+
+func (d *failFromStream) ExecStream(
+	ctx context.Context,
+	id string,
+	cmd []string,
+	in io.Reader,
+) (io.Reader, func() error, error) {
+	if d.n++; d.n >= d.from {
+		return nil, nil, errors.New("engine gone")
+	}
+	return d.Docker.ExecStream(ctx, id, cmd, in)
+}
+
+func TestRestoreFailedRollbackLeavesUsersStopped(t *testing.T) {
+	w, sub, r := dumpWorld(t, 0)
+	s := storetest.Store(t)
+	w.f.Tiles = tile.New(s.Tiles, &failFromStream{Docker: w.fake, from: 2}, vipStub{}) // the load and the rollback
+	before := len(w.fake.Calls())
+	err := w.restore(sub, r, nil)
+	want := "api stays stopped. The restore failed part way. Restore again from run " + w.preRestore(t) + ", then start api."
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v", err)
+	}
+	if got := after(w.fake, before); !slices.Equal(got, []string{"Stop"}) {
+		t.Errorf("calls = %v, want the users left stopped", got)
+	}
+}
+
+// A paused holder refuses the restore before anything is wiped.
+func TestRestoreRefusesAPausedHolder(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	must(t, err)
+	w.fake.Containers[0].State = "paused"
+	err = w.f.Restore(ctx, Restore{
+		RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+		Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+	}, io.Discard)
+	var conflict errs.Conflict
+	if !errors.As(err, &conflict) || w.fake.Untarred != nil {
+		t.Errorf("err = %v, unpacked = %v; want a conflict and nothing unpacked", err, w.fake.Untarred != nil)
+	}
+}

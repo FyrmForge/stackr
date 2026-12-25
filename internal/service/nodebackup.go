@@ -216,7 +216,7 @@ func (o *Orchestrator) runNodeBackup(ctx context.Context, r *jobs.Run, p nodeJob
 }
 
 // backupEnvInto backs up one env's volumes into the group.
-func (o *Orchestrator) backupEnvInto(ctx context.Context, log io.Writer, e store.Environment, sp fbackup.Spec) error {
+func (o *Orchestrator) backupEnvInto(ctx context.Context, log io.Writer, e store.Environment, sp fbackup.Spec) (err error) {
 	vs, err := o.volumes.List(ctx, VolumeScope{Kind: "env", ID: e.ID})
 	if err != nil {
 		return err
@@ -248,13 +248,13 @@ func (o *Orchestrator) backupEnvInto(ctx context.Context, log io.Writer, e store
 		return errors.Join(append(failed, err)...)
 	}
 	_, _ = fmt.Fprintf(log, "stopping the tiles of %s\n", e.Slug)
-	resume, err := o.tiles.Quiesce(ctx, ts)
+	resume, err := o.tiles.QuiesceChecked(ctx, ts)
 	if err != nil {
 		return errors.Join(append(failed, err)...)
 	}
 	defer func() {
 		_, _ = fmt.Fprintf(log, "starting the tiles of %s\n", e.Slug)
-		resume()
+		err = errors.Join(err, resume())
 	}()
 	for _, v := range plain {
 		if err := o.backupOne(ctx, log, v, sp); err != nil {

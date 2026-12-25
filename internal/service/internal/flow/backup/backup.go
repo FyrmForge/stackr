@@ -513,10 +513,42 @@ type Restore struct {
 	Swap func() error
 }
 
+// StoppedError is a restore that failed after it began to write: the tiles
+// stay stopped, and Run (the pre-restore backup) is the way back.
+type StoppedError struct {
+	Tiles []string // slugs
+	Run   string
+	Err   error
+}
+
+func (e *StoppedError) Error() string { return e.advice() + " Cause: " + e.Err.Error() }
+
+func (e *StoppedError) Unwrap() error { return e.Err }
+
+func (e *StoppedError) advice() string {
+	s := "The restore failed part way. Restore again from run " + e.Run
+	if len(e.Tiles) == 0 {
+		return s + "."
+	}
+	names := strings.Join(e.Tiles, ", ")
+	return names + " stays stopped. " + s + ", then start " + names + "."
+}
+
+// stopped also logs the way back: a cancelled or capped job keeps no error text.
+func stopped(ts []store.Tile, run string, err error, log io.Writer) error {
+	e := &StoppedError{Run: run, Err: err}
+	for _, t := range ts {
+		e.Tiles = append(e.Tiles, t.Slug)
+	}
+	logf(log, "%s\n", e.advice())
+	return e
+}
+
 // Restore, in the order that makes every recoverable failure come first:
 // claim the target, check the run, download, verify (and, for a
 // whole-instance dump, vet it), back the target up (the way back), then
-// stop, wipe and untar (or load the dump), start.
+// stop, wipe and untar (or load the dump), start. A restore that fails after
+// the wipe starts nothing (StoppedError).
 func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err error) {
 	t := in.Target
 	if !f.claim(t.Volume.ID) {
@@ -578,24 +610,59 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 		}
 	}
 	if t.dumps() {
-		if err := f.load(ctx, t, plain, log); err != nil {
-			// a failed load leaves the instance wiped: put the pre-restore state back
-			logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
-			if rerr := f.rollback(ctx, t, pre.Dest, preRun, log); rerr != nil {
-				return fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from the backup taken before, run %s)", err, rerr, preRun.ID)
-			}
-			return fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)
-		}
-		return nil
+		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, log)
 	}
 	logf(log, "stopping holders of %s\n", t.Volume.Slug)
-	resume, err := f.Tiles.Quiesce(ctx, t.Holders)
+	resume, err := f.Tiles.QuiesceChecked(ctx, t.Holders)
 	if err != nil {
 		return err
 	}
-	defer resume()
 	logf(log, "restoring into %s\n", t.Volume.Slug)
-	return f.Volumes.Untar(ctx, t.Volume, plain)
+	// no defer: an app must never start on a half unpacked volume
+	if err := f.Volumes.Untar(ctx, t.Volume, plain); err != nil {
+		return stopped(t.Holders, preRun.ID, err, log)
+	}
+	if err := resume(); err != nil {
+		return fmt.Errorf("the data is restored, but %w", err)
+	}
+	return nil
+}
+
+// restoreDump loads the dump with the instance's consumers stopped: an app
+// writing while the load runs breaks it after the wipe (duplicate keys, a
+// primary key never built). They start again only after a good load or a good
+// rollback.
+func (f *Flow) restoreDump(
+	ctx context.Context,
+	t Subject,
+	plain io.Reader,
+	d store.BackupDest,
+	preRun store.BackupRun,
+	log io.Writer,
+) error {
+	resume := func() error { return nil }
+	if len(t.Consumers) > 0 {
+		logf(log, "stopping the tiles that use %s\n", t.Engine.Slug)
+		r, err := f.Tiles.QuiesceChecked(ctx, t.Consumers)
+		if err != nil {
+			return err
+		}
+		resume = r
+	}
+	if err := f.load(ctx, t, plain, log); err != nil {
+		// a failed load leaves the instance wiped: put the pre-restore state back
+		logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
+		if rerr := f.rollback(ctx, t, d, preRun, log); rerr != nil {
+			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from the backup taken before, run %s)", err, rerr, preRun.ID)
+			return stopped(t.Consumers, preRun.ID, err, log)
+		}
+		err = fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)
+		return errors.Join(err, resume())
+	}
+	if err := resume(); err != nil {
+		return fmt.Errorf("the data is restored, but %w", err)
+	}
+	return nil
 }
 
 // rollback loads the pre-restore dump back over a half-loaded instance.
@@ -614,21 +681,11 @@ func (f *Flow) rollback(ctx context.Context, t Subject, d store.BackupDest, pre 
 	return f.load(ctx, t, plain, log)
 }
 
-// load streams the dump into the engine with its consumers stopped: an app
-// writing while the load runs breaks it after the wipe (duplicate keys, a
-// primary key never built). They start again on every path.
+// load streams the dump into the engine.
 func (f *Flow) load(ctx context.Context, t Subject, plain io.Reader, log io.Writer) error {
 	gz, err := gzip.NewReader(plain)
 	if err != nil {
 		return err
-	}
-	if len(t.Consumers) > 0 {
-		logf(log, "stopping the tiles that use %s\n", t.Engine.Slug)
-		resume, err := f.Tiles.Quiesce(ctx, t.Consumers)
-		if err != nil {
-			return err
-		}
-		defer resume()
 	}
 	logf(log, "loading the dump into %s\n", t.Engine.Slug)
 	out, wait, err := f.Tiles.Stream(ctx, t.Engine, t.Load, gz)

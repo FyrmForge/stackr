@@ -1244,8 +1244,9 @@ func (l *Leaf) recover(ctx context.Context, id string, paused bool) error {
 	return l.release(ctx, ctx, id)
 }
 
-// Quiesce stops every running replica of ts and waits for each to exit (a
-// stop that returns early gives a torn tar); resume starts them again.
+// Quiesce stops every running or restarting replica of ts and waits for each
+// to exit (a stop that returns early gives a torn tar); resume starts them
+// again. A paused one is left alone.
 func (l *Leaf) Quiesce(ctx context.Context, ts []store.Tile) (resume func(), err error) {
 	r, err := l.quiesce(ctx, ts, false)
 	if err != nil {
@@ -1254,10 +1255,24 @@ func (l *Leaf) Quiesce(ctx context.Context, ts []store.Tile) (resume func(), err
 	return func() { _ = r() }, nil
 }
 
-// QuiesceChecked is Quiesce whose resume reports the replicas that did not
-// start again, so a caller can tell the user. It also stops restarting
-// replicas (they hold the volume too); a paused one is a backup's, so it
-// refuses.
+// NotStartedError is a resume that could not start every tile again.
+type NotStartedError struct {
+	Tiles []string // slugs
+	Err   error
+}
+
+func (e *NotStartedError) Error() string {
+	return strings.Join(e.Tiles, ", ") + " did not start again: " + e.Err.Error()
+}
+
+func (e *NotStartedError) Unwrap() error { return e.Err }
+
+// NotStarted is the tiles that stayed stopped.
+func (e *NotStartedError) NotStarted() []string { return e.Tiles }
+
+// QuiesceChecked is Quiesce whose resume reports the tiles that did not start
+// again (NotStartedError), so a caller can tell the user. A paused replica is
+// a backup's, so it refuses.
 func (l *Leaf) QuiesceChecked(ctx context.Context, ts []store.Tile) (resume func() error, err error) {
 	return l.quiesce(ctx, ts, true)
 }
@@ -1266,49 +1281,51 @@ func (l *Leaf) quiesce(ctx context.Context, ts []store.Tile, all bool) (resume f
 	if ctx, err = l.atFirst(ctx, ts); err != nil {
 		return nil, err
 	}
-	var cs []docker.Container
-	if all {
-		cs, err = l.active(ctx, ts)
-	} else {
-		var ids []string
-		if ids, err = l.running(ctx, ts); err == nil {
-			for _, id := range ids {
-				cs = append(cs, docker.Container{ID: id, State: "running"})
-			}
-		}
-	}
+	cs, err := l.active(ctx, ts)
 	if err != nil {
 		return nil, err
+	}
+	if !all {
+		cs = slices.DeleteFunc(cs, func(c docker.Container) bool { return c.State == "paused" })
+	}
+	slug := func(c docker.Container) string {
+		for _, t := range ts {
+			if t.ID == c.Labels[LabelTile] {
+				return t.Slug
+			}
+		}
+		return c.Name
 	}
 	for _, c := range cs {
 		// A backup holds its replica paused while it reads the volume:
 		// stopping it now would tear the backup.
 		if c.State == "paused" {
-			name := c.Name
-			for _, t := range ts {
-				if t.ID == c.Labels[LabelTile] {
-					name = t.Slug
-				}
-			}
-			return nil, errs.Conflictf("%s is paused by a backup. Try again when it is done.", name)
+			return nil, errs.Conflictf("%s is paused by a backup. Try again when it is done.", slug(c))
 		}
 	}
-	var done []string
+	var done []docker.Container
 	resume = func() error {
 		var failed []error
-		for _, id := range done {
-			if err := l.docker.Start(context.WithoutCancel(ctx), id); err != nil {
-				failed = append(failed, fmt.Errorf("starting %s: %w", id, err))
+		var names []string
+		for _, c := range done {
+			if err := l.docker.Start(context.WithoutCancel(ctx), c.ID); err != nil {
+				failed = append(failed, fmt.Errorf("starting %s: %w", c.ID, err))
+				if n := slug(c); !slices.Contains(names, n) {
+					names = append(names, n)
+				}
 			}
 		}
-		return errors.Join(failed...)
+		if len(failed) == 0 {
+			return nil
+		}
+		return &NotStartedError{Tiles: names, Err: errors.Join(failed...)}
 	}
 	for _, c := range cs {
 		if err := l.docker.Stop(ctx, c.ID); err != nil {
 			rerr := resume()
 			return nil, errors.Join(fmt.Errorf("stopping %s: %w", c.ID, err), rerr)
 		}
-		done = append(done, c.ID)
+		done = append(done, c)
 	}
 	return resume, nil
 }

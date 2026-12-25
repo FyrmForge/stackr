@@ -276,14 +276,23 @@ func (l *Leaf) History(ctx context.Context, tileIDs []string, limit int) ([]stor
 	return l.jobs.ListTouching(ctx, tileIDs, "", limit)
 }
 
-// Last is the newest job touching the tile, in any state: what the
-// orchestrator layers over tile.State (DECIDE 8). ok=false: none yet.
+// Last is the newest job touching the tile, in any state, except a restore:
+// what the orchestrator layers over tile.State (DECIDE 8). A restore is read
+// on its own (liveJob, LastShown), so it is skipped here.
+// ponytail: looks at the newest 20; a tile with 20 restores in a row reads as
+// having none. Restores are pressed by hand, so backups never fill it.
+// ok=false: none yet.
 func (l *Leaf) Last(ctx context.Context, tileID string) (store.Job, bool, error) {
-	js, err := l.jobs.ListTouching(ctx, []string{tileID}, "", 1)
-	if err != nil || len(js) == 0 {
+	js, err := l.jobs.ListTouching(ctx, []string{tileID}, "", 20)
+	if err != nil {
 		return store.Job{}, false, err
 	}
-	return js[0], true, nil
+	for _, j := range js {
+		if j.Kind != store.JobKindRestore {
+			return j, true, nil
+		}
+	}
+	return store.Job{}, false, nil
 }
 
 // LastShown is Last for display: the node-wide disk jobs lock every tile on

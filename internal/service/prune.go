@@ -112,6 +112,10 @@ func (o *Orchestrator) jobsToKeep(ctx context.Context) map[string]bool {
 	withRelease := map[string]int{}
 	for _, j := range js { // newest first
 		for _, id := range j.LockSet {
+			// a backup or restore does not take a tile's newest done job; its volume keys still count
+			if (j.Kind == string(kindBackup) || j.Kind == string(kindRestore)) && !strings.Contains(id, ":") {
+				continue
+			}
 			if !newest[id] {
 				newest[id], keep[j.ID] = true, true
 			}

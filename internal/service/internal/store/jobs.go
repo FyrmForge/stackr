@@ -83,7 +83,9 @@ type JobStore interface {
 	// ListRecent is ListByState cut to the newest limit rows (0 = no cap).
 	ListRecent(ctx context.Context, limit int, states ...string) ([]Job, error)
 	// ListTouching is the newest jobs whose lock set holds any of tileIDs,
-	// optionally of one kind ("" = any), newest first, at most limit.
+	// optionally of one kind, newest first, at most limit. With no kind, backup
+	// jobs are left out: they lock the apps they stop, but are not the app's own
+	// jobs. The lock checks read lock_set, not this.
 	ListTouching(ctx context.Context, tileIDs []string, kind string, limit int) ([]Job, error)
 	// NewestFailedUnhealed is the newest failed job of kind with a lock-set
 	// entry LIKE lockLike that no later done job of that kind with the same
@@ -104,6 +106,12 @@ type JobStore interface {
 	// ListFinishedAfter is the jobs that finished after t, newest first.
 	ListFinishedAfter(ctx context.Context, t time.Time) ([]Job, error)
 }
+
+// Job kinds the leaves and the service name.
+const (
+	JobKindBackup  = "backup"
+	JobKindRestore = "restore"
+)
 
 var jobsT = newTable[Job]("jobs", nil)
 
@@ -184,6 +192,10 @@ func (s jobs) ListTouching(ctx context.Context, tileIDs []string, kind string, l
 	if kind != "" {
 		where += " AND kind = ?"
 		args = append(args, kind)
+	} else {
+		// in SQL, so a LIMIT is not filled by backups alone
+		where += " AND kind <> ?"
+		args = append(args, JobKindBackup)
 	}
 	return s.many(ctx, where+" ORDER BY created_at DESC LIMIT ?", append(args, limit)...)
 }

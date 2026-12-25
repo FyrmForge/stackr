@@ -46,8 +46,8 @@ const (
 	kindRestart           jobs.Kind = "restart"
 	kindStop              jobs.Kind = "stop"
 	kindStart             jobs.Kind = "start"
-	kindBackup            jobs.Kind = "backup"
-	kindRestore           jobs.Kind = "restore"
+	kindBackup            jobs.Kind = store.JobKindBackup
+	kindRestore           jobs.Kind = store.JobKindRestore
 	kindMoveArchiveExpiry jobs.Kind = "move-archive-expiry"
 	kindOrphans           jobs.Kind = "orphans"
 	kindPanelBackup       jobs.Kind = "panel-backup"
