@@ -4,6 +4,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -326,14 +327,38 @@ func (l *Leaf) LastDone(ctx context.Context, tileID, kind string) (store.Job, bo
 	return js[i], true, err
 }
 
-// Restores are the volume's restore jobs, newest first, without those that
-// ended before they started: those touched nothing.
+// HalfWrittenKey is the payload mark a restore job carries from before it
+// writes its volume until the data is good again.
+const HalfWrittenKey = "half_written"
+
+// HalfWritten says restore job j ended with its volume left half written.
+func HalfWritten(j store.Job) bool {
+	half, ok := halfMark(j)
+	return Terminal(j.State) && j.State != Done && ok && half
+}
+
+// wrote says restore job j ended with good data in place, app up or not.
+func wrote(j store.Job) bool {
+	half, ok := halfMark(j)
+	return Terminal(j.State) && (j.State == Done || ok && !half)
+}
+
+func halfMark(j store.Job) (half, ok bool) {
+	var p map[string]any
+	_ = json.Unmarshal([]byte(j.Payload), &p) // unreadable = no mark
+	half, ok = p[HalfWrittenKey].(bool)
+	return half, ok
+}
+
+// Restores are the volume's restores that are running or left it half written,
+// newest first. One that got good data in place clears the older ones.
 // ponytail: looks at the newest 20 rows.
 func (l *Leaf) Restores(ctx context.Context, volumeID string) ([]store.Job, error) {
 	js, err := l.jobs.ListTouching(ctx, []string{"volume:" + volumeID}, store.JobKindRestore, 20)
-	return slices.DeleteFunc(js, func(j store.Job) bool {
-		return Terminal(j.State) && (j.StartedAt == nil || j.State == Superseded)
-	}), err
+	if i := slices.IndexFunc(js, wrote); i >= 0 {
+		js = js[:i]
+	}
+	return slices.DeleteFunc(js, func(j store.Job) bool { return j.State != Running && !HalfWritten(j) }), err
 }
 
 // MaxChunk caps one poll's slice of the log.

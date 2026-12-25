@@ -45,7 +45,7 @@ func TestRedeploySkipsWhatARestoreLeftStopped(t *testing.T) {
 	// a rebuild refused for its failed restore is not a deploy to repeat
 	refused := w.tile(t, "refused", false)
 	add(deploy, job.Done, "{}", refused.ID)
-	r := add(restore, job.Failed, "{}", "volume:x")
+	r := add(restore, job.Failed, halfWritten, "volume:x")
 	add(deploy, job.Failed, `{"tile_id":"`+refused.ID+`","restores":["`+r+`"]}`, refused.ID)
 	if reached(refused) {
 		t.Error("a deploy refused for its restore is redeployed")
@@ -54,7 +54,7 @@ func TestRedeploySkipsWhatARestoreLeftStopped(t *testing.T) {
 	// stopped containers that a failed restore left
 	stopped := w.tile(t, "stopped", true)
 	w.fake.Containers[len(w.fake.Containers)-1].State = "exited"
-	add(restore, job.Failed, "{}", "volume:y", stopped.ID)
+	add(restore, job.Failed, halfWritten, "volume:y", stopped.ID)
 	if reached(stopped) {
 		t.Error("a tile a failed restore left stopped is redeployed")
 	}
@@ -63,9 +63,18 @@ func TestRedeploySkipsWhatARestoreLeftStopped(t *testing.T) {
 		t.Error("started by hand since, and still skipped")
 	}
 
+	promoted := w.tile(t, "promoted", false)
+	add(deploy, job.Done, "{}", promoted.ID)
+	add(restore, job.Failed, halfWritten, "volume:p", promoted.ID)
+	add(string(kindPromote), job.Done, "{}", promoted.ID)
+	add(deploy, job.Failed, "{}", promoted.ID)
+	if !reached(promoted) {
+		t.Error("promoted since, and still skipped")
+	}
+
 	// a restore that failed before it stopped anything
 	up := w.tile(t, "up", true)
-	add(restore, job.Failed, "{}", "volume:z", up.ID)
+	add(restore, job.Failed, halfWritten, "volume:z", up.ID)
 	if !reached(up) {
 		t.Error("a running app is skipped")
 	}

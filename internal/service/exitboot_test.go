@@ -3,12 +3,15 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	"github.com/FyrmForge/stackr/internal/service/internal/vip"
 	"github.com/FyrmForge/stackr/internal/wgapply"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
@@ -52,4 +55,28 @@ func TestMeshBootLoneControllerAppliesSaved(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the saved mesh was never applied over")
+}
+
+// Every rebuild of the controller's chains empties the exit rules in them:
+// they go back at once, not at the next 30 s round.
+func TestControllerRebuildPutsExitRulesBack(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	var fail error
+	tb := vip.New()
+	tb.Restore = func(context.Context, string) error { calls = append(calls, "restore"); return fail }
+	tb.Exec = func(context.Context, ...string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	exitsAfterRestore(tb, func(context.Context) error {
+		calls = append(calls, "exits")
+		return errors.New("busy") // left to the 30 s loop: the rebuild itself is good
+	})
+	must(t, tb.Rebuild(context.Background(), nil, vip.Base{}))
+	if !slices.Equal(calls, []string{"restore", "exits"}) {
+		t.Fatalf("calls = %v", calls)
+	}
+	calls, fail = nil, errors.New("no iptables")
+	if err := tb.Rebuild(context.Background(), nil, vip.Base{}); err == nil || !slices.Equal(calls, []string{"restore"}) {
+		t.Fatalf("a failed rebuild: %v, calls = %v", err, calls)
+	}
 }

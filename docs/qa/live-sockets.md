@@ -70,5 +70,37 @@ Each step says what to do, then what you should see.
 
 ## Results
 
+Walked 25-12 on a fake Docker host. "Live" is a change made elsewhere that
+arrives, "after a drop" the state once the socket is back.
+
 | Screen | Live | After a drop | Note |
 |---|---|---|---|
+| Canvas | yes | yes | |
+| Cluster map | yes | yes | release changes not tried |
+| Problem banner | yes | yes | |
+| Overview | yes | yes | |
+| Connectors | yes | yes | |
+| Node address, address changes | yes | yes | |
+| App drawer | yes | yes | own Stop and Start too |
+| Database drawer | yes | yes | |
+| Job status | yes | yes | |
+| Logs | yes | yes | no line lost or doubled over 20 s offline |
+| Terminal | yes | starts anew | fake shell only |
+| Slice drawer | not seen | not seen | subscribes; the fake host has no extensions |
+| Metrics | not seen | not seen | subscribes; the fake host has no points |
+| Tailscale, outside connector, move progress | not seen | not seen | cannot be produced on the fake host |
+
+## Known limits
+
+- A tab that was suspended can connect twice when it wakes.
+- A log resumed after more than 5,000 lines can miss lines that share the
+  time stamp it left off at, without the "Some lines may be missing here."
+  row.
+- A line can be missing when the connection drops while normal and error
+  output arrive out of order.
+- With `STACKR_LIVE=sse` a busy log can freeze its tab.
+- A tab that falls back to EventSource keeps only the last 200 lines of an
+  open log.
+- From about 20,000 lines a second an open log runs 6 to 10 seconds behind.
+- A user's 41st live connection is refused without a message. The tab
+  shows what it loaded and tries again every 30 seconds.

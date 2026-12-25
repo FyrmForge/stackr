@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // gateFix: the edge env runs on w1 and exits through the controller. Each
@@ -149,5 +151,129 @@ func TestMeshGateRefusesEnvThatLostItsOwnLine(t *testing.T) {
 	fakes["w1"].fail = errors.New("wg down")
 	if err := gateDeploy(t, n); !errors.Is(err, errs.ErrRefused) {
 		t.Fatalf("deploy: %v", err)
+	}
+}
+
+// The plan fails, so no apply is known: the forced env is refused.
+func TestMeshGateRefusesWhenPlanFails(t *testing.T) {
+	t.Parallel()
+	n, _ := gateFix(t)
+	broken := &store.Store{Tables: n.st.Tables}
+	broken.OperatedMembers = brokenMembers{}
+	n.m.st = broken
+	if err := gateDeploy(t, n); !errors.Is(err, errs.ErrRefused) {
+		t.Fatalf("deploy with a failing plan: %v", err)
+	}
+	if c := gateCreates(n); c != 0 {
+		t.Fatalf("containers created: %d", c)
+	}
+}
+
+// The node has no mesh client: nothing is known, so the forced env is refused.
+func TestMeshGateRefusesWhenClientUnavailable(t *testing.T) {
+	t.Parallel()
+	n, fakes := gateFix(t)
+	delete(fakes, "w1")
+	if err := gateDeploy(t, n); !errors.Is(err, errs.ErrRefused) {
+		t.Fatalf("deploy without a client: %v", err)
+	}
+	if c := gateCreates(n); c != 0 {
+		t.Fatalf("containers created: %d", c)
+	}
+}
+
+// A healthy node is synced by the gate itself: a first start and a start after
+// a panel restart (no ruled state) are not refused, and the rules get pushed.
+func TestMeshGateSyncsOnFirstStartAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n, fakes := gateFix(t)
+	if err := n.orch.runGateTile(ctx, n.edgeT.ID); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	if len(fakes["w1"].pushed) == 0 {
+		t.Fatal("first start pushed no rules")
+	}
+	n.m.mu.Lock()
+	n.m.ruled, n.m.pushed = map[string]map[string]bool{}, map[string][32]byte{}
+	n.m.mu.Unlock()
+	if err := gateDeploy(t, n); err != nil {
+		t.Fatalf("deploy after restart: %v", err)
+	}
+	if err := n.orch.runGateTile(ctx, n.edgeT.ID); err != nil {
+		t.Fatalf("run after restart: %v", err)
+	}
+}
+
+// An env that does not use another server's line is never pushed for.
+func TestMeshGateNotForcedNeverPushes(t *testing.T) {
+	t.Parallel()
+	for name, ladder := range map[string][]string{"own rung": {"w1"}, "no ladder": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			n, fakes := gateFix(t)
+			must(t, n.st.ExitLadders.Set(ctx, ScopeEnv, n.edge.ID, ladder))
+			if err := n.orch.runGateTile(ctx, n.edgeT.ID); err != nil {
+				t.Fatalf("gate: %v", err)
+			}
+			if len(fakes["w1"].pushed) != 0 {
+				t.Fatalf("pushed %d specs for an env that is not forced", len(fakes["w1"].pushed))
+			}
+		})
+	}
+}
+
+// quietMeshNode takes each push but answers no facts, so what a test knows of
+// the node stays.
+type quietMeshNode struct{ fakeMeshNode }
+
+func (*quietMeshNode) Facts(context.Context) (worker.Facts, error) {
+	return worker.Facts{}, errors.New("no facts")
+}
+
+// fakeMeshNodes gives every node a mesh client that takes each push.
+func fakeMeshNodes() MeshNodes {
+	var mu sync.Mutex
+	fakes := map[string]MeshNode{}
+	return func(id string) (MeshNode, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fakes[id] == nil {
+			fakes[id] = &quietMeshNode{}
+		}
+		return fakes[id], true
+	}
+}
+
+// A new env (no subnet yet) is not refused at the job's start: its first
+// deploy makes the network, and the check before the container start reads
+// the env again.
+func TestMeshGateEmptySubnetFirstDeployStarts(t *testing.T) {
+	t.Parallel()
+	n, _ := gateFix(t)
+	must(t, n.st.Environments.SetSubnet(context.Background(), n.edge.ID, ""))
+	n.wFake.StrictNets = true // a network needs its subnet from the node's range
+	if err := gateDeploy(t, n); err != nil {
+		t.Fatalf("first deploy: %v", err)
+	}
+	if c := gateCreates(n); c == 0 {
+		t.Fatal("no container created")
+	}
+}
+
+// The same first deploy with the node's apply failing creates no container.
+func TestMeshGateEmptySubnetLateCheckRefuses(t *testing.T) {
+	t.Parallel()
+	n, fakes := gateFix(t)
+	must(t, n.st.Environments.SetSubnet(context.Background(), n.edge.ID, ""))
+	n.wFake.StrictNets = true
+	fakes["w1"].fail = errors.New("wg down")
+	err := gateDeploy(t, n)
+	if !errors.Is(err, errs.ErrRefused) {
+		t.Fatalf("first deploy with a failing apply: %v", err)
+	}
+	if c := gateCreates(n); c != 0 {
+		t.Fatalf("containers created: %d", c)
 	}
 }

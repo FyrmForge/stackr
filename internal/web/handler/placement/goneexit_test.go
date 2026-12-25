@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -29,8 +30,13 @@ func TestOrgExitOfForgottenNodeIsGone(t *testing.T) {
 	if _, err := b.env.Orch.ForgetNodeRef(ctx, adm, h4); err != nil {
 		t.Fatal(err)
 	}
-	body := b.do(t, "GET", "/acme/-/placement", nil).Body.String()
-	if !strings.Contains(body, ">h4 (gone)</span>") {
-		t.Errorf("forgotten exit not named as gone:\n%s", body)
+	var body string
+	for range 500 { // the forget is a job: the node goes when it ends
+		body = b.do(t, "GET", "/acme/-/placement", nil).Body.String()
+		if strings.Contains(body, ">h4 (gone)</span>") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Errorf("forgotten exit not named as gone:\n%s", body)
 }

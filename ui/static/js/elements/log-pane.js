@@ -24,6 +24,7 @@ class LogPane extends HTMLElement {
                 break;
             case "follow":
                 this.follow = el.checked;
+                this.pinned = 0;
                 if (this.follow)
                     this.scrollDown();
                 break;

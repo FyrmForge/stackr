@@ -32,6 +32,7 @@ class LogPane extends HTMLElement {
         break;
       case "follow":
         this.follow = el.checked;
+        this.pinned = 0; // the old tail says nothing about a scroll before our jump
         if (this.follow) this.scrollDown();
         break;
     }
