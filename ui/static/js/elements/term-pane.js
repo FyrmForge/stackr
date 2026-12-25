@@ -33,8 +33,8 @@ class TermPane extends HTMLElement {
             }
             term.write(new Uint8Array(e.data));
         };
-        ws.onclose = () => {
-            const why = this.code === null ? "" : ` (exit ${this.code})`;
+        ws.onclose = (e) => {
+            const why = this.code !== null ? ` (exit ${this.code})` : e.reason ? ` ${e.reason}` : "";
             term.write(`\r\n[disconnected]${why}\r\n`);
         };
         term.onData((d) => {
