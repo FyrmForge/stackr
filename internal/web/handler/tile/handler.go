@@ -1152,18 +1152,22 @@ func rowRefusal(err error, fields string) error {
 
 // GET …/logs/stream?container=&run=: one rendered LogLine per "line".
 func (h *handler) LogStream(e *echo.Context) error {
-	ctx := context.WithoutCancel(e.Request().Context())
+	g, release, err := stream.Open(e) // nothing is followed before the check
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx := g.Context()
 	t := tileOf(e)
 	var lines <-chan string
 	var stop func()
-	var err error
 	if run := e.QueryParam("run"); run != "" {
 		lines, stop, err = h.orch.FollowRunLog(ctx, t.ID, run, 200)
 	} else {
 		lines, stop, err = h.orch.FollowLogs(ctx, t.ID, e.QueryParam("container"), 200)
 	}
 	if err != nil {
-		return middleware.HTTPError(err)
+		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
 	out, done := make(chan stream.HTML), make(chan struct{})
 	go func() {
