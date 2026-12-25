@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -82,6 +83,7 @@ func lsWaitClosed(t *testing.T, k *webtest.Socket, id uint64, within time.Durati
 // the Status tab's. word goes out only once the status word moves, so it is
 // not in the connect burst.
 func TestLiveStreamTileDrawerRegions(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -106,6 +108,7 @@ func TestLiveStreamTileDrawerRegions(t *testing.T) {
 // A job's stream sends update while it runs, then end, then closes 0 once the
 // job has finished.
 func TestLiveStreamJobEndsWithStatusZero(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -139,6 +142,7 @@ func TestLiveStreamJobEndsWithStatusZero(t *testing.T) {
 // An outside connector's drawer whose viewer loses the connector right gets
 // gone, then end, then closes 0.
 func TestLiveStreamConnectorDrawerLosingAccess(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -168,6 +172,7 @@ func TestLiveStreamConnectorDrawerLosingAccess(t *testing.T) {
 // A move stream ends with its session: the session is deleted, the stream
 // closes 0, and a new subscription with the same cookie gets 401.
 func TestLiveStreamMoveEndsWithSession(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -201,6 +206,7 @@ func TestLiveStreamMoveEndsWithSession(t *testing.T) {
 // orchestrator's 30 s scheduler tick, and its points reach a tile's scope only
 // with a worker's samples, which the web package cannot feed.
 func TestLiveStreamMetricsOpens(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -219,6 +225,7 @@ func TestLiveStreamMetricsOpens(t *testing.T) {
 // A flip stream sends one event when its mark moves, and none while it does
 // not. The first read with no was is the base.
 func TestLiveStreamFlipOnMarkMove(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -248,6 +255,7 @@ func TestLiveStreamFlipOnMarkMove(t *testing.T) {
 // is refused on both the B id under A's path and B's own path, with no open
 // and no event.
 func TestLiveStreamCrossOrgRefused(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -315,6 +323,7 @@ func TestLiveStreamCrossOrgRefused(t *testing.T) {
 // Two subs of two orgs on one socket: each event belongs to its own sub's org
 // and carries nothing of the other's.
 func TestLiveStreamTwoOrgsOneSocket(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -360,6 +369,7 @@ func TestLiveStreamTwoOrgsOneSocket(t *testing.T) {
 // a new one made for the same user. The open sub ends with 0, and a new sub
 // with the old cookie is refused.
 func TestLiveStreamSessionSwapped(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -409,6 +419,54 @@ func TestLiveStreamNothingToFollow(t *testing.T) {
 		k.Send(sub(1, path))
 		if st := lsWaitClosed(t, k, 1, time.Second); st != http.StatusNoContent {
 			t.Errorf("closed %d, want 204", st)
+		}
+	})
+}
+
+// An owner made member on an open socket: the views drawn with owner rights
+// are cut and open again with member rights, the others never notice.
+func TestLiveStreamOwnerMadeMember(t *testing.T) {
+	lsFastDrawers(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		pg, err := s.Orch.CreateOperatedTile(t.Context(), service.Tile{EnvironmentID: s.Tile.Env, Name: "pg"}, "postgres", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := s.User(t, "boss@x", false)
+		s.Member(t, s.Org, user, "owner")
+		k := s.SocketAs(t, s.Session(t, user))
+		defer endSocket(k)
+		dev := "/acme/shop/dev/-/"
+		cut := map[int]string{1: "/acme/-/events", 2: dev + "instances/" + pg.Slug + "/live", 3: dev + "events"}
+		stay := map[int]string{4: dev + "tiles/api/live?tab=status", 5: dev + "tiles/api/metrics/events"}
+		for id := 1; id <= 5; id++ {
+			k.Send(sub(id, cut[id]+stay[id]))
+			time.Sleep(time.Second)
+			if !lsOpened(t, k.Frames(), uint64(id)) {
+				t.Fatalf("%s did not open for the owner", cut[id]+stay[id])
+			}
+		}
+		if err := s.Orch.SetRole(t.Context(), s.Org, user, "member"); err != nil {
+			t.Fatal(err)
+		}
+		for id, url := range cut {
+			if st := lsWaitClosed(t, k, uint64(id), 6*time.Second); st != 0 {
+				t.Errorf("%s closed %d, want 0 so that the browser asks again", url, st)
+			}
+			k.Send(sub(id+10, url))
+			time.Sleep(time.Second)
+			if !lsOpened(t, k.Frames(), uint64(id+10)) {
+				t.Errorf("%s does not open again for the member", url)
+			}
+		}
+		time.Sleep(30 * time.Second)
+		for _, id := range []int{4, 5, 11, 12, 13} {
+			for _, f := range k.Frames() {
+				if strings.Contains(f, `"op":"closed","id":`+strconv.Itoa(id)+`,`) {
+					t.Errorf("sub %d was closed: %s", id, f)
+				}
+			}
 		}
 	})
 }
