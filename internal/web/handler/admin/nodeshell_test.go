@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/auth"
 	"github.com/coder/websocket"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
@@ -67,7 +68,7 @@ func rawPost(t *testing.T, s *webtest.Site, session, token, path string, form ur
 // The Shell button sits in the node list only while the switch is on.
 // Fails first: the shell tab and route do not exist yet (no such tab in the drawer).
 func TestNodeShellTabAtRest(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	base := "/-/admin/nodes/" + id
@@ -105,7 +106,7 @@ func TestNodeShellTabAtRest(t *testing.T) {
 // An offline node says so and offers no Open shell button.
 // Fails first: the status row does not exist yet.
 func TestNodeShellTabOffline(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -126,7 +127,7 @@ func TestNodeShellTabOffline(t *testing.T) {
 // The POST without the CSRF token is refused, and the row GET answers the row alone.
 // Fails first: the route does not exist yet.
 func TestNodeShellPostNeedsCSRF(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -145,7 +146,7 @@ func TestNodeShellPostNeedsCSRF(t *testing.T) {
 // and a no-store header.
 // Fails first: the POST route does not exist yet.
 func TestNodeShellOpen(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -175,7 +176,7 @@ func TestNodeShellOpen(t *testing.T) {
 // carries no terminal slot, so the page keeps the running one.
 // Fails first: the POST route does not exist yet.
 func TestNodeShellRefusalKeepsTerminal(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -189,7 +190,7 @@ func TestNodeShellRefusalKeepsTerminal(t *testing.T) {
 // on the tab and on the POST.
 // Fails first: the routes do not exist yet.
 func TestNodeShellRefusesOwnerAndKeys(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -222,7 +223,7 @@ func TestNodeShellSecretsStayOutOfLogs(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prev)
 
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -238,7 +239,7 @@ func TestNodeShellSecretsStayOutOfLogs(t *testing.T) {
 
 // htmx must never put a page holding a ticket into localStorage.
 func TestNodeShellTabKeepsNoHistory(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := s.Worker(t, "w1", "fp")
 	setShell(t, s, root, "true")
@@ -250,7 +251,7 @@ func TestNodeShellTabKeepsNoHistory(t *testing.T) {
 
 // The web routes hand the caller's address and agent to the rows.
 func TestNodeShellRowsCarryTheWebCaller(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	other := s.User(t, "two@x.test", false)
 	setShell(t, s, root, "true")
@@ -450,24 +451,30 @@ func waitRows(t *testing.T, s *webtest.Site, action string, n int) {
 	}
 }
 
-// shellHelpers counts the helper containers the fake daemon holds.
-func shellHelpers(s *webtest.Site) int {
-	n := 0
-	s.Docker.Locked(func() {
-		for _, c := range s.Docker.Containers {
-			if strings.HasPrefix(c.Name, "stackr-shell-") {
-				n++
-			}
-		}
-	})
-	return n
+// shellSite is webtest.New with the fake daemon listing what it runs, as a
+// daemon does, so a helper that is removed drops out of a List.
+func shellSite(t *testing.T) *webtest.Site {
+	t.Helper()
+	s := webtest.New(t)
+	s.Docker.ListRuns = true
+	return s
+}
+
+// shellHelpers counts the shell helpers the fake daemon lists.
+func shellHelpers(t *testing.T, s *webtest.Site) int {
+	t.Helper()
+	cs, err := s.Docker.List(t.Context(), map[string]string{installspec.LabelRole: "node-shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(cs)
 }
 
 // Origin, cookie and verb are checked before the upgrade: a refused origin is
 // an HTTP 403 and no socket.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRefusedBeforeUpgrade(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -490,7 +497,7 @@ func TestNodeShellSocketRefusedBeforeUpgrade(t *testing.T) {
 // A bearer key is a 401 and the owner a 403, as on the tab and the POST.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRefusesKeysAndOwner(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -512,7 +519,7 @@ func TestNodeShellSocketRefusesKeysAndOwner(t *testing.T) {
 // The socket answers no gzip: a refusal carries no Content-Encoding.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketNotGzipped(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -540,7 +547,7 @@ func TestNodeShellSocketPumpsBytes(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(prev)
 
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -552,6 +559,9 @@ func TestNodeShellSocketPumpsBytes(t *testing.T) {
 	}
 	writeFrame(t, ws, websocket.MessageText, openFrame(t, tk))
 	far := shellTTY(t, s)
+	if n := shellHelpers(t, s); n != 1 {
+		t.Errorf("live shell: helpers = %d, want 1", n)
+	}
 	writeFrame(t, ws, websocket.MessageBinary, []byte("hi"))
 	in := make([]byte, 2)
 	_ = far.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -575,7 +585,7 @@ func TestNodeShellSocketPumpsBytes(t *testing.T) {
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketBadTickets(t *testing.T) {
 	const why = "This shell link has expired. Open it again."
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	other := s.Worker(t, "w1", "fp")
@@ -629,7 +639,7 @@ func TestNodeShellSocketBadTickets(t *testing.T) {
 // No first frame within 5 seconds ends the socket with a reason.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketNoFirstFrame(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -647,7 +657,7 @@ func TestNodeShellSocketNoFirstFrame(t *testing.T) {
 // revoked reason, and no shell, helper or row.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketDemotedBeforeOpen(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	uid, root := shellAdminUser(t, s)
 	s.User(t, "second@x.test", true) // the last admin cannot be demoted
 	id := ctlNode(t, s)
@@ -665,8 +675,8 @@ func TestNodeShellSocketDemotedBeforeOpen(t *testing.T) {
 	if got := readExit(t, ws); got != "revoked" {
 		t.Errorf("reason = %q, want revoked", got)
 	}
-	if n := shellRows(t, s, "node.shell_open"); n != 0 || shellHelpers(s) != 0 {
-		t.Errorf("open rows %d, helpers %d; want none", n, shellHelpers(s))
+	if n := shellRows(t, s, "node.shell_open"); n != 0 || shellHelpers(t, s) != 0 {
+		t.Errorf("open rows %d, helpers %d; want none", n, shellHelpers(t, s))
 	}
 }
 
@@ -674,7 +684,7 @@ func TestNodeShellSocketDemotedBeforeOpen(t *testing.T) {
 // close row pairs the open row.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRevokedWhileOpen(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	uid, root := shellAdminUser(t, s)
 	s.User(t, "second@x.test", true) // the last admin cannot be demoted
 	id := ctlNode(t, s)
@@ -695,7 +705,7 @@ func TestNodeShellSocketRevokedWhileOpen(t *testing.T) {
 	}
 	waitRows(t, s, "node.shell_open", 1)
 	waitRows(t, s, "node.shell_close", 1)
-	if n := shellHelpers(s); n != 0 {
+	if n := shellHelpers(t, s); n != 0 {
 		t.Errorf("helpers left = %d", n)
 	}
 }
@@ -703,7 +713,7 @@ func TestNodeShellSocketRevokedWhileOpen(t *testing.T) {
 // Switching node shells off closes an open shell with its own reason.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketSettingOff(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -724,7 +734,7 @@ func TestNodeShellSocketSettingOff(t *testing.T) {
 // A start that fails inside Docker shows one plain sentence, never its text.
 // Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketUnknownErrorIsPlain(t *testing.T) {
-	s := webtest.New(t)
+	s := shellSite(t)
 	root := shellAdmin(t, s)
 	id := ctlNode(t, s)
 	setShell(t, s, root, "true")
@@ -739,5 +749,76 @@ func TestNodeShellSocketUnknownErrorIsPlain(t *testing.T) {
 	got := readExit(t, ws)
 	if strings.Contains(got, "secret") || strings.Contains(got, "/var") || got == "" {
 		t.Errorf("reason = %q, want one plain sentence", got)
+	}
+}
+
+// The switch goes off between the first check and the open row: the second
+// check refuses, so the shell writes its open row, a close row and a refused row.
+// Fails first: the second check writes the close row with no refused row.
+func TestNodeShellSwitchOffAfterFirstCheck(t *testing.T) {
+	s := shellSite(t)
+	root := shellAdmin(t, s)
+	id := ctlNode(t, s)
+	setShell(t, s, root, "true")
+	tk := shellTicket(t, s, root, id)
+	srv := shellServer(t, s)
+	ws, _, err := dialShell(t, srv, s, root, id, []string{srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the sweep runs after the first check and before the helper starts
+	var once sync.Once
+	s.Docker.Edit(func() {
+		s.Docker.OnList = func() { once.Do(func() { setShell(t, s, root, "false") }) }
+	})
+	writeFrame(t, ws, websocket.MessageText, openFrame(t, tk))
+	if got := readExit(t, ws); got == "" {
+		t.Error("no exit frame")
+	}
+	waitRows(t, s, "node.shell_open", 1)
+	waitRows(t, s, "node.shell_close", 1)
+	waitRows(t, s, "node.shell_refused", 1)
+}
+
+// A session that ends after the open row, with no change signal, is caught by
+// the recheck before any exec: ExecTTY is never called and the exit says revoked.
+// Fails first: none, the recheck is the guard (cut it with -overlay to see it fail).
+func TestNodeShellSessionEndsWithoutSignal(t *testing.T) {
+	s := shellSite(t)
+	uid, root := shellAdminUser(t, s)
+	s.User(t, "second@x.test", true) // the last admin cannot be demoted
+	id := ctlNode(t, s)
+	setShell(t, s, root, "true")
+	tk := shellTicket(t, s, root, id)
+	srv := shellServer(t, s)
+	ws, _, err := dialShell(t, srv, s, root, id, []string{srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the sweep runs before the helper starts and the open row: the row goes
+	// here, with no change signal to the stream
+	var once sync.Once
+	s.Docker.Edit(func() {
+		s.Docker.OnList = func() {
+			once.Do(func() {
+				if _, err := s.Store.DB().ExecContext(context.Background(), "DELETE FROM sessions WHERE subject_id = ?", uid); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	writeFrame(t, ws, websocket.MessageText, openFrame(t, tk))
+	if got := readExit(t, ws); got != "revoked" {
+		t.Errorf("reason = %q, want revoked", got)
+	}
+	for _, c := range s.Docker.Calls() {
+		if c.Method == "ExecTTY" {
+			t.Errorf("ExecTTY ran after the session ended")
+		}
+	}
+	waitRows(t, s, "node.shell_open", 1)
+	waitRows(t, s, "node.shell_close", 1)
+	if n := shellHelpers(t, s); n != 0 {
+		t.Errorf("helpers left = %d", n)
 	}
 }

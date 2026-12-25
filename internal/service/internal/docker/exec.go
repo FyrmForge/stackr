@@ -268,7 +268,11 @@ func (d *Client) ExecTTY(
 		return nil, nil, nil, err
 	}
 	resize = func(cols, rows uint) error {
-		return d.cli.ContainerExecResize(context.WithoutCancel(ctx), execID.ID,
+		// WithoutCancel keeps the resize alive past a cancelled setup; the limit
+		// stops a daemon that never answers from holding the pump.
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		return d.cli.ContainerExecResize(rctx, execID.ID,
 			container.ResizeOptions{Width: cols, Height: rows})
 	}
 	exit = func() (int, error) {

@@ -224,7 +224,7 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 	case err != nil:
 		return abort(ShellStartFailed, err)
 	case r.Reason != "":
-		return abort(r.Reason, r)
+		return abort(r.Reason, refused(r.Reason, r))
 	}
 	actx, stop := context.WithTimeout(docker.WithNode(ctx, nodeID), p.attach)
 	defer stop()
@@ -402,7 +402,7 @@ func (s *shellRun) watch(ctx context.Context, p shellPace) {
 	defer check.Stop()
 	limit := time.NewTimer(p.max)
 	defer limit.Stop()
-	var checkC, limitC <-chan time.Time = check.C, limit.C
+	checkC, limitC := check.C, limit.C
 	var grace <-chan time.Time
 	var why string
 	touching := make(chan struct{}) // closed when the last touch has returned

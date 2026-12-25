@@ -475,7 +475,7 @@ func TestNodeShellPanelStopWritesTheCloseRow(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
 	client, server := net.Pipe()
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "p1", name: "stackr-shell-p1",
 		start: time.Now(), conn: client, exit: func() (int, error) { return 0, nil },
 		closed: make(chan string, 1), done: make(chan struct{})}
@@ -537,7 +537,7 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 			w, by := shellDockerWorld(t)
 			var read atomic.Bool
 			client, server := net.Pipe()
-			t.Cleanup(func() { server.Close() })
+			t.Cleanup(func() { _ = server.Close() })
 			s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "e1", name: "stackr-shell-e1",
 				start: time.Now(), conn: client, exit: func() (int, error) { read.Store(true); return c.exit() },
 				closed: make(chan string, 1), done: make(chan struct{})}

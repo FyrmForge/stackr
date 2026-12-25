@@ -170,8 +170,8 @@ func TestPasswordWindowEndsAfterFifteenMinutes(t *testing.T) {
 				t.Fatal("refused inside the window")
 			}
 		}
-		if ok, reset, _ := p.take("u"); ok || reset.Sub(time.Now()) != passwordWindow {
-			t.Fatalf("sixth try: ok %v, reset in %v", ok, reset.Sub(time.Now()))
+		if ok, reset, _ := p.take("u"); ok || time.Until(reset) != passwordWindow {
+			t.Fatalf("sixth try: ok %v, reset in %v", ok, time.Until(reset))
 		}
 		time.Sleep(passwordWindow - time.Second)
 		if ok, _, _ := p.take("u"); ok {
