@@ -52,6 +52,8 @@ type Leaf struct {
 	// Server, when set, names a node for a refusal; gone = it was forgotten.
 	// Unset, the node id is the name.
 	Server func(ctx context.Context, nodeID string) (name string, gone bool, err error)
+	// Moving, when set, says an env is moving to another server.
+	Moving func(ctx context.Context, envID string) (bool, error)
 	// Created, when set, is called with each volume Declare makes new (never
 	// an adopted orphan). The service uses it to give the volume its default
 	// backup schedule; a failure there never fails the declare.
@@ -79,10 +81,27 @@ func (l *Leaf) WithServers(f func(ctx context.Context, nodeID string) (string, b
 	return l
 }
 
+// WithMoving sets how the leaf knows that an env is moving to another server.
+func (l *Leaf) WithMoving(f func(ctx context.Context, envID string) (bool, error)) *Leaf {
+	l.Moving = f
+	return l
+}
+
 // CheckHere refuses to take back a kept env volume whose data is on another
-// server than the env runs on: it would come back empty.
+// server than the env runs on: it would come back empty. So would one taken
+// back during a move, which does not carry it.
 func (l *Leaf) CheckHere(ctx context.Context, v store.Volume) error {
-	if v.OrphanedAt == nil || v.ScopeKind != "env" || v.NodeID == "" || l.Node == nil {
+	if v.OrphanedAt == nil || v.ScopeKind != "env" {
+		return nil
+	}
+	if l.Moving != nil {
+		if on, err := l.Moving(ctx, v.ScopeID); err != nil {
+			return err
+		} else if on {
+			return errs.Conflictf("%s cannot be added back while the environment moves. Try again when the move is done.", v.Slug)
+		}
+	}
+	if v.NodeID == "" || l.Node == nil {
 		return nil
 	}
 	here, err := l.Node(ctx, v.ScopeKind, v.ScopeID)

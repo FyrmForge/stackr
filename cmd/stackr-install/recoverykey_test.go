@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -201,6 +202,29 @@ func TestRecoveryKeyKeptUntilConfirmed(t *testing.T) {
 		t.Errorf("the unsaved key was not kept: same %v, err %v", again == key, err)
 	}
 }
+
+// A run whose output fails still leaves the pending private half on the box
+// and hands the same one back on the next run.
+func TestRecoveryKeyOutputFails(t *testing.T) {
+	dir := t.TempDir()
+	r := runner{out: brokenWriter{}}
+	key, err := r.recoveryKey(dir)
+	if err != nil || !strings.HasPrefix(key, "AGE-SECRET-KEY-") {
+		t.Fatalf("first run: private half made %v, err %v", key != "", err)
+	}
+	pb, err := os.ReadFile(filepath.Join(dir, installspec.RecoveryPendingFile))
+	if err != nil || strings.TrimSpace(string(pb)) != key {
+		t.Fatalf("the pending file does not hold the key after a failed output: %v", err)
+	}
+	if again, err := (runner{out: io.Discard}).recoveryKey(dir); err != nil || again != key {
+		t.Errorf("re-run: same private half %v, err %v", again == key, err)
+	}
+}
+
+// brokenWriter is an output that refuses every write.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("output closed") }
 
 // Only a first install (fresh or no panel yet) shows the unsaved key. Any
 // other run says it waits in the panel and shows nothing.

@@ -777,17 +777,24 @@ func (e *NodeUnreachableError) NodeUnreachable() bool { return true }
 // NodeUnreachable: an offline node is not asked at all.
 func (e *NodeDownError) NodeUnreachable() bool { return true }
 
+// workerListBudget caps one container listing on a worker.
+const workerListBudget = 30 * time.Second
+
 // workerDocker is a worker's Docker client whose listing failures say when the
 // node was not reached.
 // ponytail: only List is typed, the one call the proxy build makes on a node.
 type workerDocker struct{ *docker.Client }
 
 func (d workerDocker) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
-	cs, err := d.Client.List(ctx, labels)
+	// A worker that accepts the connection and never answers ends here, not at
+	// the caller's deadline (a proxy build has minutes).
+	lctx, cancel := context.WithTimeout(ctx, workerListBudget)
+	defer cancel()
+	cs, err := d.Client.List(lctx, labels)
 	// A dial timeout looks like a deadline to the SDK, so any net.Error counts
 	// while the caller's own ctx still runs. An answer of the node is neither.
 	var ne net.Error
-	if err != nil && ctx.Err() == nil && (docker.Unreachable(err) || errors.As(err, &ne)) {
+	if err != nil && ctx.Err() == nil && (lctx.Err() != nil || docker.Unreachable(err) || errors.As(err, &ne)) {
 		err = &NodeUnreachableError{err}
 	}
 	return cs, err

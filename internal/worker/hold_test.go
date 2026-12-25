@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -75,7 +76,7 @@ func TestHasSavedMesh(t *testing.T) {
 		}
 	}
 	want(false)
-	if err := s.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	want(true)
@@ -103,7 +104,7 @@ func (f failOn) Run(ctx context.Context, in []byte, name string, args ...string)
 func TestReplayHoldsFirst(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	s, _, _ := newMeshServer(t, dir, &pingFake{})
-	if err := s.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	s.Stop()
@@ -161,8 +162,7 @@ func (r ruleShow) Run(ctx context.Context, in []byte, name string, args ...strin
 func TestReplayMeshHoldsOnlyWithoutRules(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	s, _, _ := newMeshServer(t, dir, &pingFake{})
-	forced := meshSpec()
-	forced.Ladders[0].Rungs = forced.Ladders[0].Rungs[:1] // the exit alone
+	forced := exitOnlySpec()
 	if err := s.ApplyMesh(ctx, forced); err != nil {
 		t.Fatal(err)
 	}
@@ -212,12 +212,12 @@ func TestReplayMeshHoldsOnlyWithoutRules(t *testing.T) {
 func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	s, _, _ := newMeshServer(t, dir, &pingFake{})
-	if err := s.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	s.Stop()
 	s2, run, _ := newMeshServer(t, dir, &pingFake{})
-	if err := s2.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s2.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	held := slices.Index(run.calls, "iptables -w 5 -I DOCKER-USER 1 -j STACKR-EXITHOLD")
@@ -229,7 +229,7 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 		t.Fatalf("hold at %d, first change at %d, lift at %d:\n%s", held, changed, lift, strings.Join(run.calls, "\n"))
 	}
 	n := run.count("iptables-restore")
-	if err := s2.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s2.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	if run.count("iptables-restore") != n {
@@ -239,7 +239,7 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	// the ladder's first tick cannot set its rules: the hold stays
 	s3, run3, _ := newMeshServer(t, dir, &pingFake{})
 	s3.cfg.Runner = failOn{run3, "ip rule add"}
-	if err := s3.ApplyMesh(ctx, meshSpec()); err == nil {
+	if err := s3.ApplyMesh(ctx, exitOnlySpec()); err == nil {
 		t.Fatal("apply did not fail")
 	}
 	if run3.count("iptables-restore") != 1 || run3.count(holdFlush) != 0 {
@@ -300,5 +300,221 @@ func TestJumpsFirstKeepsHoldFirst(t *testing.T) {
 	}
 	if want := []string{hold, fwd, fence}; !slices.Equal(u.rules, want) {
 		t.Fatalf("DOCKER-USER = %q", u.rules)
+	}
+}
+
+const holdJump = "iptables -w 5 -I DOCKER-USER 1 -j STACKR-EXITHOLD"
+
+// forcedSpec has one env per exit id, each with that exit alone.
+func forcedSpec(exitOfEnv ...string) MeshSpec {
+	m := meshSpec()
+	m.Links, m.Serves, m.Ladders = nil, nil, nil
+	for i, x := range exitOfEnv {
+		src, iface := fmt.Sprintf("10.213.%d.0/24", i+1), exits.Iface(x)
+		j := slices.IndexFunc(m.Links, func(l exits.Link) bool { return l.Iface == iface })
+		if j < 0 {
+			j, m.Links = len(m.Links), append(m.Links, exits.Link{Iface: iface, Port: 52001 + i, PeerKey: "xk",
+				Endpoint: "10.207.255.2:52001", Addr: fmt.Sprintf("10.251.%d.1/30", i), Table: 1001 + i})
+		}
+		m.Links[j].Sources = append(m.Links[j].Sources, src)
+		m.Ladders = append(m.Ladders, LadderSpec{
+			Subject: exits.Subject{Sources: []string{src}, PrefBase: 10000 + 2*i},
+			Rungs:   []exits.Rung{{NodeID: x, Iface: iface, Table: m.Links[j].Table, Target: "10.251.0.2"}},
+		})
+	}
+	return m
+}
+
+// holdSpy keeps the chain scripts the hold writes.
+type holdSpy struct {
+	Runner
+	scripts []string
+}
+
+func (h *holdSpy) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if name == "iptables-restore" {
+		h.scripts = append(h.scripts, string(in))
+	}
+	return h.Runner.Run(ctx, in, name, args...)
+}
+
+// held is what the last hold script drops, "" when there was none.
+func (h *holdSpy) held() string {
+	if len(h.scripts) == 0 {
+		return ""
+	}
+	var out []string
+	for _, l := range strings.Split(h.scripts[len(h.scripts)-1], "\n") {
+		if f := strings.Fields(l); len(f) == 6 && f[5] == "DROP" {
+			out = append(out, f[3])
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// applied is a server that has applied spec, with its records emptied.
+func applied(t *testing.T, spec MeshSpec) (*Server, *meshRunner, *holdSpy) {
+	t.Helper()
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	spy := &holdSpy{Runner: run}
+	s.cfg.Runner = spy
+	if err := s.ApplyMesh(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	spy.scripts = nil
+	run.mu.Lock()
+	run.calls = nil
+	run.mu.Unlock()
+	return s, run, spy
+}
+
+// wantHeld checks that exactly want was held, from before the first link or
+// rule command, and lifted after the last one.
+func wantHeld(t *testing.T, run *meshRunner, spy *holdSpy, want string) {
+	t.Helper()
+	if got := spy.held(); got != want {
+		t.Fatalf("held %q, want %q", got, want)
+	}
+	change := func(c string) bool {
+		return strings.HasPrefix(c, "ip link") || strings.HasPrefix(c, "ip rule") || strings.HasPrefix(c, "ip route")
+	}
+	held, first := slices.Index(run.calls, holdJump), slices.IndexFunc(run.calls, change)
+	lift, last := slices.Index(run.calls, "iptables -w 5 "+holdFlush), -1
+	for i, c := range run.calls {
+		if change(c) {
+			last = i
+		}
+	}
+	if held < 0 || held > first || lift < last {
+		t.Fatalf("hold at %d, changes %d to %d, lift at %d:\n%s", held, first, last, lift, strings.Join(run.calls, "\n"))
+	}
+}
+
+// A later apply holds only the envs it is about to disturb.
+func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
+	gone := forcedSpec("nx")
+	gone.Links, gone.Ladders[0].Rungs = nil, nil
+	cleared := forcedSpec("nx")
+	cleared.Links, cleared.Ladders = nil, nil
+	moved := forcedSpec("nx", "ny")
+	moved.Links[0].Endpoint = "10.207.255.3:52001"
+	for name, tc := range map[string]struct {
+		from, to MeshSpec
+		held     string
+	}{
+		"exit removed, ladder empty":   {forcedSpec("nx"), gone, "10.213.1.0/24"},
+		"exit cleared":                 {forcedSpec("nx"), cleared, "10.213.1.0/24"},
+		"second env joins the exit":    {forcedSpec("nx"), forcedSpec("nx", "nx"), "10.213.1.0/24"},
+		"the other exit is left alone": {forcedSpec("nx", "ny"), moved, "10.213.1.0/24"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, run, spy := applied(t, tc.from)
+			if err := s.ApplyMesh(context.Background(), tc.to); err != nil {
+				t.Fatal(err)
+			}
+			wantHeld(t, run, spy, tc.held)
+		})
+	}
+}
+
+// No hold when nothing is disturbed, or for an env that may use the own line.
+func TestApplyMeshNoNeedlessHold(t *testing.T) {
+	own := meshSpec()
+	own.Links = nil
+	own.Ladders[0].Rungs = own.Ladders[0].Rungs[1:]
+	for name, tc := range map[string]struct{ from, to MeshSpec }{
+		"nothing changed":  {forcedSpec("nx"), forcedSpec("nx")},
+		"own line allowed": {meshSpec(), own},
+	} {
+		s, run, spy := applied(t, tc.from)
+		if err := s.ApplyMesh(context.Background(), tc.to); err != nil {
+			t.Fatal(err)
+		}
+		if len(spy.scripts) != 0 || run.count(holdJump) != 0 {
+			t.Errorf("%s: held %q", name, spy.held())
+		}
+	}
+}
+
+// A failed apply keeps the hold, another one holds the same env again, and the
+// next good one lifts it.
+func TestApplyMeshFailedKeepsHold(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	to := forcedSpec("ny")
+	s.cfg.Runner = failOn{spy, "ip rule add"}
+	for range 2 {
+		spy.scripts = nil
+		if err := s.ApplyMesh(ctx, to); err == nil {
+			t.Fatal("apply did not fail")
+		}
+		if spy.held() != "10.213.1.0/24" || run.count(holdFlush) != 0 {
+			t.Fatalf("held %q, lifted %d times", spy.held(), run.count(holdFlush))
+		}
+	}
+	s.cfg.Runner = spy
+	if err := s.ApplyMesh(ctx, to); err != nil {
+		t.Fatal(err)
+	}
+	if run.count(holdFlush) != 1 {
+		t.Error("the good apply did not lift")
+	}
+}
+
+// Going back to the last good spec after a failed apply builds the half
+// rebuilt link again before the lift.
+func TestApplyMeshRebuildsHeldLink(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	s.cfg.Runner = failOn{spy, "ip link add"}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "nx")); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	s.cfg.Runner = spy
+	spy.scripts, run.calls = nil, nil
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld(t, run, spy, "10.213.1.0/24")
+	if run.count("ip link add "+exits.Iface("nx")) != 1 {
+		t.Errorf("link not rebuilt:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// Going back after a failed apply that left another ladder running holds the
+// env while its own is built again.
+func TestApplyMeshHoldsReplacedLadder(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	to := forcedSpec("nx")
+	to.Ladders[0].Rungs[0].Target, to.NoUplink = "10.251.0.9", []string{"10.213.1.0/24"}
+	s.cfg.Runner = failOn{spy, exits.FenceChain}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	s.cfg.Runner, spy.scripts = spy, nil
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if spy.held() != "10.213.1.0/24" {
+		t.Errorf("held %q", spy.held())
+	}
+}
+
+// exitOnlySpec is meshSpec with the exit as the only rung.
+func exitOnlySpec() MeshSpec {
+	m := meshSpec()
+	m.Ladders[0].Rungs = m.Ladders[0].Rungs[:1]
+	return m
+}
+
+func TestHoldSkipsEnvsAllowedOnTheOwnLine(t *testing.T) {
+	own, forced := meshSpec(), exitOnlySpec()
+	own.Hold, forced.Hold = true, true
+	if got := holdScript(&own); got != "" {
+		t.Errorf("held an env that may use the own line:\n%s", got)
+	}
+	if !strings.Contains(holdScript(&forced), "-s 10.213.1.0/24 -j DROP") {
+		t.Error("a forced env is not held")
 	}
 }

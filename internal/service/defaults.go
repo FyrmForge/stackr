@@ -129,6 +129,9 @@ func (o *Orchestrator) setDefault(ctx context.Context, by *Principal, ref, tag, 
 	if ref != "" {
 		n, err := o.nodeByRef(ctx, ref)
 		if err != nil {
+			if name, gone, kerr := o.keptServer(ctx, ref); kerr == nil && gone {
+				return DefaultsOut{}, errs.Refusedf("%s is gone. Pick another server.", name)
+			}
 			return DefaultsOut{}, err
 		}
 		if n.Status == node.StatusPending {

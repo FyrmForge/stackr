@@ -637,6 +637,11 @@ func (o *Orchestrator) movingEnvs(ctx context.Context) (map[string]bool, error) 
 	return out, err
 }
 
+func (o *Orchestrator) envMoving(ctx context.Context, envID string) (bool, error) {
+	m, err := o.movingEnvs(ctx)
+	return m[envID], err
+}
+
 // envHealth is the env's dot. A node that does not answer has its envs down;
 // a tile word the graph knows maps as the stack canvas's roll-up does.
 func (o *Orchestrator) envHealth(ctx context.Context, e store.Environment, nodeUp, moving bool) string {

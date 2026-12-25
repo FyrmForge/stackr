@@ -97,7 +97,7 @@ func (h *handler) volumeData(c *echo.Context, vol service.Volume, base string) (
 		if r == nil { // a move's old copy: no Restore, but it can be deleted
 			return volume.Data{Delete: service.OldCopy(vol)}, nil
 		}
-		return volume.Data{Restore: r.Restore, Hint: r.Hint}, nil
+		return volume.Data{Restore: r.Restore, Hint: r.Hint, Delete: true, Removed: true}, nil
 	}
 	d := volume.Data{Wipe: vol.ScopeKind == "env" && vol.InstanceID == nil, Delete: true}
 	if dest, err := h.orch.BackupFirstDest(c.Request().Context(), vol.ID); err == nil {
