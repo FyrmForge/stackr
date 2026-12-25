@@ -107,14 +107,11 @@ func (f *LogFeed) id(at time.Time) (string, bool) {
 	return f.src + "|" + strconv.FormatInt(f.at.UnixNano(), 10) + "|" + strconv.Itoa(f.sent), true
 }
 
-// Rows renders lines until they end or done closes; beat, if any, runs on
-// each heartbeat.
-func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan struct{}, beat func()) <-chan stream.Line {
+// Rows renders lines until they end or done closes.
+func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan struct{}) <-chan stream.Line {
 	out := make(chan stream.Line)
 	go func() {
 		defer close(out)
-		tick := time.NewTicker(stream.Heartbeat)
-		defer tick.Stop()
 		for {
 			select {
 			case l, ok := <-lines:
@@ -134,10 +131,6 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 				case out <- stream.Line{HTML: b, ID: id}:
 				case <-done:
 					return
-				}
-			case <-tick.C:
-				if beat != nil {
-					beat()
 				}
 			case <-done:
 				return

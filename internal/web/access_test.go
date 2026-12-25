@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
 
@@ -42,6 +44,7 @@ func TestWebStreamsEndOnRevoke(t *testing.T) {
 // A role taken with no signal and the session kept: the next check ends it,
 // through the real gate.
 func TestWebStreamEndsOnDemoteWithSessionKept(t *testing.T) {
+	checkOften(t)
 	s := webtest.New(t)
 	s.User(t, "root@x", true)
 	user := s.User(t, "gone@x", true)
@@ -52,14 +55,15 @@ func TestWebStreamEndsOnDemoteWithSessionKept(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(16 * time.Second):
-		t.Fatalf("still open 16 s after the demote: %d", rec.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("still open after the demote: %d", rec.Code)
 	}
 }
 
 // The move events used to end on the first failed session read. Now they
 // wait for a good check like every stream.
 func TestMoveEventsOutliveASessionReadError(t *testing.T) {
+	checkOften(t)
 	s := webtest.New(t)
 	user := s.User(t, "stays@x", false)
 	s.Member(t, s.Org, user, "owner")
@@ -70,8 +74,92 @@ func TestMoveEventsOutliveASessionReadError(t *testing.T) {
 	select {
 	case <-done:
 		t.Fatal("one failed session read ended the stream")
-	case <-time.After(12 * time.Second): // one failed check is in there
+	case <-time.After(time.Second): // a failed check is in there
 	}
+}
+
+// A stream drawn with a right ends once the right is gone, though its route
+// still lets the viewer in. One that lost nothing stays.
+func TestWebStreamsEndWhenARightGoes(t *testing.T) {
+	checkOften(t)
+	s := webtest.New(t)
+	ctx := context.Background()
+	pg, err := s.Orch.CreateOperatedTile(ctx, service.Tile{EnvironmentID: s.Tile.Env, Name: "pg"}, "postgres", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := func(email string, admin bool, role string) (string, string) {
+		id := s.User(t, email, admin)
+		s.Member(t, s.Org, id, role)
+		return id, s.Session(t, id)
+	}
+	promoted, promotedSess := user("promoted@x", false, "owner")
+	demoted, demotedSess := user("demoted@x", false, "owner")
+	admin, adminSess := user("admin@x", true, "owner")
+	member, memberSess := user("member@x", false, "member")
+	// ends what is still open: a test request cannot be cancelled once its
+	// request timeout has passed
+	defer func() {
+		for _, id := range []string{promoted, demoted, admin, member} {
+			_ = s.Orch.DisableUser(ctx, id)
+		}
+	}()
+
+	drawer := []string{"/acme/shop/dev/-/tiles/api/live", "/acme/shop/dev/-/instances/" + pg.Slug + "/live"}
+	lose := map[string]<-chan struct{}{}
+	open := func(who, session string, paths ...string) {
+		for _, p := range paths {
+			_, done := openStream(t, s, session, p)
+			lose[who+" "+p] = done
+		}
+	}
+	// a role change that keeps the session, signalled
+	open("signalled", promotedSess, "/acme/-/events", drawer[1])
+	if err := s.Orch.SetRole(ctx, s.Org, promoted, "member"); err != nil {
+		t.Fatal(err)
+	}
+	for name, done := range lose {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s is still open 5 s after the role change", name)
+		}
+		delete(lose, name)
+	}
+
+	// rows changed with no signal: the next check
+	open("viewer now", demotedSess, append(drawer, "/acme/-/events", "/acme/shop/-/events", "/acme/shop/dev/-/events")...)
+	open("admin no more", adminSess, drawer...)
+	_, kept := openStream(t, s, memberSess, "/acme/shop/dev/-/events")
+	for q, id := range map[string]string{
+		"UPDATE org_members SET role = 'viewer' WHERE user_id = ?": demoted,
+		"UPDATE users SET role = 'user' WHERE id = ?":              admin,
+	} {
+		if _, err := s.Store.DB().Exec(q, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := time.After(5 * time.Second)
+	for name, done := range lose {
+		select {
+		case <-done:
+		case <-late:
+			t.Errorf("%s is still open after the right went", name)
+			late = time.After(0)
+		}
+	}
+	select {
+	case <-kept:
+		t.Error("the member lost nothing and the stream ended")
+	default:
+	}
+}
+
+// checkOften makes streams opened after it look at their access again quickly.
+func checkOften(t *testing.T) {
+	was := stream.CheckEvery
+	stream.CheckEvery = 200 * time.Millisecond
+	t.Cleanup(func() { stream.CheckEvery = was })
 }
 
 // openStream starts path and waits until it is surely streaming.

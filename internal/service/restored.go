@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // redeployRestored runs once, on the first boot after stackr-install
@@ -27,10 +29,11 @@ import (
 // still serves.
 func (o *Orchestrator) redeployRestored(ctx context.Context) {
 	marker := filepath.Join(o.cfg.DataDir, installspec.RestoredMarker)
-	if _, err := os.Stat(marker); err != nil {
+	restored, err := os.Stat(marker)
+	if err != nil {
 		return
 	}
-	n, err := o.queueRestored(ctx)
+	n, err := o.queueRestored(ctx, restored.ModTime())
 	if err != nil {
 		slog.Warn("restore: redeploy of the controller's tiles stopped", "err", err)
 	}
@@ -82,7 +85,7 @@ func (o *Orchestrator) settleRestored(ctx context.Context) {
 	}
 }
 
-func (o *Orchestrator) queueRestored(ctx context.Context) (int, error) {
+func (o *Orchestrator) queueRestored(ctx context.Context, restored time.Time) (int, error) {
 	ctl, err := o.controllerID(ctx)
 	if err != nil {
 		return 0, err
@@ -91,14 +94,19 @@ func (o *Orchestrator) queueRestored(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	moves, err := o.store.Moves.ListUnfinished(ctx)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
 	for _, e := range es {
-		if slices.ContainsFunc(moves, func(m EnvMove) bool { return m.EnvID == e.ID }) {
-			continue // resumeMoves owns it
+		moves, err := o.store.Moves.ListByEnv(ctx, e.ID)
+		if err != nil {
+			return n, err
+		}
+		// An unfinished move is resumeMoves' to own. A legacy one closed since
+		// the restore keeps its phase and leaves the data's place uncertain.
+		if slices.ContainsFunc(moves, func(m EnvMove) bool {
+			return m.Phase != move.Done && m.Phase != move.RolledBack &&
+				(m.FinishedAt == nil || (m.Format == store.EnvMoveLegacy && m.FinishedAt.After(restored)))
+		}) {
+			continue
 		}
 		if e.PlacementID != "" {
 			p, err := o.store.Placements.Get(ctx, e.PlacementID)

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -123,7 +125,7 @@ func TestGuardRefusalRevokes(t *testing.T) {
 		g := open(t, f.rights("a"))
 		start := time.Now()
 		f.set(fmt.Errorf("%w: gone", ErrRevoked), nil)
-		if d := cutAt(t, g, start, ErrRevoked); d != checkEvery {
+		if d := cutAt(t, g, start, ErrRevoked); d != CheckEvery {
 			t.Errorf("cut after %s, want the next tick", d)
 		}
 	})
@@ -167,7 +169,7 @@ func TestGuardSignalDuringCheck(t *testing.T) {
 				defer close(release)
 				g := open(t, f.rights("a"))
 				f.set(nil, release)
-				time.Sleep(checkEvery + 2*time.Second) // a tick's check is running
+				time.Sleep(CheckEvery + 2*time.Second) // a tick's check is running
 				n := f.count()
 				at := time.Now()
 				f.signal()
@@ -214,7 +216,7 @@ func TestGuardEarlySignalStillCaughtByTick(t *testing.T) {
 		}
 		start := time.Now()
 		f.set(ErrRevoked, nil)
-		if d := cutAt(t, g, start, ErrRevoked); d > checkEvery {
+		if d := cutAt(t, g, start, ErrRevoked); d > CheckEvery {
 			t.Errorf("cut after %s", d)
 		}
 	})
@@ -230,7 +232,7 @@ func TestGuardReadsFreshAndShared(t *testing.T) {
 		open(t, f.rights("a"))
 		opened := f.count()
 		f.set(nil, hold)
-		time.Sleep(checkEvery) // both tick
+		time.Sleep(CheckEvery) // both tick
 		synctest.Wait()
 		if got := f.count() - opened; got != 1 {
 			t.Errorf("reads at one tick = %d, want 1", got)
@@ -238,7 +240,7 @@ func TestGuardReadsFreshAndShared(t *testing.T) {
 		f.set(nil, nil)
 		close(hold)
 		synctest.Wait()
-		time.Sleep(checkEvery)
+		time.Sleep(CheckEvery)
 		synctest.Wait()
 		if got := f.count() - opened; got < 2 {
 			t.Errorf("reads after two ticks = %d: an answer was kept", got)
@@ -387,7 +389,7 @@ func TestGuardRecheckWaitsForAFreshRead(t *testing.T) {
 			t.Fatalf("recheck of a good credential: %v", err)
 		}
 		f.set(nil, release)
-		time.Sleep(checkEvery) // a tick's check is running
+		time.Sleep(CheckEvery) // a tick's check is running
 		synctest.Wait()
 		f.set(ErrRevoked, nil)
 		if err := Recheck(c); err == nil || g.Live() {
@@ -425,6 +427,130 @@ func TestGuardRecheckWithoutTheRequest(t *testing.T) {
 		g.release()
 		if err := g.Recheck(); err == nil {
 			t.Fatal("a released guard said yes")
+		}
+	})
+}
+
+// A panicking check is a failed check: retried, then the stream is cut.
+func TestGuardPanickingCheckCuts(t *testing.T) {
+	for name, set := range map[string]func(r *Rights, on *atomic.Bool){
+		"read": func(r *Rights, on *atomic.Bool) {
+			read := r.Read
+			r.Read = func(ctx context.Context) (any, error) {
+				if on.Load() {
+					panic("nil leaf")
+				}
+				return read(ctx)
+			}
+		},
+		"may": func(r *Rights, on *atomic.Bool) {
+			r.May = append(r.May, func(context.Context, any) error {
+				if on.Load() {
+					panic("nil leaf")
+				}
+				return nil
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var on atomic.Bool
+				r := newCred().rights("panic-" + name)
+				set(&r, &on)
+				g := open(t, r)
+				start := time.Now()
+				on.Store(true)
+				if d := cutAt(t, g, start, ErrUnverified); d != maxAge {
+					t.Errorf("cut after %s, want %s", d, maxAge)
+				}
+			})
+		})
+	}
+}
+
+func TestGuardReleaseTwice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+		allow(c)
+		_, release, err := Open(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		release()
+	})
+}
+
+// A hook, before the cut or added after it, may ask the guard about itself.
+// Not under synctest: a stuck mutex is not a durable block there.
+func TestGuardHookMayAskTheGuard(t *testing.T) {
+	f := newCred()
+	g, err := watch(context.Background(), f.rights("hook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran atomic.Int32
+	hook := func(error) {
+		if !g.Live() && g.Cause() != nil && g.Refused() != nil {
+			ran.Add(1)
+		}
+	}
+	g.OnCut(hook)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.set(ErrRevoked, nil)
+		_ = g.Recheck()
+		g.OnCut(hook)
+		g.release()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a hook deadlocked the guard")
+	}
+	if n := ran.Load(); n != 2 {
+		t.Errorf("%d hooks ran, want 2", n)
+	}
+}
+
+func TestGuardWarnsOnceWhenUnverified(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log strings.Builder
+		was := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		defer slog.SetDefault(was)
+		f := newCred()
+		g := open(t, f.rights("warn"))
+		start := time.Now()
+		f.set(errors.New("disk is gone"), nil)
+		cutAt(t, g, start, ErrUnverified)
+		synctest.Wait()
+		if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "disk is gone") {
+			t.Errorf("want one warning with the last error, got:\n%s", log.String())
+		}
+	})
+}
+
+// release returns only after the hooks of a cut made outside the watcher.
+func TestGuardReleaseWaitsForHooks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCred()
+		g, err := watch(context.Background(), f.rights("waits"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var done atomic.Bool
+		g.OnCut(func(error) {
+			time.Sleep(time.Second)
+			done.Store(true)
+		})
+		f.set(ErrRevoked, nil)
+		go func() { _ = g.Recheck() }()
+		synctest.Wait() // the hook is running
+		g.release()
+		if !done.Load() {
+			t.Error("released while a hook ran")
 		}
 	})
 }

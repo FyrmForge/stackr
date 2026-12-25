@@ -274,3 +274,62 @@ func TestReadContentsThreeWay(t *testing.T) {
 		}
 	}
 }
+
+// The env changes server between the check and the write of a take back: the
+// write is refused, or the volume would follow the env and come back empty.
+func TestTakeBackRefusedWhenTheNodeChangedMeanwhile(t *testing.T) {
+	for name, pinned := range map[string]bool{"not yet pinned": false, "pinned to the old server": true} {
+		t.Run(name, func(t *testing.T) {
+			st := servicetest.Store(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now().UTC()
+			must(st.Orgs.Create(ctx, store.Org{ID: "o1", Name: "o", Slug: "o", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
+			must(st.Stacks.Create(ctx, store.Stack{ID: "s1", OrgID: "o1", Name: "s", Slug: "s", Settings: "{}", CreatedAt: now}))
+			must(st.Environments.Create(ctx, store.Environment{
+				ID: env.ID, StackID: "s1", NodeID: "a", Name: "e", Slug: "e", Type: "static",
+				Settings: "{}", Network: "n", FromKind: "branch", FromBranch: "main", CreatedAt: now,
+			}))
+			race := false
+			rebuild := func() {
+				if race {
+					race = false
+					must(st.Volumes.PinKept(ctx, env.ID, "a"))
+					must(st.Environments.SetNode(ctx, env.ID, "b"))
+				}
+			}
+			l := volume.New(st.Volumes, dockerfake.New()).
+				WithNode(func(context.Context, string, string) (string, error) {
+					if pinned {
+						defer rebuild() // after the answer: the check still sees "a"
+					}
+					return "a", nil
+				}).
+				WithMoving(func(context.Context, string) (bool, error) {
+					if !pinned {
+						rebuild()
+					}
+					return false, nil
+				})
+			v, _, err := l.Declare(ctx, env, "data", nil)
+			must(err)
+			o, err := l.Orphan(ctx, v)
+			must(err)
+			if pinned {
+				o.NodeID = "a"
+				must(st.Volumes.Update(ctx, o))
+			}
+			race = true
+			if _, _, err := l.Declare(ctx, env, "data", nil); !isConflict(err) {
+				t.Errorf("declare = %v, want a conflict", err)
+			}
+			if got, err := l.Get(ctx, v.ID); err != nil || got.OrphanedAt == nil || got.NodeID != "a" {
+				t.Errorf("row = %+v, %v; want still kept on a", got, err)
+			}
+		})
+	}
+}

@@ -1244,17 +1244,6 @@ func (l *Leaf) recover(ctx context.Context, id string, paused bool) error {
 	return l.release(ctx, ctx, id)
 }
 
-// Quiesce stops every running or restarting replica of ts and waits for each
-// to exit (a stop that returns early gives a torn tar); resume starts them
-// again. A paused one is left alone.
-func (l *Leaf) Quiesce(ctx context.Context, ts []store.Tile) (resume func(), err error) {
-	r, err := l.quiesce(ctx, ts, false)
-	if err != nil {
-		return nil, err
-	}
-	return func() { _ = r() }, nil
-}
-
 // NotStartedError is a resume that could not start every tile again.
 type NotStartedError struct {
 	Tiles []string // slugs
@@ -1270,23 +1259,17 @@ func (e *NotStartedError) Unwrap() error { return e.Err }
 // NotStarted is the tiles that stayed stopped.
 func (e *NotStartedError) NotStarted() []string { return e.Tiles }
 
-// QuiesceChecked is Quiesce whose resume reports the tiles that did not start
-// again (NotStartedError), so a caller can tell the user. A paused replica is
-// a backup's, so it refuses.
+// QuiesceChecked stops every running or restarting replica of ts and waits for
+// each to exit (a stop that returns early gives a torn tar). Resume starts them
+// again and reports the tiles that did not start (NotStartedError). A paused
+// replica is a backup's, so it refuses.
 func (l *Leaf) QuiesceChecked(ctx context.Context, ts []store.Tile) (resume func() error, err error) {
-	return l.quiesce(ctx, ts, true)
-}
-
-func (l *Leaf) quiesce(ctx context.Context, ts []store.Tile, all bool) (resume func() error, err error) {
 	if ctx, err = l.atFirst(ctx, ts); err != nil {
 		return nil, err
 	}
 	cs, err := l.active(ctx, ts)
 	if err != nil {
 		return nil, err
-	}
-	if !all {
-		cs = slices.DeleteFunc(cs, func(c docker.Container) bool { return c.State == "paused" })
 	}
 	slug := func(c docker.Container) string {
 		for _, t := range ts {

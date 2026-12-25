@@ -62,7 +62,7 @@ func restore(ctx context.Context, args []string, out io.Writer) error {
 	if d := os.Getenv("STACKR_DATA_DIR"); d != "" {
 		dataDir = d
 	}
-	if err := preflight(ctx, runner{out: out}, false); err != nil {
+	if err := restorePreflight(ctx, runner{out: out}); err != nil {
 		return err
 	}
 	in, err := installspec.Load(dataDir)
@@ -519,15 +519,28 @@ func masterKeyReadable(dataDir, stage string) error {
 	return err
 }
 
+// restorePreflight is preflight for a restore; tests replace it, as they have
+// no root and no Docker.
+var restorePreflight = func(ctx context.Context, r runner) error { return preflight(ctx, r, false) }
+
 // keyDecision is what this restore does about the master key. A journal of
 // the same archive keeps the decision it recorded, whatever this run's flags
 // say; another archive, or a journal from before the decision was recorded,
 // decides fresh from this run.
 func keyDecision(j paneldb.Journal, archive string, replaced, rotate bool) (bool, bool) {
-	if j.KeyDecided && j.Archive == archive {
+	if j.KeyDecided && sameArchive(j.Archive, archive) {
 		return j.KeyReplaced, j.KeyRotate
 	}
 	return replaced, rotate
+}
+
+// sameArchive compares two marker bodies (size, then S3 key). A local copy of
+// an S3 archive has no key, so when either side has none only the size counts.
+func sameArchive(recorded, now string) bool {
+	rs, rk, _ := strings.Cut(recorded, "\n")
+	ns, nk, _ := strings.Cut(now, "\n")
+	rk, nk = strings.Trim(rk, "\n"), strings.Trim(nk, "\n")
+	return rs == ns && (rk == "" || nk == "" || rk == nk)
 }
 
 // recordKeyDecision writes the master key decision into move.journal, before

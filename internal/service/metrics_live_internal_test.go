@@ -46,7 +46,7 @@ func TestMetricsAfterScope(t *testing.T) {
 // A finished run's points are stored and wait for the next round's graphs.
 func TestRunPointsReachGraphs(t *testing.T) {
 	t.Parallel()
-	o := &Orchestrator{}
+	o := &Orchestrator{cfg: Config{Metrics: &metrics.Memory{}}}
 	o.writeRunPoints(context.Background(), []metrics.Point{{Key: "tile:t1", Name: "run_s", T: time.Now(), V: 3}})
 	if len(o.metrics.runs) != 1 {
 		t.Fatalf("queued = %v", o.metrics.runs)

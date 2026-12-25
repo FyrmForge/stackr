@@ -395,24 +395,6 @@ func (w *world) restoreJobs(t *testing.T) []store.Job {
 	return slices.DeleteFunc(js, func(j store.Job) bool { return j.Kind != string(kindRestore) })
 }
 
-// requeued waits for the restore to hand over to a second job and returns it
-// finished.
-func (w *world) requeued(t *testing.T, first string) Job {
-	t.Helper()
-	var state string
-	for range 3000 {
-		if state = w.jobState(t, first); state != job.Queued && state != job.Running {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	js := w.restoreJobs(t)
-	if state != job.Superseded || len(js) != 2 {
-		t.Fatalf("restore = %s with %d restore jobs, want superseded and 2", state, len(js))
-	}
-	return w.wait(t, js[1].ID)
-}
-
 // stoppedBeforeUntar says that id was stopped before the one unpack.
 func (w *world) stoppedBeforeUntar(t *testing.T, id string) {
 	t.Helper()
@@ -430,36 +412,45 @@ func (w *world) stoppedBeforeUntar(t *testing.T, id string) {
 	}
 }
 
-func TestRestoreQueuesItselfAgainForAMountAddedLater(t *testing.T) {
+// refusedThenRuns says that the restore ended with nothing touched because
+// late was not held, and that the same restore pressed again stops it first.
+func (w *world) refusedThenRuns(t *testing.T, first string, late Tile, v store.Volume, run store.BackupRun) {
+	t.Helper()
+	got := w.ended(t, first)
+	want := late.Slug + " uses " + v.Slug + " now. Nothing was touched, run the restore again."
+	if got.State != job.Failed || got.Error != want {
+		t.Errorf("restore = %s %q, want failed %q", got.State, got.Error, want)
+	}
+	if n := len(w.restoreJobs(t)); n != 1 {
+		t.Errorf("restore jobs = %d, want 1", n)
+	}
+	if w.calls("Stop") != 0 || w.calls("UntarVolume") != 0 {
+		t.Errorf("touched: %d stops, %d unpacks", w.calls("Stop"), w.calls("UntarVolume"))
+	}
+	again, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if j := w.wait(t, again.ID); j.State != job.Done {
+		t.Fatalf("run again = %s %s", j.State, j.Error)
+	}
+	w.stoppedBeforeUntar(t, "c-"+late.Slug)
+}
+
+func TestRestoreRefusesAMountAddedWhileQueued(t *testing.T) {
 	t.Parallel()
 	w, _, a, _, run := restoreWorld(t)
-	ctx := context.Background()
-	release := make(chan struct{})
-	var once sync.Once
-	w.fake.OnTar = func(string) { once.Do(func() { <-release }) }
-	// a backup of a holds the restore in the queue while the mount is added
-	ahead, err := w.orch.BackupNow(ctx, a.ID, "", "", backup.Live)
-	must(t, err)
-	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
+	release := w.ahead(t, a)
+	first, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
 	must(t, err)
 	worker := w.tile(t, "worker", true)
 	w.mounted(t, worker, a)
 	w.fake.Locked(func() { w.fake.StopExits["c-worker"] = true })
-	close(release)
-	w.wait(t, ahead.ID)
-	second := w.requeued(t, first.ID)
-	if second.State != job.Done || !slices.Contains(second.LockSet, worker.ID) {
-		t.Fatalf("second = %s %s, locks %v", second.State, second.Error, second.LockSet)
-	}
-	w.stoppedBeforeUntar(t, "c-worker")
-	if !strings.Contains(second.Payload, `"requeued":true`) {
-		t.Errorf("payload = %s, want requeued", second.Payload)
-	}
+	release()
+	w.refusedThenRuns(t, first.ID, worker, a, run)
 }
 
 // The backup before the restore takes long: a mount added meanwhile is caught
 // right before the wipe.
-func TestRestoreQueuesItselfAgainForAMountAddedDuringThePreBackup(t *testing.T) {
+func TestRestoreRefusesAMountAddedDuringThePreBackup(t *testing.T) {
 	t.Parallel()
 	w, _, a, _, run := restoreWorld(t)
 	worker := w.tile(t, "worker", true)
@@ -468,11 +459,7 @@ func TestRestoreQueuesItselfAgainForAMountAddedDuringThePreBackup(t *testing.T) 
 	w.fake.OnTar = func(string) { once.Do(func() { w.mounted(t, worker, a) }) }
 	first, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
 	must(t, err)
-	second := w.requeued(t, first.ID)
-	if second.State != job.Done || !slices.Contains(second.LockSet, worker.ID) {
-		t.Fatalf("second = %s %s, locks %v", second.State, second.Error, second.LockSet)
-	}
-	w.stoppedBeforeUntar(t, "c-worker")
+	w.refusedThenRuns(t, first.ID, worker, a, run)
 }
 
 // An engine with no backup method is tarred, so a stop backup stops it.
@@ -493,7 +480,8 @@ func TestStopBackupOfAnEngineWithNoMethodLocksIt(t *testing.T) {
 	}
 }
 
-// A container keeps its mount until it is replaced, whatever its row says now.
+// A container keeps its mount until it is replaced, whatever its row says
+// now: the restore holds its tile from the start.
 func TestRestoreStopsAContainerThatStillHasTheMount(t *testing.T) {
 	t.Parallel()
 	w, _, a, _, run := restoreWorld(t)
@@ -504,27 +492,11 @@ func TestRestoreStopsAContainerThatStillHasTheMount(t *testing.T) {
 	})
 	first, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
 	must(t, err)
-	second := w.requeued(t, first.ID)
-	if second.State != job.Done || !slices.Contains(second.LockSet, old.ID) {
-		t.Fatalf("second = %s %s, locks %v", second.State, second.Error, second.LockSet)
+	got := w.ended(t, first.ID)
+	if got.State != job.Done || !slices.Contains(got.LockSet, old.ID) {
+		t.Fatalf("restore = %s %s, locks %v", got.State, got.Error, got.LockSet)
 	}
 	w.stoppedBeforeUntar(t, "c-old")
-}
-
-func TestRestoreQueuesItselfAgainOnlyOnce(t *testing.T) {
-	t.Parallel()
-	w, _, a, _, run := restoreWorld(t)
-	r := &jobs.Run{
-		Job: store.Job{LockSet: []string{"volume:" + a.ID}, Payload: `{"requeued":true}`},
-		Log: io.Discard,
-	}
-	err := w.orch.runRestore(context.Background(), r, restoreJob{RunID: run.ID, SourceVolumeID: a.ID, TargetVolumeID: a.ID})
-	if err == nil || !strings.Contains(err.Error(), "api") {
-		t.Errorf("err = %v, want a failure that names api", err)
-	}
-	if w.fake.Untarred != nil || len(w.restoreJobs(t)) != 0 {
-		t.Error("the volume was wiped or the job queued again")
-	}
 }
 
 func TestNodeBackupReportsTilesThatDidNotStart(t *testing.T) {

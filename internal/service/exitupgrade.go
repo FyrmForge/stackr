@@ -11,6 +11,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/exits"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -20,6 +21,7 @@ import (
 const (
 	settingExitsUpgraded = "upgrade.dead_exits"
 	alertExitStale       = "alert.exitstale"
+	auditExitsCleared    = "node.exits_cleared"
 )
 
 // envExit is one env's exit ladder as routing reads it now.
@@ -109,6 +111,14 @@ func clearDeadExits(ctx context.Context, st *store.Store) error {
 		return err
 	}
 	if gone {
+		// A rejoining default is out of reach, not gone: it keeps its exit.
+		n, err := st.Nodes.Get(ctx, def)
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return err
+		}
+		gone = !rejoin(n)
+	}
+	if gone {
 		cleared = append(cleared, exitName(ctx, st, def))
 		if err := st.Settings.Delete(ctx, settingDefaultExit); err != nil {
 			return err
@@ -165,11 +175,20 @@ func clearDeadExits(ctx context.Context, st *store.Store) error {
 			own = append(own, e.path)
 		}
 	}
-	msg := fmt.Sprintf("The exit %s was set but its server is gone.", strings.Join(cleared, ", "))
+	// The notice shows counts; the names go to the security log, which is not cut.
+	msg := fmt.Sprintf("Exits set to a gone server: %d.", len(cleared))
+	detail := "exits: " + strings.Join(cleared, ", ")
 	if len(own) > 0 {
-		msg += fmt.Sprintf(" These apps use their own line: %s.", strings.Join(own, ", "))
+		msg += fmt.Sprintf(" Apps on their own line: %d.", len(own))
+		detail += "; own line: " + strings.Join(own, ", ")
 	}
-	b, _ := json.Marshal(problemRow{Severity: SevWarning, Message: oneLine(msg), Since: time.Now().UTC()})
+	msg += " The security log names them."
+	if err := securitylog.New(st.SecurityEvents).Append(ctx, securitylog.Event{
+		Action: auditExitsCleared, Detail: detail,
+	}); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(problemRow{Severity: SevWarning, Message: msg, Since: time.Now().UTC()})
 	return st.Settings.Set(ctx, problemKey(alertExitStale), string(b))
 }
 

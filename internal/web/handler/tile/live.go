@@ -43,6 +43,7 @@ var LiveEvery = 3 * time.Second
 // pause changes, which draws the drawer again for its badge; with tab=status
 // the Status tab's (status, lastjob, urls, access) ride along.
 func (h *handler) Live(c *echo.Context) error {
+	render.HoldRights(c, "tile.write", "domain.write", "node.manage")
 	t, env, b := *tileOf(c), render.EnvURL(c), base(c)
 	withStatus := c.QueryParam("tab") == "status"
 	withDomains := c.QueryParam("tab") == "settings" && !runKind(t.Kind)

@@ -2,10 +2,10 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,7 +21,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -395,6 +394,13 @@ func (o *Orchestrator) queueRestore(ctx context.Context, runID string, src, dst 
 		return Job{}, err
 	}
 	lock = append(lock, tileIDs(mounting)...)
+	// A container keeps a mount its row dropped. The job reads again and
+	// refuses a holder it does not lock, so a failed read here only logs.
+	if hs, err := o.restoreHolders(ctx, dst, nil); err != nil {
+		slog.Warn("restore: could not read who holds the volume", "volume", dst.Slug, "err", err)
+	} else {
+		lock = append(lock, tileIDs(hs)...)
+	}
 	// No Provision or Bind while the dump loads: a deploy locks its own
 	// tile only, so the instance, its slices and their consumers are all
 	// held.
@@ -620,12 +626,6 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	}, r.Log)
 }
 
-// lockedRestore is a restore job that queued itself again for its holders.
-type lockedRestore struct {
-	restoreJob
-	Requeued bool `json:"requeued,omitempty"`
-}
-
 // restoreHolders are the tiles that hold v now: by their rows, and by the
 // containers on its node that really mount it (a row can drop a mount before
 // the container is replaced). Any read error ends the restore, and so does a
@@ -682,8 +682,8 @@ func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locke
 }
 
 // lockHolders reads v's holders before anything is wiped. One the job does not
-// lock, or (late) one missing from the stopped list, queues the restore again
-// with the full lock set, once, and ends this job with nothing touched.
+// lock, or (late) one missing from the stopped list, ends the restore with
+// nothing touched.
 func (o *Orchestrator) lockHolders(
 	ctx context.Context,
 	r *jobs.Run,
@@ -719,43 +719,7 @@ func (o *Orchestrator) lockHolders(
 		}
 		names = append(names, name)
 	}
-	who := strings.Join(names, ", ")
-	var asked lockedRestore
-	if r.Job.Payload != "" {
-		if err := json.Unmarshal([]byte(r.Job.Payload), &asked); err != nil {
-			return nil, err
-		}
-	}
-	if asked.Requeued {
-		return nil, errs.Conflictf("%s uses %s and this restore does not hold it. Nothing was touched, run the restore again.", who, v.Slug)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// Past Swap the new job, which covers this one, cannot cancel it.
-	if err := r.Swap(); err != nil {
-		return nil, err
-	}
-	// A newer restore of this volume redoes it: queued again, this one would
-	// replace it and leave the older data.
-	queued, err := o.jobRows.List(ctx, job.Queued)
-	if err != nil {
-		return nil, err
-	}
-	for _, j := range queued {
-		var other restoreJob
-		if j.Kind == string(kindRestore) && j.CreatedAt.After(r.Job.CreatedAt) && slices.Contains(j.LockSet, "volume:"+v.ID) &&
-			json.Unmarshal([]byte(j.Payload), &other) == nil && other.TargetVolumeID == v.ID {
-			return nil, jobs.ErrSuperseded
-		}
-	}
-	actx := store.WithActor(context.WithoutCancel(ctx), r.Job.ActorID, r.Job.ActorKeyID)
-	j, err := o.enqueue(actx, kindRestore, lockedRestore{p, true}, append(slices.Clone(r.Job.LockSet), missing...)...)
-	if err != nil {
-		return nil, err
-	}
-	_, _ = fmt.Fprintf(r.Log, "%s uses %s now. Nothing was touched, the restore is queued again as job %s\n", who, v.Slug, j.ID)
-	return nil, jobs.ErrSuperseded
+	return nil, errs.Conflictf("%s uses %s now. Nothing was touched, run the restore again.", strings.Join(names, ", "), v.Slug)
 }
 
 // clusterRestoreOK vets a whole-instance dump before its instance is wiped.

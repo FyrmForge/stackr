@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
@@ -362,14 +363,17 @@ func TestLogStreamRevoked(t *testing.T) {
 // A role lowered with no signal and the key kept: the next check ends the
 // terminal, through the real gate.
 func TestTerminalRevokedByLowerRoleWithKeyKept(t *testing.T) {
+	was := stream.CheckEvery
+	stream.CheckEvery = 200 * time.Millisecond
+	t.Cleanup(func() { stream.CheckEvery = was })
 	r := newRevoked(t)
 	r.dial(t, tilePath+"api/terminal")
 	shell := r.env.Docker.TTYServer
 	if _, err := r.env.Store.DB().Exec("UPDATE org_members SET role = 'viewer' WHERE user_id = ?", r.user); err != nil {
 		t.Fatal(err)
 	}
-	_ = shell.SetReadDeadline(time.Now().Add(16 * time.Second))
+	_ = shell.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := shell.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("shell still open 16 s after the role went: %v", err)
+		t.Fatalf("shell still open after the role went: %v", err)
 	}
 }

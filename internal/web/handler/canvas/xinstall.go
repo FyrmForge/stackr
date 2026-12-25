@@ -398,8 +398,7 @@ func (h *handler) xLogStream(c *echo.Context) error {
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
 	done := make(chan struct{})
-	// on the heartbeat the right is read again: the log ends with it
-	return stream.LinesID(c, feed.Rows(ctx, lines, done, g.Ask), func() {
+	return stream.LinesID(c, feed.Rows(ctx, lines, done), func() {
 		close(done)
 		stop()
 	}, feed.Reset(), render.LogGap)
@@ -447,10 +446,6 @@ func (h *handler) xLive(c *echo.Context) error {
 			return nil, nil
 		}
 		last = time.Now()
-		// so a change nobody signalled shows at this pace too
-		if g, _, err := stream.Open(c); err == nil {
-			g.Ask()
-		}
 		x.p = latest.Load()
 		cur, err := h.orch.ConnectorInstallOf(ctx, x.p, x.org, x.id)
 		switch {

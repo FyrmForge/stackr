@@ -62,9 +62,6 @@ type metricsNode interface {
 }
 
 func (o *Orchestrator) metricsStore() metrics.Store {
-	if o.cfg.Metrics == nil {
-		o.cfg.Metrics = &metrics.Memory{}
-	}
 	return tieredStore{o, o.cfg.Metrics}
 }
 
