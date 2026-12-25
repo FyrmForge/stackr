@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/labstack/echo/v5"
@@ -60,8 +62,7 @@ func fits(ct wire.Contract, name string, v any) bool {
 	case wire.HTML:
 		_, ok = v.(HTML)
 	case wire.JSON:
-		_, html := v.(HTML)
-		ok = v != nil && !html
+		ok = slices.Contains(ev.Types, fmt.Sprintf("%T", v))
 	}
 	return ok
 }

@@ -14,6 +14,7 @@ test("Reload on the out of date bar calls location.reload", () => {
     window: { addEventListener: add },
     location: { reload: () => { reloads++; } },
     htmx: { defineExtension: () => {} },
+    setInterval: () => 0, // main.js sweeps every 15 s
   };
   vm.runInNewContext(readFileSync(new URL("../static/js/main.js", import.meta.url), "utf8"), sandbox);
 

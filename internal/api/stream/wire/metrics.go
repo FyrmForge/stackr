@@ -4,6 +4,6 @@ package wire
 var metrics = Contract{
 	Kind: Metrics,
 	Events: []Event{
-		{Name: "points", Body: JSON},
+		{Name: "points", Body: JSON, Types: []string{"service.Series", "service.TileMetricsOut"}},
 	},
 }

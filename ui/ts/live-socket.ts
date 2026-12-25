@@ -513,10 +513,12 @@ export class LiveSource {
   }
 
   event(f: Frame): void {
+    const fns = this.listeners.get(f.event as string) ?? [];
+    if (fns.length === 0) return; // not shown here, so a reconnect must not skip it
     if (typeof f.last === "string") this.last = f.last;
     // an event without its own id carries the last one seen, as an EventSource does
     const e = { type: f.event as string, data: f.data as string, lastEventId: this.last ?? "" };
-    for (const fn of this.listeners.get(e.type) ?? []) fn(e);
+    for (const fn of fns) fn(e);
   }
 
   closed(status: number): void {

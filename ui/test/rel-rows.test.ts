@@ -16,6 +16,8 @@ g.document = {
 };
 g.window = g;
 g.htmx = { trigger: noop, defineExtension: noop };
+// main.js runs a 15 s sweep: no timer, so node exits when the tests do
+(globalThis as { setInterval?: unknown }).setInterval = () => 0;
 await import("../static/js/main.js");
 
 test("open release rows reopen after an SSE swap", () => {

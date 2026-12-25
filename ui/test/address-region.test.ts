@@ -22,6 +22,8 @@ let morphExt: { handleSwap: (style: string, target: unknown, fragment: unknown) 
 let morphOpts: { callbacks: { beforeAttributeUpdated: (a: string, n: unknown, m: string) => boolean } } | undefined;
 g.htmx = { trigger: () => {}, defineExtension: (n: string, e: typeof morphExt) => { if (n === "morph") morphExt = e; }, ajax: (_m: string, url: string) => fetched.push(url), process: () => {} };
 g.Idiomorph = { morph: (_t: unknown, _f: unknown, o: typeof morphOpts) => { morphOpts = o; return []; } };
+// main.js runs a 15 s sweep: no timer, so node exits when the tests do
+(globalThis as { setInterval?: unknown }).setInterval = () => 0;
 await import("../static/js/main.js");
 
 test("closing a form resets it and lets its fields catch up", () => {

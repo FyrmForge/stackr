@@ -224,6 +224,7 @@ document.addEventListener('htmx:sseOpen', function (evt) {
     }
     document.addEventListener('htmx:afterSettle', sweep);
     document.addEventListener('drawer-closed', sweep);
+    setInterval(sweep, 15000); // a bare remove() fires no event; the beat is off in sse mode
     function live(el) {
         var d = el['htmx-internal-data'], s = d && d.sseEventSource;
         return !!s && s.readyState !== 2; // open, or the extension is reconnecting it

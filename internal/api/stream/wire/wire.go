@@ -38,8 +38,9 @@ const (
 
 // Event is one named event a kind may send. Name ending in "*" is a prefix.
 type Event struct {
-	Name string
-	Body Body
+	Name  string
+	Body  Body
+	Types []string // JSON: the Go types a body may have, as fmt %T prints them
 }
 
 // Contract lists the events of one kind.

@@ -118,6 +118,11 @@ func (s *sub) flushRows() bool {
 	if s.refusal() != nil {
 		return true
 	}
+	// first waiting, first served: small batches must not take the room a
+	// big one waits for
+	if s.behind() {
+		return false
+	}
 	if b.reset {
 		if !s.offer("reset", "null", "") {
 			return false
@@ -133,7 +138,7 @@ func (s *sub) flushRows() bool {
 		n++
 	}
 	// before the batch is built: a full queue must not cost an encode a tick
-	if s.m.events >= maxEvents || s.m.bytes+size > maxBytes {
+	if !s.room(size) {
 		return false
 	}
 	var data strings.Builder
@@ -148,6 +153,9 @@ func (s *sub) flushRows() bool {
 	if !s.offer("line", data.String(), last) {
 		return false
 	}
+	if s.m.waiting == s {
+		s.m.waiting = nil
+	}
 	clear(b.rows[:n])
 	b.rows, b.size, b.dropped = b.rows[n:], b.size-size, 0
 	return len(b.rows) == 0
@@ -155,16 +163,35 @@ func (s *sub) flushRows() bool {
 
 // offer queues one event frame if it fits now. Called with mu held.
 func (s *sub) offer(name, data, last string) bool {
-	m := s.m
 	f, err := wire.Encode(wire.EventFrame{Op: "event", ID: s.id, Kind: s.kind, Event: name, Data: data, Last: last})
 	if err != nil {
 		return true // plain strings and numbers
 	}
-	if m.events >= maxEvents || m.bytes+len(f) > maxBytes {
+	if !s.room(len(f)) {
 		return false
 	}
-	m.push(frame{id: s.id, b: f, event: true})
+	s.m.push(frame{id: s.id, b: f, event: true})
 	return true
+}
+
+// room says whether a frame of n bytes queues now. If not, s is first in line
+// for room. Called with mu held.
+func (s *sub) room(n int) bool {
+	m := s.m
+	if m.events < maxEvents && m.bytes+n <= maxBytes {
+		return true
+	}
+	m.waiting = s
+	return false
+}
+
+// behind says another log sub has waited for room and still waits, so s
+// queues nothing. A sub that is gone or has nothing left does not count.
+// Called with mu held.
+func (s *sub) behind() bool {
+	m := s.m
+	w := m.waiting
+	return w != nil && w != s && m.subs[w.id] == w && w.refusal() == nil && w.log.pending()
 }
 
 // drain sends the last rows of a source that ended, waiting for room.
