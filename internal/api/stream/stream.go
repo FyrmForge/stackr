@@ -337,7 +337,8 @@ type Msg struct {
 }
 
 // ErrEnd is what a Watch poll returns to end the stream cleanly: whatever the
-// last poll returned has been sent, nothing is added.
+// last poll returned has been sent, nothing is added. From the first poll it
+// is a 204.
 var ErrEnd = errors.New("stream: end")
 
 // Watch sends what poll returns, each PollEvery, until the client leaves
@@ -377,6 +378,9 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 	if err != nil {
 		if gone() {
 			return nil
+		}
+		if errors.Is(err, ErrEnd) { // nothing to follow: 204 also tells an EventSource to stop asking
+			return c.NoContent(http.StatusNoContent)
 		}
 		return err
 	}
