@@ -1,8 +1,17 @@
+function exitFrame(data) {
+    try {
+        const m = JSON.parse(data);
+        return m?.type === "exit" && typeof m.code === "number" ? m : null;
+    }
+    catch {
+        return null;
+    }
+}
 class TermPane extends HTMLElement {
     ws = null;
     term = null;
     watch = null;
-    code = null;
+    exit = null;
     connectedCallback() {
         if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
             setTimeout(() => this.isConnected && !this.term && this.connectedCallback(), 50);
@@ -26,16 +35,15 @@ class TermPane extends HTMLElement {
         ws.onopen = () => resize(term.cols, term.rows);
         ws.onmessage = (e) => {
             if (typeof e.data === "string") {
-                const m = JSON.parse(e.data);
-                if (m.type === "exit")
-                    this.code = m.code ?? null;
+                this.exit = exitFrame(e.data) ?? this.exit;
                 return;
             }
             term.write(new Uint8Array(e.data));
         };
         ws.onclose = (e) => {
-            const why = this.code !== null ? ` (exit ${this.code})` : e.reason ? ` ${e.reason}` : "";
-            term.write(`\r\n[disconnected]${why}\r\n`);
+            const x = this.exit;
+            const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
+            term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
         };
         term.onData((d) => {
             if (ws.readyState !== WebSocket.OPEN)

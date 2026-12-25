@@ -27,7 +27,7 @@ var StaticManifest = map[string]string{
 	"js/elements/show-when.js": "js/elements/show-when.5e66a9ccf576.js",
 	"js/elements/side-drawer.js": "js/elements/side-drawer.57e358158cda.js",
 	"js/elements/tab-strip.js": "js/elements/tab-strip.14a44def6fa5.js",
-	"js/elements/term-pane.js": "js/elements/term-pane.1bab59542dc4.js",
+	"js/elements/term-pane.js": "js/elements/term-pane.e1b674e5a6ae.js",
 	"js/elements/theme-toggle.js": "js/elements/theme-toggle.2b6c88b4c400.js",
 	"js/elements/waiting-select.js": "js/elements/waiting-select.39880bfd345f.js",
 	"js/main.js": "js/main.50734c9609f8.js",

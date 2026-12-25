@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -723,9 +724,10 @@ var shellArgv = []string{"sh", "-c", "command -v bash >/dev/null && exec bash ||
 // Shell opens an interactive TTY in a replica (containerID "" = a running
 // one; shell "" = bash, else sh). Everything that can fail does so here, so
 // the caller can still answer with a status. The returned finish closes the
-// stream, logs the session and gives the shell's exit code.
+// stream, logs the session and why it ended, and gives the shell's exit code.
+// It may be called twice: the first call wins.
 func (o *Orchestrator) Shell(ctx context.Context, user, tileID, containerID, shell string) (
-	conn io.ReadWriteCloser, resize func(cols, rows uint) error, finish func() int, err error,
+	conn io.ReadWriteCloser, resize func(cols, rows uint) error, finish func(reason string) int, err error,
 ) {
 	ctx, err = o.withTileNode(ctx, tileID)
 	if err != nil {
@@ -748,14 +750,21 @@ func (o *Orchestrator) Shell(ctx context.Context, user, tileID, containerID, she
 	}
 	start := time.Now()
 	slog.Info("terminal opened", "user", user, "tile", tileID, "container", id, "shell", cmd[len(cmd)-1])
-	return conn, resize, func() int {
-		_ = conn.Close()
-		code, err := exit()
-		if err != nil {
-			code = 1
-		}
-		slog.Info("terminal closed", "user", user, "tile", tileID, "container", id,
-			"duration", time.Since(start).Round(time.Second), "exit", code)
+	var (
+		once sync.Once
+		code int
+	)
+	return conn, resize, func(reason string) int {
+		once.Do(func() {
+			_ = conn.Close()
+			n, err := exit()
+			if err != nil {
+				n = 1
+			}
+			code = n
+			slog.Info("terminal closed", "user", user, "tile", tileID, "container", id,
+				"duration", time.Since(start).Round(time.Second), "exit", code, "reason", reason)
+		})
 		return code
 	}, nil
 }

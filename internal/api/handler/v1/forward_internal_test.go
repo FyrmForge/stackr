@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -67,7 +68,8 @@ func forwardRig(t *testing.T) (ws func() *websocket.Conn, hc *halfConn, far <-ch
 	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
 	return func() *websocket.Conn {
-		c, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/?port=80", nil)
+		c, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/?port=80",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer k"}}}) // as stkr: no Origin
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -158,6 +158,9 @@ func TestTerminalRevokedInputBlocked(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	at := r.disable(t)
+	if _, b, err := ws.Read(context.Background()); err != nil || !strings.Contains(string(b), `"reason":"revoked"`) {
+		t.Fatalf("exit frame = %q, %v; want reason revoked", b, err)
+	}
 	_, _, err := ws.Read(context.Background())
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("close = %v, want 1008", err)

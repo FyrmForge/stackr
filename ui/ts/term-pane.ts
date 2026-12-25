@@ -16,11 +16,21 @@ type Term = {
 declare const Terminal: new (opts: object) => Term;
 declare const FitAddon: { FitAddon: new () => { fit(): void } };
 
+// the exit frame in a text frame, null for anything else
+function exitFrame(data: string): { code: number; reason?: string } | null {
+  try {
+    const m = JSON.parse(data);
+    return m?.type === "exit" && typeof m.code === "number" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
 class TermPane extends HTMLElement {
   private ws: WebSocket | null = null;
   private term: Term | null = null;
   private watch: ResizeObserver | null = null;
-  private code: number | null = null;
+  private exit: { code: number; reason?: string } | null = null;
 
   connectedCallback(): void {
     // htmx injects the classic scripts async: wait until xterm has loaded.
@@ -48,15 +58,15 @@ class TermPane extends HTMLElement {
     ws.onopen = () => resize(term.cols, term.rows);
     ws.onmessage = (e) => {
       if (typeof e.data === "string") {
-        const m = JSON.parse(e.data) as { type?: string; code?: number };
-        if (m.type === "exit") this.code = m.code ?? null;
+        this.exit = exitFrame(e.data) ?? this.exit;
         return;
       }
       term.write(new Uint8Array(e.data as ArrayBuffer));
     };
     ws.onclose = (e) => {
-      const why = this.code !== null ? ` (exit ${this.code})` : e.reason ? ` ${e.reason}` : "";
-      term.write(`\r\n[disconnected]${why}\r\n`);
+      const x = this.exit;
+      const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
+      term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
     };
     term.onData((d) => {
       if (ws.readyState !== WebSocket.OPEN) return;

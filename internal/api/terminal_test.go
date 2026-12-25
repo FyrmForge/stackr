@@ -154,6 +154,9 @@ func TestTerminalRevokedOnDisable(t *testing.T) {
 	}
 	rctx, rcancel := context.WithDeadline(ctx, revoked.Add(5*time.Second))
 	defer rcancel()
+	if typ, b, rerr := ws.Read(rctx); rerr != nil || typ != websocket.MessageText || !strings.Contains(string(b), `"reason":"revoked"`) {
+		t.Fatalf("exit frame = %v %q, %v; want reason revoked", typ, b, rerr)
+	}
 	_, _, err = ws.Read(rctx)
 	var ce websocket.CloseError
 	if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || ce.Reason != "access ended" {
