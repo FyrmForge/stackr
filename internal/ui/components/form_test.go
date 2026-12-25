@@ -101,3 +101,14 @@ func TestSecretFormsHaveMethodPost(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The changes waiting for Apply can hold a typed secret.
+func TestPendingFooterPostsWithoutScripts(t *testing.T) {
+	var b strings.Builder
+	if err := PendingFooter(PendingView{Action: "/apply"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/apply"`) {
+		t.Errorf("pending form without a native post: %s", b.String())
+	}
+}

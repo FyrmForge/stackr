@@ -69,3 +69,17 @@ func TestConfirmsBuild(t *testing.T) {
 		}
 	}
 }
+
+// Without scripts the browser sends the review step itself: only a multipart
+// post carries the dump's content, not just its file name.
+func TestCreateTilePostsFilesWithoutScripts(t *testing.T) {
+	var b strings.Builder
+	if err := CreateTile(CreateTileView{Action: "/tiles"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{` method="post"`, ` action="/tiles"`, ` enctype="multipart/form-data"`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
