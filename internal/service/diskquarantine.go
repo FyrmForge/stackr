@@ -485,6 +485,15 @@ func (o *Orchestrator) memberDiskDown(ctx context.Context, m InstanceMember) boo
 	return err == nil && slices.ContainsFunc(fs, func(f store.DiskFolder) bool { return f.Name == m.Volume })
 }
 
+// meshGate refuses to start anything of a forced env on a node where its
+// rules never landed: it would use the node's own line.
+func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID string) error {
+	if o.mesh == nil || !o.mesh.Unruled(nodeID, e.Subnet) {
+		return nil
+	}
+	return errs.Refusedf("%s must use another server's internet, but its network rules could not be set on %s. Nothing was started. Try again when the server is healthy.", e.Slug, o.nodeName(ctx, nodeID))
+}
+
 // runGateTile is the storage gate for anything that starts the tile's
 // containers (start, restart, a manual run, and a job that was queued before
 // the disk failed): it refuses a tile whose env has data on a failed disk.
@@ -520,7 +529,11 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 			if bad {
 				return errs.Refusedf("The disk on %s has failed and this database keeps data on it. Check the disk first.", o.nodeName(ctx, node))
 			}
-			return nil
+			e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
+			if err != nil {
+				return err
+			}
+			return o.meshGate(ctx, e, node)
 		}
 	}
 	return o.runGateEnv(ctx, t.EnvironmentID)
@@ -554,6 +567,9 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 	}
 	if e.NodeID == "" {
 		return nil
+	}
+	if err := o.meshGate(ctx, e, e.NodeID); err != nil {
+		return err
 	}
 	return o.failedDiskGate(ctx, e)
 }

@@ -404,7 +404,8 @@ func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
 	}{
 		"exit removed, ladder empty":   {forcedSpec("nx"), gone, "10.213.1.0/24"},
 		"exit cleared":                 {forcedSpec("nx"), cleared, "10.213.1.0/24"},
-		"second env joins the exit":    {forcedSpec("nx"), forcedSpec("nx", "nx"), "10.213.1.0/24"},
+		"second env joins the exit":    {forcedSpec("nx"), forcedSpec("nx", "nx"), "10.213.1.0/24 10.213.2.0/24"},
+		"new forced env":               {forcedSpec("nx"), forcedSpec("nx", "ny"), "10.213.2.0/24"},
 		"the other exit is left alone": {forcedSpec("nx", "ny"), moved, "10.213.1.0/24"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -425,6 +426,7 @@ func TestApplyMeshNoNeedlessHold(t *testing.T) {
 	for name, tc := range map[string]struct{ from, to MeshSpec }{
 		"nothing changed":  {forcedSpec("nx"), forcedSpec("nx")},
 		"own line allowed": {meshSpec(), own},
+		"own line added":   {forcedSpec("nx"), withOwn(forcedSpec("nx"))},
 	} {
 		s, run, spy := applied(t, tc.from)
 		if err := s.ApplyMesh(context.Background(), tc.to); err != nil {
@@ -517,4 +519,94 @@ func TestHoldSkipsEnvsAllowedOnTheOwnLine(t *testing.T) {
 	if !strings.Contains(holdScript(&forced), "-s 10.213.1.0/24 -j DROP") {
 		t.Error("a forced env is not held")
 	}
+}
+
+func withOwn(m MeshSpec) MeshSpec {
+	m.Ladders[0].Rungs = append(m.Ladders[0].Rungs, exits.Rung{NodeID: "self", Own: true, Target: "1.1.1.1"})
+	return m
+}
+
+// failApply applies spec and fails it at its last step, the fence.
+func failApply(t *testing.T, s *Server, spy *holdSpy, spec MeshSpec) {
+	t.Helper()
+	spec.NoUplink = []string{"10.213.9.0/24"}
+	s.cfg.Runner = failOn{spy, exits.FenceChain}
+	if err := s.ApplyMesh(context.Background(), spec); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	s.cfg.Runner, spy.scripts = spy, nil
+}
+
+// An env and exit only a failed apply knows are held while the exit is built
+// again.
+func TestApplyMeshHoldsEnvOfFailedApply(t *testing.T) {
+	s, run, spy := applied(t, forcedSpec("nx"))
+	to := forcedSpec("nx", "ny")
+	failApply(t, s, spy, to)
+	run.calls = nil
+	if err := s.ApplyMesh(context.Background(), to); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld(t, run, spy, "10.213.2.0/24")
+}
+
+// An env that just lost its own line rung is held when its link does not come
+// back up.
+func TestApplyMeshHoldsNewlyForced(t *testing.T) {
+	s, run, spy := applied(t, withOwn(forcedSpec("nx")))
+	to := forcedSpec("nx")
+	to.Links[0].Endpoint = "10.207.255.3:52001"
+	s.cfg.Runner = failOn{spy, "ip link add"}
+	if err := s.ApplyMesh(context.Background(), to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	if spy.held() != "10.213.1.0/24" || run.count(holdFlush) != 0 {
+		t.Errorf("held %q, lifted %d times", spy.held(), run.count(holdFlush))
+	}
+}
+
+// A serve a failed apply changed is built again on the way back.
+func TestApplyMeshRebuildsDirtyServe(t *testing.T) {
+	s, run, spy := applied(t, meshSpec())
+	to := meshSpec()
+	to.Serves[0].Subnets = []string{"10.213.8.0/24"}
+	failApply(t, s, spy, to)
+	run.calls = nil
+	if err := s.ApplyMesh(context.Background(), meshSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("ip link add "+exits.Iface("nc")) != 1 {
+		t.Errorf("serve not rebuilt:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// A link only a failed apply added is torn down when the spec drops it.
+func TestApplyMeshTearsDownDirtyLink(t *testing.T) {
+	s, run, spy := applied(t, forcedSpec("nx"))
+	failApply(t, s, spy, forcedSpec("nx", "ny"))
+	run.calls = nil
+	if err := s.ApplyMesh(context.Background(), forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("ip link del "+exits.Iface("ny")) != 1 || run.count("ip route flush table 1002") != 1 {
+		t.Errorf("link not torn down:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// The first apply after a restart holds a forced env the saved mesh does not
+// have.
+func TestFreshApplyHoldsNewEnv(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s, _, _ := newMeshServer(t, dir, &pingFake{})
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	s.Stop()
+	s2, run, _ := newMeshServer(t, dir, &pingFake{})
+	spy := &holdSpy{Runner: run}
+	s2.cfg.Runner = spy
+	if err := s2.ApplyMesh(ctx, forcedSpec("nx", "ny")); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld(t, run, spy, "10.213.1.0/24 10.213.2.0/24")
 }
