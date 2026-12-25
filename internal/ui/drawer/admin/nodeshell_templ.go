@@ -211,7 +211,7 @@ func NodeShellRow(v NodeShellView) templ.Component {
 			d := keyAsk{
 				ID: "node-shell-dialog", Button: "Open shell", Title: "Open shell on " + v.Name, Submit: "Open shell",
 				Warning: "This opens a root shell on the node.",
-				Action:  v.Action, Target: "#node-shell-state-" + v.ID, Error: v.Error, Open: v.Open,
+				Action:  v.Action, Target: "#node-shell-state-" + v.ID, Error: v.Error, Open: v.Open, Abort: true,
 			}
 			templ_7745c5c3_Var8 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context

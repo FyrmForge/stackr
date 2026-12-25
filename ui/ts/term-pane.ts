@@ -35,8 +35,13 @@ class TermPane extends HTMLElement {
   private ticketed = false;
   private ticket: string | null = null;
   private dialed = false;
+  // xterm never loaded: a ticketed pane gives up after 20 s (400 x 50 ms)
+  private loadTicks = 0;
+  private failed = false;
+  private retry: number | undefined;
 
   connectedCallback(): void {
+    if (this.failed) return;
     // the ticket is one use: off the DOM at once, held in memory only
     const t = this.getAttribute("ticket");
     if (t !== null) {
@@ -47,7 +52,17 @@ class TermPane extends HTMLElement {
     if (this.ticketed && this.dialed) return;
     // htmx injects the classic scripts async: wait until xterm has loaded.
     if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
-      setTimeout(() => this.isConnected && !this.term && this.connectedCallback(), 50);
+      if (this.ticketed && ++this.loadTicks > 400) {
+        this.failed = true;
+        this.ticket = null;
+        this.style.color = "#ffffff";
+        this.textContent = "The terminal could not load. Reload the page.";
+        return;
+      }
+      this.retry = setTimeout(() => {
+        this.retry = undefined;
+        if (this.isConnected && !this.term) this.connectedCallback();
+      }, 50);
       return;
     }
     const ticket = this.ticket;
@@ -90,8 +105,10 @@ class TermPane extends HTMLElement {
       const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
       if (this.ticketed && !live && !x) term.write("\r\n[could not connect]\r\n");
       else term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
-      // the page refreshes on this event; without access that is only an error
-      if (this.ticketed && x?.reason !== "revoked") this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
+      // the page refreshes on this event; without access that is only an error.
+      // A dialog open in the shell is mid-answer: its own answer refreshes the row.
+      const asking = this.closest("#node-shell")?.querySelector("dialog[open]");
+      if (this.ticketed && x?.reason !== "revoked" && !asking) this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
     };
     term.onData((d) => {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -105,6 +122,8 @@ class TermPane extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    clearTimeout(this.retry);
+    this.retry = undefined;
     this.watch?.disconnect();
     this.watch = null;
     if (this.ws) this.ws.onclose = null;

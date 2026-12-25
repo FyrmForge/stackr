@@ -152,6 +152,7 @@ templ MasterKey(v MasterKeyView) {
 type keyAsk struct {
 	ID, Button, Title, Warning, Submit, Action, Target, Error string
 	Open                                                      bool
+	Abort                                                     bool // Cancel drops the request in flight
 }
 
 templ keyDialog(d keyAsk) {
@@ -177,7 +178,7 @@ templ keyDialog(d keyAsk) {
 // passwordForm is the ask inside a keyDialog: what the action does, the
 // password, and the refusal under it.
 templ passwordForm(d keyAsk) {
-	<form hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" class="contents">
+	<form hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" data-abort?={ d.Abort } class="contents">
 		<div class="modal-body">
 			<p>{ d.Warning }</p>
 			<div>

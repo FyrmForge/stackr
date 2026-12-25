@@ -58,7 +58,7 @@ templ NodeShellRow(v NodeShellView) {
 			{{ d := keyAsk{
 				ID: "node-shell-dialog", Button: "Open shell", Title: "Open shell on " + v.Name, Submit: "Open shell",
 				Warning: "This opens a root shell on the node.",
-				Action: v.Action, Target: "#node-shell-state-" + v.ID, Error: v.Error, Open: v.Open,
+				Action: v.Action, Target: "#node-shell-state-" + v.ID, Error: v.Error, Open: v.Open, Abort: true,
 			} }}
 			@keyDialog(d) {
 				@passwordForm(d)

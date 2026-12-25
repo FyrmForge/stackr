@@ -1,7 +1,7 @@
 // node --test test/ (from ui/): term-pane with a ticket opens its shell with the
 // ticket as the first frame, dials once, and says so when it cannot connect.
 // A fake WebSocket and xterm stand in for the browser; the tile path is checked too.
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 const g = globalThis as Record<string, any>;
@@ -73,6 +73,8 @@ function make(attrs: Record<string, string>) {
   const el = Object.assign(new Ctor(), {
     isConnected: true,
     getAttribute: (k: string) => (k in a ? a[k] : null),
+    closest: () => null,
+    style: {},
     removeAttribute: (k: string) => {
       delete a[k];
     },
@@ -206,4 +208,67 @@ test("a revoked shell does not ask the page to refresh", () => {
   ws.onmessage({ data: JSON.stringify({ type: "exit", code: 1, reason: "revoked" }) });
   ws.onclose({ code: 1008, reason: "" });
   assert.equal(p.events.length, 0);
+});
+
+test("term-closed waits while a dialog is open in the shell", () => {
+  const p = make({ url: "/x", ticket: "T1" });
+  p.el.closest = () => ({ querySelector: (s: string) => (s === "dialog[open]" ? {} : null) });
+  p.connect();
+  const ws = lastSocket();
+  up(ws);
+  ws.onclose({ code: 1000, reason: "" });
+  assert.equal(p.events.length, 0);
+});
+
+// node's mock timers do not run a timer set inside a tick: advance 50 ms at a time
+function run(ms: number) {
+  for (let i = 0; i < ms / 50; i++) mock.timers.tick(50);
+}
+
+// stands in for a page where xterm never loads: counts each look for it
+function noXterm() {
+  const xterm = g.Terminal;
+  let reads = 0;
+  Object.defineProperty(g, "Terminal", { get: () => (reads++, undefined), configurable: true });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  return {
+    reads: () => reads,
+    restore: () => {
+      mock.timers.reset();
+      Object.defineProperty(g, "Terminal", { value: xterm, writable: true, configurable: true });
+    },
+  };
+}
+
+test("a ticketed pane gives up when xterm never loads", () => {
+  const x = noXterm();
+  try {
+    const p = make({ url: "/x", ticket: "T1" });
+    p.connect();
+    run(19_000);
+    assert.equal(p.el.textContent, undefined);
+    run(2_000);
+    assert.equal(p.el.textContent, "The terminal could not load. Reload the page.");
+    const seen = x.reads();
+    run(5_000);
+    assert.equal(x.reads(), seen);
+    assert.equal(sockets.length, 0);
+  } finally {
+    x.restore();
+  }
+});
+
+test("disconnect stops the xterm retry", () => {
+  const x = noXterm();
+  try {
+    const p = make({ url: "/x", ticket: "T1" });
+    p.connect();
+    p.disconnect();
+    const seen = x.reads();
+    run(30_000);
+    assert.equal(x.reads(), seen);
+    assert.equal(p.el.textContent, undefined);
+  } finally {
+    x.restore();
+  }
 });

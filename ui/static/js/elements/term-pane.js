@@ -15,7 +15,12 @@ class TermPane extends HTMLElement {
     ticketed = false;
     ticket = null;
     dialed = false;
+    loadTicks = 0;
+    failed = false;
+    retry;
     connectedCallback() {
+        if (this.failed)
+            return;
         const t = this.getAttribute("ticket");
         if (t !== null) {
             this.ticketed = true;
@@ -25,7 +30,18 @@ class TermPane extends HTMLElement {
         if (this.ticketed && this.dialed)
             return;
         if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
-            setTimeout(() => this.isConnected && !this.term && this.connectedCallback(), 50);
+            if (this.ticketed && ++this.loadTicks > 400) {
+                this.failed = true;
+                this.ticket = null;
+                this.style.color = "#ffffff";
+                this.textContent = "The terminal could not load. Reload the page.";
+                return;
+            }
+            this.retry = setTimeout(() => {
+                this.retry = undefined;
+                if (this.isConnected && !this.term)
+                    this.connectedCallback();
+            }, 50);
             return;
         }
         const ticket = this.ticket;
@@ -71,7 +87,8 @@ class TermPane extends HTMLElement {
                 term.write("\r\n[could not connect]\r\n");
             else
                 term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
-            if (this.ticketed && x?.reason !== "revoked")
+            const asking = this.closest("#node-shell")?.querySelector("dialog[open]");
+            if (this.ticketed && x?.reason !== "revoked" && !asking)
                 this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
         };
         term.onData((d) => {
@@ -86,6 +103,8 @@ class TermPane extends HTMLElement {
         this.watch.observe(this);
     }
     disconnectedCallback() {
+        clearTimeout(this.retry);
+        this.retry = undefined;
         this.watch?.disconnect();
         this.watch = null;
         if (this.ws)

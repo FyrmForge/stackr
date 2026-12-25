@@ -136,6 +136,10 @@ class ConfirmDialog extends HTMLElement {
     if (input) input.value = "";
     const button = this.confirmButton();
     if (button) button.disabled = this.word() !== "";
+    // data-abort: drop the request in flight, and keep no typed password
+    const form = this.querySelector<HTMLFormElement>("form[data-abort]");
+    form?.dispatchEvent(new Event("htmx:abort", { bubbles: true }));
+    form?.reset();
   }
 }
 
