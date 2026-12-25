@@ -295,3 +295,18 @@ test("rows landing between our scroll and its event keep follow on; the reader's
   lines.dispatchEvent(new Event("scroll"));
   assert.equal(follow.checked, false);
 });
+
+test("ticking follow again after a scroll up holds, whatever scrolls before the jump to the tail", async () => {
+  const { p, lines, follow } = pane();
+  lines.append(...Array.from({ length: 100 }, (_, i) => row("info", "r" + i)));
+  await tick();
+  frame();
+  lines.scrollTop = 200;
+  lines.dispatchEvent(new Event("scroll"));
+  assert.equal(follow.checked, false);
+  follow.checked = true;
+  change(p, follow, "change");
+  lines.scrollTop = 190; // a trim moved it
+  lines.dispatchEvent(new Event("scroll"));
+  assert.equal(follow.checked, true);
+});

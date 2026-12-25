@@ -17,16 +17,18 @@ const RECONNECT_MS = 10000;
 const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
 
-type ReqDetail = { elt?: Element; successful?: boolean; timeout?: number };
+type ReqDetail = { elt?: Element; requestConfig?: { elt?: Element }; successful?: boolean; timeout?: number };
 
 // background: the request comes from an `every` poll. Polls and `load`
 // triggers both start without a user event, so the event can't tell them
 // apart; a `load` is drawer content the user just opened, its error shows.
 // A poll's element is swapped out by its own answer, so it is remembered at
-// request start: afterwards it has no hx-trigger to read.
+// request start: afterwards it has no hx-trigger to read, and htmx reports
+// on a parent still in the page, with the poll's element in requestConfig.
 const polls = new WeakSet<Element>();
 function background(d: ReqDetail): boolean {
-  if (d.elt && polls.has(d.elt)) return true;
+  const from = d.requestConfig?.elt ?? d.elt;
+  if (from && polls.has(from)) return true;
   const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
   return /\bevery\b/.test(t);
 }

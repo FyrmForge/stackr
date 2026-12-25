@@ -5,7 +5,8 @@ const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
 const polls = new WeakSet();
 function background(d) {
-    if (d.elt && polls.has(d.elt))
+    const from = d.requestConfig?.elt ?? d.elt;
+    if (from && polls.has(from))
         return true;
     const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
     return /\bevery\b/.test(t);

@@ -55,6 +55,8 @@ test("a background poll whose block was swapped out still clears Reconnecting", 
   } finally {
     Date.now = real;
   }
-  on["htmx:afterRequest"]({ detail: { elt, successful: true } });
+  // htmx tells a parent still on the page, and keeps the poller in requestConfig
+  const parent = { closest: () => null, getAttribute: () => null };
+  on["htmx:afterRequest"]({ detail: { elt: parent, requestConfig: { elt }, successful: true } });
   assert.ok("leaving" in t.attrs, "the warning fades out once a poll works");
 });
