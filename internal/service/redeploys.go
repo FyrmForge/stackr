@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // redeploys is how a plan apply finds out what became of the deploys its
@@ -116,18 +117,18 @@ func (o *Orchestrator) reachedByRedeploy(ctx context.Context, t Tile) (bool, err
 	return ok, err
 }
 
-// leftByRestore: since the last deploy, start or restart of the tile that
-// worked, the newest restore touching it did not end done, or the last failed
-// deploy waited for a restore that did not.
+// leftByRestore: since the last job that ran the tile and worked, a restore
+// touching it left a volume half written, or the last failed deploy waited for
+// a restore that did not end done.
 func (o *Orchestrator) leftByRestore(ctx context.Context, tileID string) (bool, error) {
 	js, err := o.jobRows.History(ctx, []string{tileID}, 50)
 	if err != nil {
 		return false, err
 	}
-	var sawRestore, sawDeploy bool
+	var sawDeploy bool
 	for _, j := range js { // newest first
 		switch jobs.Kind(j.Kind) {
-		case kindDeploy, kindStart, kindRestart:
+		case kindDeploy, kindStart, kindRestart, kindPromote, kindEnvSync:
 			if j.State == job.Done {
 				return false, nil
 			}
@@ -143,13 +144,22 @@ func (o *Orchestrator) leftByRestore(ctx context.Context, tileID string) (bool, 
 				return true, nil
 			}
 		case kindRestore:
-			if sawRestore || j.StartedAt == nil || job.Live(j.State) || j.State == job.Superseded {
+			if !job.HalfWritten(j) {
 				continue
 			}
-			if j.State != job.Done {
-				return true, nil
+			for _, k := range j.LockSet {
+				v, ok := strings.CutPrefix(k, "volume:")
+				if !ok {
+					continue
+				}
+				rs, err := o.jobRows.Restores(ctx, v)
+				if err != nil {
+					return false, err
+				}
+				if slices.ContainsFunc(rs, func(r store.Job) bool { return r.ID == j.ID }) {
+					return true, nil // no later restore cleared it
+				}
 			}
-			sawRestore = true
 		}
 	}
 	return false, nil

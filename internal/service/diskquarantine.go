@@ -617,6 +617,13 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 				ts = hs
 			}
 		}
+		if v.InstanceID != nil { // its apps mount nothing and need the data
+			cs, err := o.consumers(ctx, v)
+			if err != nil {
+				return err
+			}
+			ts = append(ts, cs...)
+		}
 		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
 			return refusal
 		}
@@ -624,29 +631,20 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 	return nil
 }
 
-// restoreRefusal: a restore of v is running, or the newest one that ended did
-// not end done, and ended after the calling job was queued. A job queued later
-// is a person's decision. The job row does not say whether a failed restore
-// got as far as the volume, so every one that started counts.
+// restoreRefusal: a restore of v is running, or one left it half written and
+// ended after the calling job was queued. A job queued later is a person's
+// decision.
 func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
 	js, err := o.jobRows.Restores(ctx, v.ID)
-	if err != nil {
+	if err != nil || len(js) == 0 {
 		return err
 	}
-	var since time.Time // zero: no job calls
-	if rf := ranFirstOf(ctx); rf != nil {
-		since = rf.since
+	if js[0].State == job.Running {
+		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
 	}
-	for _, j := range js {
-		switch {
-		case j.State == job.Running:
-			return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
-		case job.Live(j.State):
-			continue // queued: nothing is written yet
-		case j.State != job.Done && !since.IsZero() && j.FinishedAt != nil && !j.FinishedAt.Before(since):
-			return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
-		}
-		return nil
+	rf, at := ranFirstOf(ctx), js[0].FinishedAt
+	if rf != nil && !rf.since.IsZero() && at != nil && !at.Before(rf.since) {
+		return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
 	}
 	return nil
 }

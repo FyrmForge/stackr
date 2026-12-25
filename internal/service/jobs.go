@@ -269,6 +269,21 @@ func withOwed(payload string, owed []string) string {
 	return string(b)
 }
 
+// withHalfWritten sets job.HalfWrittenKey, or drops it for nil, keeping every
+// other key.
+func withHalfWritten(payload string, half *bool) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
+		m = map[string]any{}
+	}
+	m[job.HalfWrittenKey] = half
+	if half == nil {
+		delete(m, job.HalfWrittenKey)
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
 // reuseGate is the gate of a start or restart of t's containers as they are.
 func (o *Orchestrator) reuseGate(ctx context.Context, t Tile) error {
 	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, true); err != nil {

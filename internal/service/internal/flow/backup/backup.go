@@ -524,6 +524,10 @@ type Restore struct {
 	// refused, a Stop before it ends the restore with nothing touched. An
 	// error means a newer job took over; the restore ends untouched. nil = none.
 	Swap func() error
+	// Half saves that the volume is half written (true), has good data again
+	// (false), or was rolled back to what it was (nil). It must outlive the
+	// process. A nil func saves nothing.
+	Half func(*bool) error
 }
 
 // StoppedError is a restore that failed after it began to write: the tiles
@@ -622,8 +626,12 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 			return err
 		}
 	}
+	half := in.Half
+	if half == nil {
+		half = func(*bool) error { return nil }
+	}
 	if t.dumps() {
-		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, log)
+		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, half, log)
 	}
 	logf(log, "stopping holders of %s\n", t.Volume.Slug)
 	resume, err := f.Tiles.QuiesceChecked(ctx, t.Holders)
@@ -632,9 +640,13 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	}
 	logf(log, "restoring into %s\n", t.Volume.Slug)
 	// no defer: an app must never start on a half unpacked volume
+	if err := half(&writing); err != nil {
+		return errors.Join(err, resume())
+	}
 	if err := f.Volumes.Untar(ctx, t.Volume, plain); err != nil {
 		return stopped(t.Holders, preRun.ID, err, log)
 	}
+	whole(half, &written, log)
 	if err := resume(); err != nil {
 		return fmt.Errorf("the data is restored, but %w", err)
 	}
@@ -651,6 +663,7 @@ func (f *Flow) restoreDump(
 	plain io.Reader,
 	d store.BackupDest,
 	preRun store.BackupRun,
+	half func(*bool) error,
 	log io.Writer,
 ) error {
 	resume := func() error { return nil }
@@ -662,6 +675,9 @@ func (f *Flow) restoreDump(
 		}
 		resume = r
 	}
+	if err := half(&writing); err != nil {
+		return errors.Join(err, resume())
+	}
 	if err := f.load(ctx, t, plain, log); err != nil {
 		// a failed load leaves the instance wiped: put the pre-restore state back
 		logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
@@ -669,13 +685,24 @@ func (f *Flow) restoreDump(
 			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from the backup taken before, run %s)", err, rerr, preRun.ID)
 			return stopped(t.Consumers, preRun.ID, err, log)
 		}
+		whole(half, nil, log)
 		err = fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)
 		return errors.Join(err, resume())
 	}
+	whole(half, &written, log)
 	if err := resume(); err != nil {
 		return fmt.Errorf("the data is restored, but %w", err)
 	}
 	return nil
+}
+
+var writing, written = true, false // what Half is told
+
+// whole takes the half written mark away. A mark that stays only refuses more.
+func whole(half func(*bool) error, to *bool, log io.Writer) {
+	if err := half(to); err != nil {
+		logf(log, "warning: the volume stays marked as half restored: %v\n", err)
+	}
 }
 
 // rollback loads the pre-restore dump back over a half-loaded instance.

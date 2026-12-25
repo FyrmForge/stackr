@@ -941,7 +941,7 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			if err != nil {
 				return Job{}, notes, err
 			}
-			if len(rs) > 0 && rs[0].State != job.Done {
+			if len(rs) > 0 { // running, or left half written
 				why = append(why, "The last restore of "+v.Slug+" did not finish.")
 				readErr = append(readErr, errs.Refusedf("the last restore of %s did not finish", v.Slug))
 				continue

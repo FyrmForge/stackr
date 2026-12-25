@@ -6,12 +6,15 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -22,11 +25,14 @@ import (
 
 const failedSince = "The restore of a failed after this was queued. Check it, then start again."
 
-// restored writes a restore row of v that ran and ended in state at at.
+const halfWritten = `{"half_written":true}`
+
+// restored writes a restore row of v that ran and ended in state at at, with
+// the volume left half written.
 func (w *world) restored(t *testing.T, v store.Volume, state string, at time.Time) {
 	t.Helper()
 	must(t, w.st.Jobs.Create(context.Background(), store.Job{
-		ID: uuid.NewString(), Kind: string(kindRestore), State: state, Payload: "{}",
+		ID: uuid.NewString(), Kind: string(kindRestore), State: state, Payload: halfWritten,
 		LockSet: store.StringList{"volume:" + v.ID}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
 	}))
 }
@@ -206,5 +212,196 @@ func TestStartOfAContainerStillMountingAFailedRestoreIsRefused(t *testing.T) {
 	w.fake.Edit(func() { w.fake.Err = map[string]error{"Inspect": errors.New("daemon down")} })
 	if err := ran(kindStart, other.ID); err != nil && err.Error() == failedSince {
 		t.Error("a tile without the volume was refused")
+	}
+}
+
+// The row is marked while the unpack runs: that is what a panel that dies
+// there leaves behind for the boot to fail.
+func TestRestoreRowIsMarkedOnlyWhileTheVolumeIsHalfWritten(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	var during string
+	w.fake.OnUntar = func(string) {
+		js, err := w.st.Jobs.ListByState(ctx, job.Running)
+		if err == nil && len(js) == 1 {
+			during = js[0].Payload
+		}
+	}
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	got := w.wait(t, first.ID)
+	if !strings.Contains(during, `"half_written":true`) {
+		t.Errorf("payload during the unpack = %s", during)
+	}
+	if got.State != job.Done || strings.Contains(got.Payload, `"half_written":true`) {
+		t.Errorf("after = %s %s", got.State, got.Payload)
+	}
+}
+
+// Data restored but the app did not come back: what was queued to fix it runs,
+// and a cascade reaches it.
+func TestRestoredDataWithAnAppDownRefusesNothing(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	queued := time.Now().Add(-time.Hour)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Start": errors.New("daemon down")} })
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "the data is restored") {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err != nil {
+		t.Errorf("gate = %v", err)
+	}
+	ok, err := w.orch.reachedByRedeploy(ctx, api)
+	must(t, err)
+	if !ok {
+		t.Error("the app is left out of a redeploy")
+	}
+}
+
+// A restore that failed before it wrote anything blocks no rebuild.
+func TestFailedPreBackupBlocksNoRebuild(t *testing.T) {
+	t.Parallel()
+	w, api, a, b, run := restoreWorld(t)
+	ctx := context.Background()
+	w.fake.Volumes = append(w.fake.Volumes,
+		docker.VolumeInfo{Name: a.Name, SizeBytes: 10}, docker.VolumeInfo{Name: b.Name, SizeBytes: 10})
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"TarVolume": errors.New("daemon down")} })
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "nothing was touched") {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	// one half written before stays so: an untouched failure clears nothing
+	_, _, err = w.orch.restoreThenDeploy(ctx, w.env, []Tile{api})
+	must(t, err)
+	if ds := queuedOf(t, w, kindDeploy, api.ID); len(ds) != 1 {
+		t.Errorf("deploys queued: %d", len(ds))
+	}
+}
+
+// An untouched failure or a cancel in the queue clears no half written volume;
+// a restore that ends done does.
+func TestOnlyADoneRestoreClearsAHalfWrittenVolume(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	queued := time.Now().Add(-time.Hour)
+	w.restored(t, a, job.Failed, queued.Add(time.Minute))
+	at := queued.Add(2 * time.Minute)
+	must(t, w.st.Jobs.Create(ctx, store.Job{
+		ID: uuid.NewString(), Kind: string(kindRestore), State: job.Failed, Payload: "{}",
+		LockSet: store.StringList{"volume:" + a.ID}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
+	}))
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err == nil {
+		t.Error("a later untouched failure cleared the half written volume")
+	}
+	w.restored(t, a, job.Done, queued.Add(3*time.Minute))
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err != nil {
+		t.Errorf("after a done restore: %v", err)
+	}
+}
+
+// failFirstLoad fails the first dump load once armed.
+type failFirstLoad struct {
+	*dockerfake.Fake
+	armed *atomic.Bool
+}
+
+func (f failFirstLoad) ExecStream(ctx context.Context, id string, cmd []string, stdin io.Reader) (io.Reader, func() error, error) {
+	if stdin != nil && f.armed.CompareAndSwap(true, false) {
+		_, _ = io.Copy(io.Discard, stdin)
+		return nil, nil, errors.New("bad dump")
+	}
+	return f.Fake.ExecStream(ctx, id, cmd, stdin)
+}
+
+func TestRolledBackDumpRefusesNothing(t *testing.T) {
+	t.Parallel()
+	d := failFirstLoad{Fake: dockerfake.New(), armed: &atomic.Bool{}}
+	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(d))
+	w.fake = d.Fake
+	ctx := context.Background()
+	pg, _, v := w.pg(t, "pg")
+	run := w.dumpOf(t, v)
+	queued := time.Now().Add(-time.Hour)
+	d.armed.Store(true)
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "rolled back") {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), pg.ID); err != nil {
+		t.Errorf("gate = %v", err)
+	}
+}
+
+// An app bound to a database does not mount its volume, and still must not
+// start on a half loaded one.
+func TestConsumersOfAHalfWrittenDatabaseAreRefused(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	_, m, v := w.pg(t, "pg")
+	slice, api := w.tile(t, "ordersdb", false), w.tile(t, "api", true)
+	p := store.Provision{
+		ID: uuid.NewString(), TileID: slice.ID, InstanceID: m.ID,
+		DBName: "shop_dev_orders", DBUser: "shop_dev_orders", CreatedAt: time.Now(),
+	}
+	must(t, w.st.Provisions.Create(ctx, p))
+	must(t, w.st.Bindings.Create(ctx, store.Binding{
+		ID: uuid.NewString(), ProvisionID: p.ID, ConsumerTileID: api.ID, Access: "write",
+		DBUser: "shop_dev_orders_api", Outputs: "{}", CreatedAt: time.Now(),
+	}))
+	queued := time.Now().Add(-time.Hour)
+	w.restored(t, v, job.Failed, queued.Add(time.Minute))
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err == nil {
+		t.Error("the consumer passed the gate")
+	}
+}
+
+// A later restore that got the data in place clears an older half written one,
+// even if it ends failed because the app did not start.
+func TestGoodDataClearsAnOlderHalfWrittenRestore(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	queued := time.Now().Add(-time.Hour)
+	w.restored(t, a, job.Failed, queued.Add(time.Minute))
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Start": errors.New("daemon down")} })
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "the data is restored") {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err != nil {
+		t.Errorf("gate = %v", err)
+	}
+}
+
+// A rollback only puts back what was there: half written stays half written.
+func TestRolledBackDumpKeepsAnOlderHalfWrittenVerdict(t *testing.T) {
+	t.Parallel()
+	d := failFirstLoad{Fake: dockerfake.New(), armed: &atomic.Bool{}}
+	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(d))
+	w.fake = d.Fake
+	ctx := context.Background()
+	pg, _, v := w.pg(t, "pg")
+	run := w.dumpOf(t, v)
+	queued := time.Now().Add(-time.Hour)
+	w.restored(t, v, job.Failed, queued.Add(time.Minute))
+	d.armed.Store(true)
+	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "rolled back") {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), pg.ID); err == nil {
+		t.Error("the gate passed on a volume still half written")
 	}
 }
