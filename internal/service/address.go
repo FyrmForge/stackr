@@ -210,6 +210,7 @@ type addressRow struct {
 type addrState struct {
 	rowMu sync.Mutex // every read-modify-write of address.moves
 	run   sync.Mutex // one pass at a time
+	note  sync.Mutex // one addressNotices pass at a time
 	seam  addressSeams
 
 	mu     sync.Mutex

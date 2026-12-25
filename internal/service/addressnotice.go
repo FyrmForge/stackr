@@ -93,8 +93,11 @@ func (o *Orchestrator) editNotes(ctx context.Context, fn func(*addressNotes) boo
 }
 
 // addressNotices is one pass of everything above. It runs after each watch
-// pass and each records sync, and is safe to run twice at once.
+// pass and each records sync, one at a time: an older pass writing last would
+// clear a problem a newer one opened.
 func (o *Orchestrator) addressNotices(ctx context.Context) {
+	o.addr.note.Lock()
+	defer o.addr.note.Unlock()
 	cs, err := o.AddressChanges(ctx)
 	if err != nil {
 		return

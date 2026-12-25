@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,6 +300,45 @@ func TestNoticeKeptWhileMatchingStillGoesRed(t *testing.T) {
 	r.o.addressNotices(ctx)
 	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
 		t.Fatalf("after the match is lost: %q", sev)
+	}
+}
+
+// Two passes overlap: the first read the node before its address stopped
+// matching and writes last. The red problem of the second must stay.
+func TestNoticeOldPassNeverClearsANewerProblem(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	n, err := r.o.store.Nodes.Get(ctx, "w1")
+	must(t, err)
+	n.PublicIP = ipX // straight in the store: no pass starts on its own
+	must(t, r.o.store.Nodes.Update(ctx, n))
+	r.seed(t, "w1", ipX)
+	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
+
+	read, write := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	r.o.addr.seam.now = func() time.Time { // a pass asks the time after its reads, before its writes
+		if first.CompareAndSwap(false, true) {
+			close(read)
+			<-write
+		}
+		return r.now
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { r.o.addressNotices(ctx) })
+	<-read
+	r.seed(t, "w1", ipY) // it stops matching
+	second := make(chan struct{})
+	wg.Go(func() { r.o.addressNotices(ctx); close(second) })
+	select {
+	case <-second:
+	case <-time.After(300 * time.Millisecond): // it waits for the first
+	}
+	close(write)
+	wg.Wait()
+	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
+		t.Fatalf("after both passes: %q", sev)
 	}
 }
 
