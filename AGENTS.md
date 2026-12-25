@@ -520,6 +520,13 @@ renders.
 ## Live UI (hard rule)
 
 - Keep changing panel data current through server-pushed updates. Never require a manual refresh. Do not add polling. Migrate existing polling separately.
+- Live streams ride one WebSocket per page (`/-/live/ui?v=1`), and log views a second (`/-/live/logs?v=1`). Server side is `internal/api/stream/` (`mux.go`), browser side `ui/ts/live-socket.ts`. Templates keep `sse-connect` and `sse-swap`.
+- A new live view:
+  - Register its route with `stream.GET(group, path, kind, handler, middleware...)`, not `group.GET`. Only routes registered this way can be subscribed to.
+  - Declare the kind's events in `internal/api/stream/wire/`: a contract file, and the kind in the `contracts` map in `wire.go`. An event the contract does not declare ends that subscription with 500.
+  - End the path in `/events`, `/live` or `/logs/stream` (the endings in `liveWSPaths`, `internal/web/render/render.go`). Other endings stay on EventSource.
+  - Regenerate the browser contract: `go run ./cmd/stackrd --dump-wire-ts > ui/ts/wire.gen.ts`, then `cd ui && npm run ts:build`. `make lint` fails while `wire.gen.ts` is stale.
+  - When the thing a view shows is deleted, return `stream.ErrEnd` from the poll on `errs.ErrNotFound` (as `internal/web/handler/tile/live.go` does). The stream ends and the page reloads once if the view was open.
 - Show progress immediately with HTMX request indicators. For synchronous actions, show the result or error when the request ends.
 - For background work, keep progress visible after the request ends. Carry the queued or running job in the view model so live updates, reloads and other tabs show its actual state until completion. Show the result or error and restore available actions.
 - Never use timers or optimistic guesses to infer job state.
@@ -685,6 +692,9 @@ and `serverconfig_apply.go`.
   -hex 32` into `.env`.
 - `.env` is read only by source builds (hamr dev, make build). The release
   image is built with `-tags release` and reads the environment alone.
+- `STACKR_LIVE`: `sse` turns the live sockets off: every stream stays on
+  EventSource. Any other value, or unset, keeps the sockets. It is the way
+  back for one release, then it goes.
 
 ## Code Style
 
