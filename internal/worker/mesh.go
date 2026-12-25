@@ -60,6 +60,9 @@ type MeshSpec struct {
 	// the worker accepts a controller only when its cert's serial is listed.
 	// Empty = no allow list, any controller cert from a trusted root.
 	ControllerSerials []string `json:",omitempty"`
+	// Hold marks a saved spec whose ladder sources are held at boot. Only the
+	// worker that lifts the hold sets it, in MeshFile.
+	Hold bool `json:"hold,omitempty"`
 }
 
 // LadderSpec is one subject (env subnets that share a ladder) and its rungs.
@@ -231,6 +234,7 @@ func (s *Server) ApplyMesh(ctx context.Context, spec MeshSpec) error {
 	if err := s.meshExits(ctx, spec); err != nil {
 		return err
 	}
+	spec.Hold = true
 	b, _ := json.Marshal(spec)
 	return writeAtomic(s.meshPath(), b)
 }
@@ -315,6 +319,9 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		if prev, _ = s.savedMesh(); prev == nil {
 			prev = &MeshSpec{}
 		}
+		// Rebuilding links and rules leaves, for a moment, nothing between an
+		// env and the own line: held until the end of this apply.
+		s.putHold(ctx, prev)
 	}
 
 	// Stop what changed or went and clear its rules before links move.
@@ -418,9 +425,88 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	if err := s.meshFence(ctx, run, spec.NoUplink); err != nil {
 		return err
 	}
+	// Last: every exit rule is in, so the boot hold can go.
+	if err := s.liftHold(ctx); err != nil {
+		return err
+	}
 	cp := spec
 	cp.Links, cp.Serves = links, serves
 	s.mesh.applied = &cp
+	return nil
+}
+
+// routed reports that the kernel still has both ip rules of every ladder
+// source of spec. A ladder that may use the own line has none while it does,
+// and nothing to leak.
+// Anything unclear is false.
+func (s *Server) routed(ctx context.Context, spec *MeshSpec) bool {
+	if s.cfg.Runner == nil || len(spec.Ladders) == 0 {
+		return false // the hold itself is then a no-op, or cannot run
+	}
+	out, err := s.cfg.Runner.Run(ctx, nil, "ip", "rule", "show")
+	if err != nil {
+		return false
+	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		have[strings.Join(strings.Fields(l), " ")] = true
+	}
+	for _, l := range spec.Ladders {
+		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
+			continue
+		}
+		for i, src := range l.Subject.Sources {
+			p, err := netip.ParsePrefix(src)
+			if err != nil {
+				return false
+			}
+			pref := l.Subject.PrefBase + 2*i
+			if !have[fmt.Sprintf("%d: from %s lookup main suppress_prefixlength 0", pref, p.Masked())] {
+				return false
+			}
+			second := fmt.Sprintf("%d: from %s ", pref+1, p.Masked())
+			if !have[second+"blackhole"] && !slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool {
+				return have[second+"lookup "+strconv.Itoa(r.Table)]
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// putHold puts the boot hold in again, for a boot unit that failed. A failure
+// is logged only: stopping here would leave the exits unset.
+func (s *Server) putHold(ctx context.Context, spec *MeshSpec) {
+	if _, err := PutHold(ctx, func(ctx context.Context, stdin, name string, args ...string) error {
+		out, err := s.cfg.Runner.Run(ctx, []byte(stdin), name, args...)
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}, spec, false); err != nil {
+		slog.Error("worker: hold forced exit traffic", "err", err)
+	}
+}
+
+// liftHold takes the boot hold away, jump and chain, so no jump of ours has to
+// share the top of DOCKER-USER with it afterwards.
+func (s *Server) liftHold(ctx context.Context) error {
+	if s.cfg.Runner == nil {
+		return nil // no commands, nothing was ever held
+	}
+	ipt := func(args ...string) []byte {
+		out, _ := s.cfg.Runner.Run(ctx, nil, "iptables", append([]string{"-w", "5"}, args...)...)
+		return out
+	}
+	// each fails when there is nothing to take away
+	ipt("-D", "DOCKER-USER", "-j", HoldChain)
+	ipt("-F", HoldChain)
+	ipt("-X", HoldChain)
+	// read back: a jump that stayed would drop these apps' internet for good
+	if strings.Contains(string(ipt("-S", "DOCKER-USER")), "-j "+HoldChain) {
+		return errors.New("worker: the exit hold is still in place")
+	}
 	return nil
 }
 
@@ -611,24 +697,16 @@ func (s *Server) ReplayMesh() error {
 	if err != nil || ms == nil {
 		return err
 	}
+	// After a restart the last run's rules still route; after a reboot whose
+	// boot unit failed, hold until the next ApplyMesh.
+	if !s.routed(s.ctx, ms) {
+		s.putHold(s.ctx, ms)
+	}
 	return s.meshNet(*ms)
 }
 
 // savedMesh is the last applied mesh spec, nil when none was applied.
-func (s *Server) savedMesh() (*MeshSpec, error) {
-	b, err := os.ReadFile(s.meshPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	var spec MeshSpec
-	if err == nil {
-		err = json.Unmarshal(b, &spec)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &spec, nil
-}
+func (s *Server) savedMesh() (*MeshSpec, error) { return SavedMesh(s.cfg.StateDir) }
 
 // Stop ends the background loops (failover, ladders, reassert).
 func (s *Server) Stop() {

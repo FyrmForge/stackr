@@ -475,6 +475,7 @@ func (s *Server) restore(ctx context.Context, payload []byte) error {
 // jumpsFirst puts each jump of a saved payload ("-I <hook> 1 -j <chain>") at
 // rule 1 of its hook, once: Docker puts its own rules on top when it creates a
 // network or restarts, and a restart of the worker must not stack copies.
+// A leading boot hold stays first: the jump goes right under it.
 func (s *Server) jumpsFirst(ctx context.Context, payload string) error {
 	run := func(args ...string) (string, error) {
 		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", args...)
@@ -488,20 +489,37 @@ func (s *Server) jumpsFirst(ctx context.Context, payload string) error {
 			tbl = f[0][1:]
 		case len(f) >= 4 && f[0] == "-I" && f[len(f)-2] == "-j" && tbl != "":
 			hook, chain := f[1], f[len(f)-1]
-			if out, err := run("-t", tbl, "-S", hook); err == nil && onlyFirst(out, "-A "+hook+" -j "+chain) {
+			hold := "-A " + hook + " -j " + HoldChain + "\n"
+			out, err := run("-t", tbl, "-S", hook)
+			if rules, _ := underHold(out, hold); err == nil && onlyFirst(rules, "-A "+hook+" -j "+chain) {
 				continue
 			}
+			held := strings.Contains(out, hold)
 			for i := 0; i < 50; i++ { // every copy goes; capped in case -D never fails
 				if _, err := run("-t", tbl, "-D", hook, "-j", chain); err != nil {
 					break
 				}
 			}
-			if out, err := run("-t", tbl, "-I", hook, "1", "-j", chain); err != nil {
+			pos := "1"
+			if held { // listed again: a copy above the hold is gone now
+				out, _ = run("-t", tbl, "-S", hook)
+				_, pos = underHold(out, hold)
+			}
+			if out, err := run("-t", tbl, "-I", hook, pos, "-j", chain); err != nil {
 				return fmt.Errorf("iptables -I %s: %w: %s", hook, err, out)
 			}
 		}
 	}
 	return nil
+}
+
+// underHold is the listing below a leading boot hold and the rule number there.
+func underHold(listing, hold string) (rest, pos string) {
+	before, after, ok := strings.Cut(listing, hold)
+	if ok && !strings.Contains(before, "-A ") {
+		return after, "2"
+	}
+	return listing, "1"
 }
 
 // onlyFirst reports whether rule is the first of the -A lines in an
@@ -657,6 +675,9 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replayState(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The hold goes in before anything that can fail or take long.
+	ms, meshErr := s.savedMesh()
+	s.putHold(ctx, ms)
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {
@@ -667,9 +688,8 @@ func (s *Server) replayState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ms, err := s.savedMesh()
-	if err != nil {
-		return fmt.Errorf("mesh state: %w", err)
+	if meshErr != nil {
+		return fmt.Errorf("mesh state: %w", meshErr)
 	}
 	if ms != nil {
 		if err := s.meshNet(*ms); err != nil {
