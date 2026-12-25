@@ -106,7 +106,9 @@ type meshState struct {
 	fo      *wgapply.Failover
 	applied *MeshSpec // the last good apply, key files and uplink filled in
 	ladders map[int]*runningLadder
-	dirty   map[string]bool // link ifaces rebuilt or torn down since applied
+	// dirty are the links and serves built or torn down since applied, by
+	// iface, the newest entry of each.
+	dirty map[string]interface{ Down() []exits.Step }
 	reMu    sync.Mutex
 	// fence is the applied exits.Fence; zero = none.
 	fence exits.Fence
@@ -320,39 +322,47 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		if prev, _ = s.savedMesh(); prev == nil {
 			prev = &MeshSpec{}
 		}
-		// Rebuilding links and rules leaves, for a moment, nothing between an
-		// env and the own line: held until the end of this apply.
-		s.putHold(ctx, prev)
 	}
 
 	want := map[int]LadderSpec{}
 	for _, l := range spec.Ladders {
 		want[l.Subject.PrefBase] = l
 	}
-	// A later apply holds the forced ladders it takes the rules or the link
-	// from under, not all of them: one silent exit would cut every env. A
-	// failed apply may have left a link half built, so it stays dirty until a
-	// good one.
-	if !fresh {
-		if s.mesh.dirty == nil {
-			s.mesh.dirty = map[string]bool{}
-		}
-		for _, o := range prev.Links {
-			if !slices.ContainsFunc(links, func(n exits.Link) bool { return reflect.DeepEqual(o, n) }) {
-				s.mesh.dirty[o.Iface] = true
-			}
-		}
-		hold := &MeshSpec{Hold: true}
-		for _, l := range prev.Ladders {
-			base := l.Subject.PrefBase
-			rl := s.mesh.ladders[base] // nil or another spec after a failed apply
-			if !reflect.DeepEqual(want[base], l) || rl == nil || !reflect.DeepEqual(rl.spec, l) ||
-				slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return s.mesh.dirty[r.Iface] }) {
-				hold.Ladders = append(hold.Ladders, l)
-			}
-		}
-		s.putHold(ctx, hold) // no command when empty
+	// What this apply builds or tears down stays dirty until a good one: a
+	// failed apply may leave it half built.
+	if s.mesh.dirty == nil {
+		s.mesh.dirty = map[string]interface{ Down() []exits.Step }{}
 	}
+	for _, l := range slices.Concat(prev.Links, links) {
+		same := func(o exits.Link) bool { return reflect.DeepEqual(o, l) }
+		if !slices.ContainsFunc(prev.Links, same) || !slices.ContainsFunc(links, same) {
+			s.mesh.dirty[l.Iface] = l
+		}
+	}
+	for _, v := range slices.Concat(prev.Serves, serves) {
+		same := func(o exits.Serve) bool { return reflect.DeepEqual(o, v) }
+		if !slices.ContainsFunc(prev.Serves, same) || !slices.ContainsFunc(serves, same) {
+			s.mesh.dirty[v.Iface] = v
+		}
+	}
+	// Held until the end of this apply: what it routes anew (all of it on a
+	// first apply) or takes the rules or the link from under, not all of them,
+	// one silent exit would cut every env. The hold leaves out ladders with an
+	// own line rung.
+	hold := &MeshSpec{Hold: true}
+	for _, l := range spec.Ladders {
+		rl := s.mesh.ladders[l.Subject.PrefBase]
+		if rl == nil || !reflect.DeepEqual(rl.spec, l) ||
+			slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return s.mesh.dirty[r.Iface] != nil }) {
+			hold.Ladders = append(hold.Ladders, l)
+		}
+	}
+	for _, l := range prev.Ladders {
+		if _, ok := want[l.Subject.PrefBase]; !ok {
+			hold.Ladders = append(hold.Ladders, l)
+		}
+	}
+	s.putHold(ctx, hold) // no command when empty
 
 	// Stop what changed or went and clear its rules before links move.
 	for base, rl := range s.mesh.ladders {
@@ -392,8 +402,17 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 			gone[v.Iface] = true
 		}
 	}
+	// What only a failed apply added and spec no longer has goes too.
+	for iface, d := range s.mesh.dirty {
+		_, wasL := oldL[iface]
+		_, wasS := oldS[iface]
+		if !wasL && !wasS && !slices.ContainsFunc(links, func(l exits.Link) bool { return l.Iface == iface }) &&
+			!slices.ContainsFunc(serves, func(v exits.Serve) bool { return v.Iface == iface }) {
+			_ = exits.Apply(ctx, run, d.Down())
+		}
+	}
 	for _, l := range links {
-		if o, ok := oldL[l.Iface]; ok && !fresh && !gone[l.Iface] && !s.mesh.dirty[l.Iface] && reflect.DeepEqual(o, l) {
+		if o, ok := oldL[l.Iface]; ok && !fresh && !gone[l.Iface] && s.mesh.dirty[l.Iface] == nil && reflect.DeepEqual(o, l) {
 			continue
 		}
 		steps, err := l.Up()
@@ -405,7 +424,7 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		}
 	}
 	for _, v := range serves {
-		if o, ok := oldS[v.Iface]; ok && !fresh && !gone[v.Iface] && reflect.DeepEqual(o, v) {
+		if o, ok := oldS[v.Iface]; ok && !fresh && !gone[v.Iface] && s.mesh.dirty[v.Iface] == nil && reflect.DeepEqual(o, v) {
 			continue
 		}
 		steps, err := v.Up()
