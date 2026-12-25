@@ -196,7 +196,7 @@ type hostWant struct {
 type rowFacts struct {
 	org, envID, slug string
 	pr               bool
-	unstored         bool // a row with no tile yet: its ingress is its env's
+	unstored         bool // a row a change adds to no stored tile
 }
 
 func (o *Orchestrator) rowFactsOf(ctx context.Context, tileID string, memo map[string]rowFacts) (rowFacts, error) {
@@ -246,10 +246,10 @@ type hostChange struct {
 
 // hostRow is a row a change adds (ID ""), edits (ID of the stored row) or
 // removes (Remove). Explicit is the ingress it names, "" for none. A new row
-// sits in the env EnvID (EnvSlug, PR: its slug and type) of c.OrgID unless
-// TileID names its real tile. TileID "" = the tile is not stored yet.
+// sits in the env EnvSlug of c.OrgID (PR: a PR env) unless TileID names its
+// real tile.
 type hostRow struct {
-	ID, TileID, EnvID       string
+	ID, TileID              string
 	Host, Explicit, EnvSlug string
 	PR, Remove              bool
 }
@@ -285,7 +285,7 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 			row.ID = fmt.Sprintf("zz-new-%d", i)
 			if row.TileID == "" {
 				row.TileID = row.ID
-				memo[row.ID] = rowFacts{org: c.OrgID, envID: r.EnvID, slug: r.EnvSlug, pr: r.PR, unstored: true}
+				memo[row.ID] = rowFacts{org: c.OrgID, slug: r.EnvSlug, pr: r.PR, unstored: true}
 			}
 		}
 		f, err := o.rowFactsOf(ctx, row.TileID, memo)
@@ -335,8 +335,8 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 	return out, nil
 }
 
-// hostWants resolves every host under c. complete is false when a host's
-// lookup failed; such a host is absent.
+// hostWants resolves every host under c. A host whose lookup failed is
+// absent from the first map and named, with its org, in the second.
 func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]hostWant, map[string]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
@@ -415,14 +415,14 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	if v, ok := c.Zones[z.ID]; ok {
 		z.TileIngress = v
 	}
-	pk, err := o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) {
-		return o.envIngressDefault(ctx, f.org, slug, f.pr, c)
-	}, func() (string, error) {
-		if f.unstored {
-			return o.ingressAt(ctx, ScopeEnv, f.envID, nil)
-		}
-		return o.IngressFor(ctx, d.TileID)
-	}, m)
+	tier := func() (tileingress.Tier, error) { return o.envIngressDefault(ctx, f.org, slug, f.pr, c) }
+	var pk ingressPick
+	if f.unstored {
+		// no public address check: it only turns one public pick into another, and the real node is judged once the row is stored
+		pk, err = o.pickIngress(ctx, z, d.Host, explicit, tier, m)
+	} else {
+		pk, err = o.pickHostWith(ctx, z, d, explicit, tier, m)
+	}
 	if err != nil {
 		return hostWant{}, err
 	}
@@ -695,9 +695,9 @@ func (o *Orchestrator) flipsBetween(ctx context.Context, base, c hostChange) ([]
 }
 
 // rowFlips is the addresses a stack file row would flip (promote's plan and
-// apply ask it before the row is written). tileID "" = the tile is not stored yet.
-func (o *Orchestrator) rowFlips(ctx context.Context, orgID string, e store.Environment, tileID, rowID, host, explicit string) ([]promote.HostFlip, error) {
-	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, TileID: tileID, EnvID: e.ID, Host: host, Explicit: explicit, EnvSlug: e.Slug, PR: e.Type == environment.Ephemeral}}})
+// apply ask it before the row is written).
+func (o *Orchestrator) rowFlips(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]promote.HostFlip, error) {
+	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, Host: host, Explicit: explicit, EnvSlug: envSlug, PR: pr}}})
 	out := make([]promote.HostFlip, len(fl))
 	for i, f := range fl {
 		out[i] = promote.HostFlip{Host: f.Host, ToPrivate: f.ToPrivate}

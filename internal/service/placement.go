@@ -1503,13 +1503,7 @@ func (o *Orchestrator) IngressFor(ctx context.Context, tileID string) (string, e
 // ingressWith is IngressFor with over, when set, standing in for the
 // stored pick of its scope (what a pick would change).
 func (o *Orchestrator) ingressWith(ctx context.Context, tileID string, over *ingressOver) (string, error) {
-	return o.ingressAt(ctx, ScopeTile, tileID, over)
-}
-
-// ingressAt is ingressWith for the scope kind id (a tile, or an env: the rows
-// of a host that has no tile yet).
-func (o *Orchestrator) ingressAt(ctx context.Context, kind, id string, over *ingressOver) (string, error) {
-	ch, _, err := o.chain(ctx, kind, id)
+	ch, _, err := o.chain(ctx, ScopeTile, tileID)
 	if err != nil {
 		return "", err
 	}
@@ -1537,8 +1531,7 @@ func (o *Orchestrator) ingressAt(ctx context.Context, kind, id string, over *ing
 			}
 		}
 	}
-	envAt := slices.IndexFunc(ch, func(s scopeRef) bool { return s.kind == ScopeEnv })
-	e, err := o.store.Environments.Get(ctx, ch[envAt].id)
+	e, err := o.store.Environments.Get(ctx, ch[1].id)
 	if err != nil {
 		return "", err
 	}

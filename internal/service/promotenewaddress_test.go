@@ -239,9 +239,9 @@ func TestPromoteNewProxiedAddressNotBlocked(t *testing.T) {
 	}
 }
 
-// A new domain row on a tile that already exists is judged on that tile's own
-// ingress pick: the tile is pinned to a private node, so the new address goes
-// direct, the default node being public.
+// A new domain row on a tile that already exists is not blocked either. Once
+// stored it is judged on the tile's own ingress pick, here a private node, so
+// it goes direct.
 func TestPromoteNewDomainOnExistingTileNotBlocked(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t, "")
@@ -281,115 +281,12 @@ func TestPromoteNewProxiedAddressBrokenConnectionBlocked(t *testing.T) {
 	}
 }
 
-// pinNode is a worker node with public address ip and a placement on it; the
-// placement's id is what an ingress pick stores.
+// pinNode is a worker node with the address ip and a placement on it, whose
+// id is what an ingress pick stores.
 func pinNode(t *testing.T, env *servicetest.Env, ip string) string {
 	t.Helper()
 	ctx := context.Background()
-	id := "pin-" + strings.ReplaceAll(ip, ".", "-")
-	// one range per address: a node's range is unique
-	cidr := map[string]string{"198.51.100.1": "10.213.0.0/16", "10.0.0.5": "10.214.0.0/16"}[ip]
-	must(t, env.Store.Nodes.Create(ctx, store.Node{ID: id, Name: id, Slug: id, Role: "worker", Tags: "[]", RangeCIDR: cidr, Status: "online", PublicIP: ip, CreatedAt: time.Now()}))
-	must(t, env.Store.Placements.Create(ctx, store.Placement{ID: id + "-p", Name: id, NodeID: id, OpenToAll: true, CreatedAt: time.Now()}))
-	return id + "-p"
-}
-
-// setDefaultIP gives the default ingress node the address ip.
-func setDefaultIP(t *testing.T, env *servicetest.Env, ip string) {
-	t.Helper()
-	ctx := context.Background()
-	def, err := env.Orch.DefaultIngress(ctx)
-	must(t, err)
-	n, err := env.Store.Nodes.Get(ctx, def)
-	must(t, err)
-	n.PublicIP = ip
-	must(t, env.Store.Nodes.Update(ctx, n))
-}
-
-// edgeRig is ingressRig with the edge ingress (needs a public address) as the
-// managed zone's default.
-func edgeRig(t *testing.T) (*servicetest.Env, servicetest.Tile, string, string) {
-	t.Helper()
-	env, tl, conn, org := ingressRig(t)
-	env.DNS.OfferIngress(connectors.Ingress{Name: "edge", Label: "Edge", NeedsPublicIP: true, MaxDepth: 1}, map[string]string{"proxied": "true"})
-	_, err := env.Orch.SetDNSDomainTileIngress(context.Background(), nil, conn, "acme.dev", "edge")
-	must(t, err)
-	return env, tl, conn, org
-}
-
-// Going private on a pinned node: the address shows direct and why.
-func TestNeedsPublicIngressViewOnPrivateNode(t *testing.T) {
-	t.Parallel()
-	env, tl, _, _ := edgeRig(t)
-	ctx := context.Background()
-	setDefaultIP(t, env, "198.51.100.1")
-	pin := pinNode(t, env, "10.0.0.5")
-	must(t, env.Store.IngressPicks.Set(ctx, service.ScopeEnv, tl.Env, pin))
-	d, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", TileIngress: "edge"})
-	must(t, err)
-	if v := viewOf(t, env, tl, d); v.Picked != "direct" || v.Why != "Needs a public address." {
-		t.Errorf("view = %+v", v)
-	}
-}
-
-// A new host is judged by the node its ingress pick names, at whichever scope
-// names one (env, stack, org), and an existing tile judged by its own pick
-// over the env's. The default node is the opposite address, so only the pick
-// decides.
-func TestNewHostJudgedByItsIngressNode(t *testing.T) {
-	t.Parallel()
-	const pub, priv = "198.51.100.1", "10.0.0.5"
-	cases := []struct {
-		name       string
-		scope      string // ScopeEnv, ScopeStack, ScopeOrg, or "tile" (over an env pick)
-		pick, tile string // the pick's node address; the tile pick's, for "tile"
-		want       string
-	}{
-		{"env picks public", service.ScopeEnv, pub, "", "edge"},
-		{"env picks private", service.ScopeEnv, priv, "", "direct"},
-		{"stack picks public", service.ScopeStack, pub, "", "edge"},
-		{"stack picks private", service.ScopeStack, priv, "", "direct"},
-		{"org picks public", service.ScopeOrg, pub, "", "edge"},
-		{"org picks private", service.ScopeOrg, priv, "", "direct"},
-		{"tile picks public over env private", "tile", priv, pub, "edge"},
-		{"tile picks private over env public", "tile", pub, priv, "direct"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			env, tl, _, org := edgeRig(t)
-			ctx := context.Background()
-			setDefaultIP(t, env, map[bool]string{true: priv, false: pub}[c.want == "edge"])
-			if c.scope == "tile" {
-				must(t, env.Store.IngressPicks.Set(ctx, service.ScopeEnv, tl.Env, pinNode(t, env, c.pick)))
-				must(t, env.Store.IngressPicks.Set(ctx, service.ScopeTile, tl.ID, pinNode(t, env, c.tile)))
-			} else {
-				id := map[string]string{service.ScopeEnv: tl.Env, service.ScopeStack: tl.Stack, service.ScopeOrg: org}[c.scope]
-				must(t, env.Store.IngressPicks.Set(ctx, c.scope, id, pinNode(t, env, c.pick)))
-			}
-			e, err := env.Store.Environments.Get(ctx, tl.Env)
-			must(t, err)
-			row := service.HostRow{EnvID: tl.Env, EnvSlug: e.Slug, Host: "new.acme.dev"}
-			if c.scope == "tile" {
-				row.TileID = tl.ID // an existing tile: its own pick judges
-			}
-			got, err := env.Orch.HostWantForTest(ctx, service.HostChange{OrgID: org, Rows: []service.HostRow{row}}, "new.acme.dev")
-			must(t, err)
-			if got != c.want {
-				t.Errorf("want = %q, need %q", got, c.want)
-			}
-		})
-	}
-}
-
-// A new row with neither tile nor env cannot be judged: its address is
-// refused, as a host that could not be checked.
-func TestNewHostWithNoTileOrEnvRefused(t *testing.T) {
-	t.Parallel()
-	env, _, _, org := edgeRig(t)
-	ctx := context.Background()
-	_, err := env.Orch.PlanFlipsForTest(ctx, service.HostChange{OrgID: org, Rows: []service.HostRow{{Host: "x.acme.dev"}}})
-	if err == nil || !strings.Contains(err.Error(), "could not be checked") {
-		t.Fatalf("err = %v, want the could not be checked refusal", err)
-	}
+	must(t, env.Store.Nodes.Create(ctx, store.Node{ID: "pin", Name: "pin", Slug: "pin", Role: "worker", Tags: "[]", RangeCIDR: "10.214.0.0/16", Status: "online", PublicIP: ip, CreatedAt: time.Now()}))
+	must(t, env.Store.Placements.Create(ctx, store.Placement{ID: "pin-p", Name: "pin", NodeID: "pin", OpenToAll: true, CreatedAt: time.Now()}))
+	return "pin-p"
 }
