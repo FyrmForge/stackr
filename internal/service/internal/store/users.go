@@ -29,6 +29,9 @@ type UserStore interface {
 	GetByEmail(ctx context.Context, email string) (User, error)
 	List(ctx context.Context) ([]User, error)
 	Update(ctx context.Context, u User) error
+	// SetColumn writes one column and updated_at by id. col is a column name
+	// from code, never input.
+	SetColumn(ctx context.Context, id, col string, val any, at time.Time) error
 	Delete(ctx context.Context, id string) error
 }
 
@@ -41,3 +44,8 @@ func (s users) GetByEmail(ctx context.Context, email string) (User, error) {
 }
 
 func (s users) List(ctx context.Context) ([]User, error) { return s.many(ctx, "1 = 1") }
+
+func (s users) SetColumn(ctx context.Context, id, col string, val any, at time.Time) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE "+s.t.name+" SET "+col+" = ?, updated_at = ? WHERE id = ?", val, at, id)
+	return affected(res, err)
+}
