@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -330,19 +331,18 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	}
 	// What this apply builds or tears down stays dirty until a good one: a
 	// failed apply may leave it half built.
-	if s.mesh.dirty == nil {
-		s.mesh.dirty = map[string]interface{ Down() []exits.Step }{}
-	}
+	dirty := map[string]interface{ Down() []exits.Step }{} // kept once the hold is in
+	maps.Copy(dirty, s.mesh.dirty)
 	for _, l := range slices.Concat(prev.Links, links) {
 		same := func(o exits.Link) bool { return reflect.DeepEqual(o, l) }
 		if !slices.ContainsFunc(prev.Links, same) || !slices.ContainsFunc(links, same) {
-			s.mesh.dirty[l.Iface] = l
+			dirty[l.Iface] = l
 		}
 	}
 	for _, v := range slices.Concat(prev.Serves, serves) {
 		same := func(o exits.Serve) bool { return reflect.DeepEqual(o, v) }
 		if !slices.ContainsFunc(prev.Serves, same) || !slices.ContainsFunc(serves, same) {
-			s.mesh.dirty[v.Iface] = v
+			dirty[v.Iface] = v
 		}
 	}
 	// Held until the end of this apply: what it routes anew (all of it on a
@@ -353,7 +353,7 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	for _, l := range spec.Ladders {
 		rl := s.mesh.ladders[l.Subject.PrefBase]
 		if rl == nil || !reflect.DeepEqual(rl.spec, l) ||
-			slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return s.mesh.dirty[r.Iface] != nil }) {
+			slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return dirty[r.Iface] != nil }) {
 			hold.Ladders = append(hold.Ladders, l)
 		}
 	}
@@ -362,7 +362,13 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 			hold.Ladders = append(hold.Ladders, l)
 		}
 	}
-	s.putHold(ctx, hold) // no command when empty
+	// No hold, no change: the old links and rules stay and the next apply tries
+	// again. DOCKER-USER is made here when Docker has not yet, as at boot.
+	// An empty hold runs nothing.
+	if err := s.tryHold(ctx, hold, true); err != nil {
+		return fmt.Errorf("hold forced exit traffic: %w", err)
+	}
+	s.mesh.dirty = dirty
 
 	// Stop what changed or went and clear its rules before links move.
 	for base, rl := range s.mesh.ladders {
@@ -523,15 +529,20 @@ func (s *Server) routed(ctx context.Context, spec *MeshSpec) bool {
 // putHold puts the boot hold in again, for a boot unit that failed. A failure
 // is logged only: stopping here would leave the exits unset.
 func (s *Server) putHold(ctx context.Context, spec *MeshSpec) {
-	if _, err := PutHold(ctx, func(ctx context.Context, stdin, name string, args ...string) error {
+	if err := s.tryHold(ctx, spec, false); err != nil {
+		slog.Error("worker: hold forced exit traffic", "err", err)
+	}
+}
+
+func (s *Server) tryHold(ctx context.Context, spec *MeshSpec, create bool) error {
+	_, err := PutHold(ctx, func(ctx context.Context, stdin, name string, args ...string) error {
 		out, err := s.cfg.Runner.Run(ctx, []byte(stdin), name, args...)
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 		}
 		return nil
-	}, spec, false); err != nil {
-		slog.Error("worker: hold forced exit traffic", "err", err)
-	}
+	}, spec, create)
+	return err
 }
 
 // liftHold takes the boot hold away, jump and chain, so no jump of ours has to

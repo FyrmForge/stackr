@@ -174,3 +174,37 @@ func TestPromoteThatMountsAFailedRestoreStartsNothing(t *testing.T) {
 		t.Errorf("containers created = %d, want none", n)
 	}
 }
+
+// A start reuses the container, with the mount the tile's row has dropped; a
+// deploy makes a new one from the row and is the way out.
+func TestStartOfAContainerStillMountingAFailedRestoreIsRefused(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	old, other := w.tile(t, "old", true), w.tile(t, "other", true)
+	w.fake.Locked(func() {
+		w.fake.Containers[len(w.fake.Containers)-2].State = "exited" // the restore stopped it
+		w.fake.Details["c-old"] = docker.Detail{Mounts: []string{a.Name + " -> /data"}}
+	})
+	queued := time.Now().Add(-time.Hour)
+	w.restored(t, a, job.Failed, queued.Add(time.Minute))
+	ran := func(kind jobs.Kind, id string) error {
+		t.Helper()
+		b, err := json.Marshal(tileJob{TileID: id})
+		must(t, err)
+		return w.orch.handlers()[kind](ctx, &jobs.Run{Job: store.Job{Payload: string(b), CreatedAt: queued}, Log: io.Discard})
+	}
+	for _, kind := range []jobs.Kind{kindStart, kindRestart} {
+		if err := ran(kind, old.ID); err == nil || err.Error() != failedSince {
+			t.Errorf("%s = %v, want the refusal", kind, err)
+		}
+	}
+	if err := ran(kindDeploy, old.ID); err != nil && err.Error() == failedSince {
+		t.Error("the deploy that drops the mount was refused")
+	}
+	// an unreadable server blocks no tile its row does not name
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Inspect": errors.New("daemon down")} })
+	if err := ran(kindStart, other.ID); err != nil && err.Error() == failedSince {
+		t.Error("a tile without the volume was refused")
+	}
+}
