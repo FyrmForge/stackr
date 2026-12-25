@@ -337,6 +337,8 @@ type Orchestrator struct {
 	passwords pwTries
 	// shells are the node shell tickets in memory (nodeshell_ticket.go).
 	shells shellTickets
+	// shellLive are the node shells this panel holds open (nodeshell.go).
+	shellLive shellSet
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).
 	restartPending sync.Map
 	db             *sqlx.DB
@@ -1341,6 +1343,14 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.resumePGUpgrades(ctx)
 	orch.resumePGExt(ctx)
 	orch.redeployRestored(ctx)
+	if err := orch.reconcileShells(ctx); err != nil { // before the panel serves
+		slog.Warn("node shells: boot reconcile skipped", "err", err.Error())
+	}
+	orch.detach(context.Background(), func(c context.Context) { // node shell helpers a dead panel left behind
+		if ctl, err := orch.controllerID(c); err == nil {
+			orch.sweepShells(c, ctl)
+		}
+	})
 	orch.detach(context.Background(), orch.sweepBoot) // disk helpers a dead panel left behind
 	// Tracked like the rollover steps: Close waits for it, stopNodes cancels it.
 	orch.startAlerts()
