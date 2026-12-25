@@ -17,13 +17,25 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
+// statusWord is the word the drawer draws (Word, Was) and the stream compares:
+// the status word, plus "/paused" while a cron holds its schedule. Empty when
+// there is no word, so the drawer sends no was.
+func statusWord(st service.TileStatus) string {
+	if st.Word == "" {
+		return ""
+	}
+	if st.Paused {
+		return st.Word + "/paused"
+	}
+	return st.Word
+}
+
 // LiveEvery is how often an open drawer's stream reads the tile again (the
 // canvas stream's pace: a read asks Docker).
 var LiveEvery = 3 * time.Second
 
 // GET …/-/tiles/:tile/live[?tab=status]: the open drawer's one stream (the
-// drawer frame holds the connection: a browser keeps about six per origin,
-// and the canvas and a job slot already hold two). One event per region:
+// drawer frame holds the connection). One event per region:
 // every region once at connect, then only when its markup changes. The
 // header's are "actions" (the buttons) and "held" (the chip of closed
 // addresses; both come with the first read, so a hold that began between
@@ -37,7 +49,7 @@ func (h *handler) Live(c *echo.Context) error {
 	v := ui.View{Kind: t.Kind, Name: t.Name, Base: b, ReadOnly: !can(c, "tile.write"), Rebuild: service.Rebuildable(t)}
 	sent := map[string]stream.HTML{}
 	var last time.Time
-	var word string
+	word := c.QueryParam("was") // the word the drawer drew: a change since then is sent at once
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
 		if time.Since(last) < LiveEvery {
 			return nil, nil
@@ -57,10 +69,7 @@ func (h *handler) Live(c *echo.Context) error {
 		v.Status, v.Stopped, v.Paused = st.Word, st.Word == "stopped", st.Paused
 		v.Held = h.orch.HeldCount(t.ID)
 		regions, order := map[string]templ.Component{"actions": ui.LiveActions(v), "held": ui.LiveHeld(v)}, []string{"actions", "held"}
-		w := st.Word
-		if st.Paused {
-			w += "/paused"
-		}
+		w := statusWord(st)
 		if word != "" && w != word {
 			out = append(out, stream.Msg{Name: "word", Body: stream.HTML(w)})
 		}

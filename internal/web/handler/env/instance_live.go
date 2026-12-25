@@ -28,7 +28,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	s, by := scope(c), middleware.Principal(c)
 	canAdd := can(c, s, "placement.write")
 	envURL := render.EnvURL(c)
-	v := instance.View{Base: envURL + "/-/instances/" + s.Tile.Slug, ReadOnly: !can(c, s, "tile.write")}
+	v := instance.View{Name: s.Tile.Name, Base: envURL + "/-/instances/" + s.Tile.Slug, ReadOnly: !can(c, s, "tile.write")}
 	overview := instance.Tab(c.QueryParam("tab")) == instance.Tabs[0]
 	m, _, err := h.orch.InstanceSlices(c.Request().Context(), s.Tile.ID)
 	if err != nil {
@@ -48,7 +48,8 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	sent := map[string]stream.HTML{}
 	fails := map[string]int{}
 	var last time.Time
-	var word, busy string
+	word := c.QueryParam("was") // the word the drawer drew: a change since then is sent at once
+	var busy string
 	var busySeen bool
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
 		if time.Since(last) < LiveEvery {

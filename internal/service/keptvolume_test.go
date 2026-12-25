@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -131,5 +134,47 @@ func TestKeptVolumeReviewedPlanShapeIsUnchanged(t *testing.T) {
 	sum := sha256.Sum256(raw)
 	if got := hex.EncodeToString(sum[:]); got != "7cd62e7deb9793b64844dc018863f636db8b861083763755ca83347c65ac2101" {
 		t.Errorf("reviewed plan digest = %s\n%s", got, raw)
+	}
+}
+
+// A move does not carry a kept volume, so one taken back while it runs would
+// come up empty on the other server.
+func TestKeptVolumeNotTakenBackDuringAMove(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	kept := keptVolume(t, w.st, w.env, "old")
+	m := store.EnvMove{ID: "mv1", EnvID: w.env, Format: store.EnvMoveLegacy, Phase: "starting", StartedAt: time.Now().UTC()}
+	must(t, w.st.Moves.Create(ctx, m))
+	scope := volume.Scope{Kind: "env", ID: w.env}
+	if _, _, err := w.orch.volumes.Declare(ctx, scope, "old", nil); err == nil || !strings.Contains(err.Error(), "while the environment moves") {
+		t.Fatalf("declare during the move = %v", err)
+	}
+	if v, err := w.st.Volumes.Get(ctx, kept.ID); err != nil || v.OrphanedAt == nil {
+		t.Fatalf("volume = %+v, %v; want it still kept", v, err)
+	}
+	m.Phase = "done"
+	must(t, w.st.Moves.Update(ctx, m))
+	if _, adopted, err := w.orch.volumes.Declare(ctx, scope, "old", nil); err != nil || !adopted {
+		t.Fatalf("after the move: adopted %v, %v", adopted, err)
+	}
+}
+
+func TestDeleteKeptVolumeSaysWhyItFailed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	kept := keptVolume(t, w.st, w.env, "old")
+	for want, cause := range map[string]error{
+		"A container still uses old.":        cerrdefs.ErrConflict,
+		"The server of old does not answer.": docker.ErrUnreachable,
+	} {
+		w.fake.Err = map[string]error{"RemoveVolume": cause}
+		if _, err := w.orch.DeleteVolume(ctx, kept.ID, false); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("delete = %v, want %q", err, want)
+		}
+		if _, err := w.st.Volumes.Get(ctx, kept.ID); err != nil {
+			t.Errorf("row after a failed delete: %v", err)
+		}
 	}
 }

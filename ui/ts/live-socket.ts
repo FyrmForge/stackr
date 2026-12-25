@@ -1,7 +1,7 @@
-// Browser side of the shared live socket (/-/live/ui?v=1). htmx.createEventSource
-// hands out one LiveSource per stream url. Streams whose path is listed in
-// <body data-live-ws> ride one WebSocket; every other url gets a native
-// EventSource. The classes take everything outside through Env, so the tests
+// Browser side of the shared live sockets (/-/live/ui?v=1, and /-/live/logs?v=1
+// for log views). htmx.createEventSource hands out one LiveSource per stream
+// url. Streams whose path is listed in <body data-live-ws> ride a socket; every
+// other url gets a native EventSource. The classes take everything outside through Env, so the tests
 // drive them with a fake socket and a fake clock. The bootstrap at the bottom
 // only runs in a browser.
 
@@ -79,26 +79,35 @@ function stamped(env: Env, key: string): boolean {
   }
 }
 
-// One per page: the socket, the fallback state and the one reload or bar a page may ask for.
+// Log views have their own socket, so a flood of lines never queues behind the page's state.
+const LOGS_PATH = "/logs/stream";
+const LINGER_MS = 5000;
+
+// One per page: the sockets, the fallback state and the one reload or bar a page may ask for.
 export class Live {
   env: Env;
   socketUrl: string;
+  logsUrl: string;
   conn: Conn | null = null;
+  logs: Conn | null = null;
   asked: string | null = null; // the path a reload or the bar was asked for: it asks nothing more of that sort
-  native = false; // the socket gave up: real EventSources from now on
+  native = false; // the ui socket gave up: real EventSources from now on
+  logsNative = false; // the logs socket gave up: log views are real EventSources from now on
 
-  constructor(env: Env, socketUrl: string) {
+  constructor(env: Env, socketUrl: string, logsUrl = socketUrl.replace("/-/live/ui", "/-/live/logs")) {
     this.env = env;
     this.socketUrl = socketUrl;
+    this.logsUrl = logsUrl;
   }
 
   create(url: string): Native {
     const path = new URL(url, "http://local").pathname;
     const rides = this.env.liveWs().split(/\s+/).some((p) => p !== "" && path.endsWith(p));
-    if (this.native || !rides) return this.env.native(url);
-    if (!this.conn) this.conn = new Conn(this, this.socketUrl);
-    const s = new LiveSource(this.conn, url);
-    this.conn.add(s);
+    const logs = path.endsWith(LOGS_PATH);
+    if (!rides || this.native || (logs && this.logsNative)) return this.env.native(url);
+    const c = logs ? (this.logs ??= new Conn(this, this.logsUrl, true)) : (this.conn ??= new Conn(this, this.socketUrl));
+    const s = new LiveSource(c, url);
+    c.add(s);
     return s;
   }
 
@@ -114,17 +123,25 @@ export class Live {
     if (this.asked === null || this.asked === this.env.path) return;
     this.asked = null;
     this.env.bar(false);
-    if (this.conn?.stopped) this.askReload(); // nothing is live here either
+    // nothing is live here either; log views that went native do not count
+    if (this.conn?.stopped || (this.logs?.stopped && !this.logsNative)) this.askReload();
   }
 
   // signed out: reload at once, busy or not, the server sends the login page
   login(): void {
     this.conn?.stop();
+    this.logs?.stop();
     this.env.reload();
   }
 
   // the socket failed five times in a row before it ever opened
   fallback(conn: Conn): void {
+    if (conn.isLogs) {
+      // only the log views go native: the page itself is fine, so no reload
+      this.logsNative = true;
+      conn.toNative();
+      return;
+    }
     if (!this.env.busy() && !stamped(this.env, "live-fallback:" + this.env.path)) {
       conn.stop();
       this.env.reload();
@@ -137,12 +154,15 @@ export class Live {
   // bfcache restore: the socket is gone, connect at once
   resume(): void {
     this.conn?.resume();
+    this.logs?.resume();
   }
 }
 
 export class Conn {
   live: Live;
   url: string;
+  isLogs: boolean; // the logs socket: closes itself when its last view goes
+  idle: unknown = null; // the linger timer of the logs socket
   sources: LiveSource[] = [];
   route = new Map<number, LiveSource>(); // current subscription id to its stream
   nextId = 1;
@@ -154,14 +174,17 @@ export class Conn {
   wait = 500;
   heard = false; // a message came on this connection: the backoff may reset
   probing = false; // a panel check is out
+  yes = false; // a panel check said yes: one more failed connect must say it again
   timer: unknown = null;
 
-  constructor(live: Live, url: string) {
+  constructor(live: Live, url: string, isLogs = false) {
     this.live = live;
     this.url = url;
+    this.isLogs = isLogs;
   }
 
   add(s: LiveSource): void {
+    this.clearIdle();
     if (this.stopped) {
       // made after the socket gave up: one error, once the caller has the object, and no retry
       s.done = true;
@@ -198,11 +221,13 @@ export class Conn {
   onOpen(): void {
     this.open = true;
     this.fails = 0;
+    this.yes = false;
     for (const s of this.sources.slice()) if (!s.done) s.subscribe();
   }
 
   forgetSource(s: LiveSource): void {
     this.sources = this.sources.filter((x) => x !== s);
+    if (this.isLogs && !this.stopped && this.sources.length === 0) this.linger();
   }
 
   onMessage(raw: string): void {
@@ -241,18 +266,23 @@ export class Conn {
     this.timer = this.live.env.setTimeout(() => this.connect(), backoff(this, this.live.env));
   }
 
-  // Five failures in a row: does the panel answer? Yes means the socket is the problem
-  // (fallback). No, or no answer, means the panel is down: keep retrying, ask at the next failure.
+  // Five failures in a row: does the panel answer? Two yeses with a failed connect between
+  // mean the socket is the problem (fallback). No, or no answer, means the panel is down: keep
+  // retrying, ask at the next failure.
   probe(): void {
     this.probing = true;
     const g = this.gen;
     const answer = (ok: boolean) => {
       this.probing = false;
       if (g === this.gen && !this.open && !this.stopped) {
-        if (ok) this.live.fallback(this);
+        // a yes only proves the sockets are blocked when a connect fails after it
+        if (!ok) this.yes = false;
+        else if (this.yes) this.live.fallback(this);
+        else this.yes = true;
         return;
       }
       // a stale answer: a failure since then has no answer of its own yet
+      this.yes = false;
       if (this.fails >= 5 && this.sock === null && !this.stopped) this.probe();
     };
     this.live.env.alive().then(answer, () => answer(false));
@@ -267,10 +297,32 @@ export class Conn {
     this.timer = null;
   }
 
+  clearIdle(): void {
+    if (this.idle !== null) this.live.env.clearTimeout(this.idle);
+    this.idle = null;
+  }
+
+  // no view left: close after a while, so a view opened again soon reuses the socket
+  linger(): void {
+    this.clearIdle();
+    this.idle = this.live.env.setTimeout(() => this.park(), LINGER_MS);
+  }
+
+  // close with a normal close; nothing hears an error and nothing reconnects
+  park(): void {
+    this.clear();
+    this.clearIdle();
+    const s = this.sock;
+    this.sock = null;
+    this.open = false;
+    if (s) s.close();
+  }
+
   // give up the socket; the streams stay as they are
   shut(): void {
     this.stopped = true;
     this.clear();
+    this.clearIdle();
     const s = this.sock;
     this.sock = null;
     this.open = false;

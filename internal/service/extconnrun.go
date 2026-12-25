@@ -672,7 +672,12 @@ func (o *Orchestrator) CallInstall(ctx context.Context, installID, method, path 
 
 // ConnectorLogs follows the log of an install's container on its node, in
 // docker.StreamLogs' line format. tail is how many past lines come first.
-func (o *Orchestrator) ConnectorLogs(ctx context.Context, installID string, tail int) (<-chan string, func(), error) {
+func (o *Orchestrator) ConnectorLogs(
+	ctx context.Context,
+	installID string,
+	tail int,
+	since func(container string) time.Time, // as in FollowLogsSince; may be nil
+) (<-chan string, func(), error) {
 	in, err := o.extconn.Get(ctx, installID)
 	if err != nil {
 		return nil, nil, err
@@ -692,7 +697,7 @@ func (o *Orchestrator) ConnectorLogs(ctx context.Context, installID string, tail
 	if pick < 0 {
 		return nil, nil, errs.Conflictf("%s has no container.", in.Label)
 	}
-	return o.docker.StreamLogs(WithNode(ctx, in.NodeID), cs[pick].ID, tail)
+	return o.docker.StreamLogs(logsSince(WithNode(ctx, in.NodeID), cs[pick].ID, since), cs[pick].ID, tail)
 }
 
 // removeStrayConnectors removes the containers of install id (every id when

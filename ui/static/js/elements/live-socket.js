@@ -18,25 +18,31 @@ function stamped(env, key) {
         return true;
     }
 }
+const LOGS_PATH = "/logs/stream";
+const LINGER_MS = 5000;
 export class Live {
     env;
     socketUrl;
+    logsUrl;
     conn = null;
+    logs = null;
     asked = null;
     native = false;
-    constructor(env, socketUrl) {
+    logsNative = false;
+    constructor(env, socketUrl, logsUrl = socketUrl.replace("/-/live/ui", "/-/live/logs")) {
         this.env = env;
         this.socketUrl = socketUrl;
+        this.logsUrl = logsUrl;
     }
     create(url) {
         const path = new URL(url, "http://local").pathname;
         const rides = this.env.liveWs().split(/\s+/).some((p) => p !== "" && path.endsWith(p));
-        if (this.native || !rides)
+        const logs = path.endsWith(LOGS_PATH);
+        if (!rides || this.native || (logs && this.logsNative))
             return this.env.native(url);
-        if (!this.conn)
-            this.conn = new Conn(this, this.socketUrl);
-        const s = new LiveSource(this.conn, url);
-        this.conn.add(s);
+        const c = logs ? (this.logs ??= new Conn(this, this.logsUrl, true)) : (this.conn ??= new Conn(this, this.socketUrl));
+        const s = new LiveSource(c, url);
+        c.add(s);
         return s;
     }
     askReload() {
@@ -53,14 +59,20 @@ export class Live {
             return;
         this.asked = null;
         this.env.bar(false);
-        if (this.conn?.stopped)
+        if (this.conn?.stopped || (this.logs?.stopped && !this.logsNative))
             this.askReload();
     }
     login() {
         this.conn?.stop();
+        this.logs?.stop();
         this.env.reload();
     }
     fallback(conn) {
+        if (conn.isLogs) {
+            this.logsNative = true;
+            conn.toNative();
+            return;
+        }
         if (!this.env.busy() && !stamped(this.env, "live-fallback:" + this.env.path)) {
             conn.stop();
             this.env.reload();
@@ -71,11 +83,14 @@ export class Live {
     }
     resume() {
         this.conn?.resume();
+        this.logs?.resume();
     }
 }
 export class Conn {
     live;
     url;
+    isLogs;
+    idle = null;
     sources = [];
     route = new Map();
     nextId = 1;
@@ -87,12 +102,15 @@ export class Conn {
     wait = 500;
     heard = false;
     probing = false;
+    yes = false;
     timer = null;
-    constructor(live, url) {
+    constructor(live, url, isLogs = false) {
         this.live = live;
         this.url = url;
+        this.isLogs = isLogs;
     }
     add(s) {
+        this.clearIdle();
         if (this.stopped) {
             s.done = true;
             this.live.env.setTimeout(() => {
@@ -131,12 +149,15 @@ export class Conn {
     onOpen() {
         this.open = true;
         this.fails = 0;
+        this.yes = false;
         for (const s of this.sources.slice())
             if (!s.done)
                 s.subscribe();
     }
     forgetSource(s) {
         this.sources = this.sources.filter((x) => x !== s);
+        if (this.isLogs && !this.stopped && this.sources.length === 0)
+            this.linger();
     }
     onMessage(raw) {
         if (!this.heard) {
@@ -188,10 +209,15 @@ export class Conn {
         const answer = (ok) => {
             this.probing = false;
             if (g === this.gen && !this.open && !this.stopped) {
-                if (ok)
+                if (!ok)
+                    this.yes = false;
+                else if (this.yes)
                     this.live.fallback(this);
+                else
+                    this.yes = true;
                 return;
             }
+            this.yes = false;
             if (this.fails >= 5 && this.sock === null && !this.stopped)
                 this.probe();
         };
@@ -206,9 +232,28 @@ export class Conn {
             this.live.env.clearTimeout(this.timer);
         this.timer = null;
     }
+    clearIdle() {
+        if (this.idle !== null)
+            this.live.env.clearTimeout(this.idle);
+        this.idle = null;
+    }
+    linger() {
+        this.clearIdle();
+        this.idle = this.live.env.setTimeout(() => this.park(), LINGER_MS);
+    }
+    park() {
+        this.clear();
+        this.clearIdle();
+        const s = this.sock;
+        this.sock = null;
+        this.open = false;
+        if (s)
+            s.close();
+    }
     shut() {
         this.stopped = true;
         this.clear();
+        this.clearIdle();
         const s = this.sock;
         this.sock = null;
         this.open = false;

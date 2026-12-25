@@ -644,7 +644,7 @@ func TestInstanceLiveStream(t *testing.T) {
 	pg := operated(t, s)
 	d := "/acme/shop/dev/-/instances/" + pg.Slug
 	page := s.Do(t, "GET", d, nil).Body.String()
-	if !strings.Contains(page, `sse-connect="`+d+`/live?tab=slices"`) {
+	if !strings.Contains(page, `sse-connect="`+d+`/live?tab=slices&amp;was=none"`) {
 		t.Fatalf("the overview does not open the live stream:\n%s", page)
 	}
 	for _, region := range []string{"pooler", "members", "failover", "sync", "overview", "slices"} {

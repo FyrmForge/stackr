@@ -29,6 +29,9 @@ templ Traffic(v TrafficView) {
 						<label for="default-exit" class="label">Default exit</label>
 						<select id="default-exit" name="node" class="input">
 							<option value="" selected?={ d.Exit == "" }>Each node's own uplink</option>
+							if d.ExitGone != "" {
+								<option value={ d.Exit } selected>{ d.ExitGone + " (gone)" }</option>
+							}
 							for _, n := range d.ExitNodes {
 								<option value={ n.Value } selected?={ n.Value == d.Exit }>{ n.Label }</option>
 							}

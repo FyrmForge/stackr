@@ -276,10 +276,7 @@ func (o *Orchestrator) closeLegacyMove(ctx context.Context, id string) error {
 // legacyMoveProblem words an old row for the admin: the env, the server it is
 // on now and the phase. The stop is named only when the phase shows it.
 func (o *Orchestrator) legacyMoveProblem(ctx context.Context, m EnvMove) string {
-	label := o.envLabel(ctx, m.EnvID)
-	if label == "" {
-		label = m.EnvID
-	}
+	label := o.scopePath(ctx, ScopeEnv, m.EnvID)
 	nodeID := m.FromNode
 	if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil {
 		nodeID = e.NodeID

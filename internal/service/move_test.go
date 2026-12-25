@@ -174,7 +174,7 @@ func TestMoveLegacyProblemNamesEnvServerAndStop(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: no problem for the old move", c.phase)
 		}
-		for _, want := range []string{n.orch.envLabel(ctx, n.dev.ID), n.orch.nodeName(ctx, n.ctl.ID), c.phase, c.want} {
+		for _, want := range []string{n.orch.scopePath(ctx, ScopeEnv, n.dev.ID), n.orch.nodeName(ctx, n.ctl.ID), c.phase, c.want} {
 			if !strings.Contains(p.Message, want) {
 				t.Errorf("%s: problem %q lacks %q", c.phase, p.Message, want)
 			}

@@ -181,6 +181,9 @@ func holdScript(spec *MeshSpec) string {
 	}
 	var sources []string
 	for _, l := range spec.Ladders {
+		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
+			continue // may use the own line: nothing to leak
+		}
 		for _, src := range l.Subject.Sources {
 			// one bad range would fail the whole restore
 			if p, err := netip.ParsePrefix(src); err == nil && p.Addr().Is4() {

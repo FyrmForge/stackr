@@ -40,6 +40,13 @@ class LogPane extends HTMLElement {
     this.setAttribute("state", STATE[e.type]);
   };
 
+  // the stream says what follows does not continue the rows here (a new container,
+  // a trimmed run log): empty the pane. Follow stays as the reader left it.
+  private onReset = (): void => {
+    this.lines()?.replaceChildren();
+    this.pinned = 0; // the emptied pane sits at the top: not a scroll up
+  };
+
   private onScroll = (): void => {
     const l = this.lines();
     if (!l || !this.follow || l.scrollTop >= this.pinned - 4) return; // only a scroll up stops follow
@@ -56,6 +63,7 @@ class LogPane extends HTMLElement {
     this.addEventListener("input", this.onInput);
     this.addEventListener("change", this.onInput);
     for (const t of Object.keys(STATE)) this.addEventListener(t, this.onState);
+    this.addEventListener("sse:reset", this.onReset);
 
     const lines = this.lines();
     if (!lines) return;
@@ -75,6 +83,7 @@ class LogPane extends HTMLElement {
     this.removeEventListener("input", this.onInput);
     this.removeEventListener("change", this.onInput);
     for (const t of Object.keys(STATE)) this.removeEventListener(t, this.onState);
+    this.removeEventListener("sse:reset", this.onReset);
     this.lines()?.removeEventListener("scroll", this.onScroll);
   }
 

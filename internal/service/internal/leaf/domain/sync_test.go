@@ -528,3 +528,62 @@ func TestSyncNothingBuiltKeepsLanes(t *testing.T) {
 		}
 	})
 }
+
+// A dropped lane's push can still be running when the fresh build is pushed.
+// The fresh push waits for it, so the old config never lands last.
+func TestDroppedLaneOldPushEndsFirst(t *testing.T) {
+	release := make(chan struct{})
+	oldStarted := make(chan struct{})
+	freshStarted := make(chan struct{})
+	var mu sync.Mutex
+	var events []string
+	fresh := false
+	s := &domain.Syncer{
+		BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+			cfg := `1`
+			if fresh {
+				cfg = `2`
+			}
+			return map[string]json.RawMessage{"w": json.RawMessage(cfg)}, nil
+		},
+		PushNode: func(_ context.Context, _ string, c json.RawMessage) error {
+			mu.Lock()
+			events = append(events, "start "+string(c))
+			mu.Unlock()
+			switch string(c) {
+			case `1`:
+				close(oldStarted)
+				<-release
+			case `2`:
+				close(freshStarted)
+			}
+			mu.Lock()
+			events = append(events, "end "+string(c))
+			mu.Unlock()
+			return nil
+		},
+		Soft: func(string) bool { return true },
+	}
+	ctx := context.Background()
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-oldStarted
+	s.Drop("w")
+	fresh = true
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-freshStarted: // the fresh push ran while the old one was in flight
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	s.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	want := "[start 1 end 1 start 2 end 2]"
+	if got := fmt.Sprint(events); got != want {
+		t.Fatalf("pushes %s, want %s", got, want)
+	}
+}

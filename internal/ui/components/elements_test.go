@@ -92,7 +92,7 @@ var contract = map[string][]string{
 		"--y",
 	},
 	"local-time": {`"fmt"`, `"zone"`, "time[datetime]", "dataset.tz", `"since"`},
-	"log-pane":   {`"level"`, `"search"`, "[data-lines]"},
+	"log-pane":   {`"level"`, `"search"`, "[data-lines]", `"sse:reset"`},
 	"side-drawer": {
 		`"drawer-closed"`,
 		`"open"`,

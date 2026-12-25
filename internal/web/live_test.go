@@ -303,14 +303,16 @@ func TestLiveSocketOffWithSSE(t *testing.T) {
 	acme := env.Org(t, "acme")
 	owner := env.User(t, "owner@acme.test", false)
 	env.Member(t, acme, owner, "owner")
-	req := httptest.NewRequest(http.MethodGet, "/-/live/ui?v=1", nil)
-	req.Header.Set("Upgrade", "websocket")
-	req.Header.Set("Connection", "Upgrade")
-	req.AddCookie(&http.Cookie{Name: env.Orch.Sessions().CookieName(), Value: env.Session(t, owner)})
-	rec := httptest.NewRecorder()
-	srv.Echo().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("status %d, want 404 with STACKR_LIVE=sse", rec.Code)
+	for _, path := range []string{"/-/live/ui?v=1", "/-/live/logs?v=1"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Connection", "Upgrade")
+		req.AddCookie(&http.Cookie{Name: env.Orch.Sessions().CookieName(), Value: env.Session(t, owner)})
+		rec := httptest.NewRecorder()
+		srv.Echo().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404 with STACKR_LIVE=sse", path, rec.Code)
+		}
 	}
 }
 

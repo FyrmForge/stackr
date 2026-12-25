@@ -71,6 +71,11 @@ const kinds = {
         { name: "update", prefix: false, body: "html" },
         { name: "end", prefix: false, body: "end" },
     ],
+    "logs": [
+        { name: "line", prefix: false, body: "html" },
+        { name: "reset", prefix: false, body: "trigger" },
+        { name: "end", prefix: false, body: "end" },
+    ],
     "metrics": [
         { name: "points", prefix: false, body: "json", shape: { or: [{ or: ["null", { map: { or: ["null", { list: { fields: [["t", "string", false], ["v", "number", false]] } }] } }] }, { fields: [["tile", { or: ["null", { map: { or: ["null", { list: { fields: [["t", "string", false], ["v", "number", false]] } }] } }] }, false], ["replicas", { or: ["null", { map: { or: ["null", { map: { or: ["null", { list: { fields: [["t", "string", false], ["v", "number", false]] } }] } }] } }] }, false]] }] } },
     ],

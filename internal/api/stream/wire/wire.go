@@ -13,7 +13,7 @@ import (
 // Kind names a family of streams a socket can carry.
 type Kind string
 
-// The kinds of the UI streams.
+// The kinds of the UI streams, and Logs, which has a socket of its own.
 const (
 	Canvas   Kind = "canvas"
 	Flip     Kind = "flip"
@@ -25,6 +25,7 @@ const (
 	Job      Kind = "job"
 	Move     Kind = "move"
 	Metrics  Kind = "metrics"
+	Logs     Kind = "logs"
 )
 
 // Body classes of an event.
@@ -62,6 +63,7 @@ var contracts = map[Kind]Contract{
 	Job:      job,
 	Move:     move,
 	Metrics:  metrics,
+	Logs:     logs,
 }
 
 // For returns the contract of kind, if it has one.

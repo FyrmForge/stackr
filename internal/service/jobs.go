@@ -269,6 +269,37 @@ func withOwed(payload string, owed []string) string {
 	return string(b)
 }
 
+// restoreRunning refuses a deploy that would mount a volume in the middle of
+// its unpack: a restore running without the tile's lock started before the
+// tile got the mount.
+func (o *Orchestrator) restoreRunning(ctx context.Context, tileID string) error {
+	running, err := o.jobRows.List(ctx, job.Running)
+	if err != nil {
+		return err
+	}
+	for _, j := range running {
+		if j.Kind != string(kindRestore) || slices.Contains(j.LockSet, tileID) {
+			continue
+		}
+		var p restoreJob
+		if err := json.Unmarshal([]byte(j.Payload), &p); err != nil {
+			return err
+		}
+		v, err := o.volumes.Get(ctx, p.TargetVolumeID)
+		if err != nil {
+			return err
+		}
+		ts, err := o.mounters(ctx, v)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(tileIDs(ts), tileID) {
+			return errs.Refusedf("%s is being restored. Deploy again when it is done.", v.Slug)
+		}
+	}
+	return nil
+}
+
 // handlers names the node each job kind runs on:
 //
 //   - deploy, promote, env-sync, run, restart, stop, start and delete work
@@ -289,6 +320,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			}
 			r.Job.Payload = withLeftOut(r.Job.Payload, nil) // a parked job runs again: no stale note
 			if err := o.restoresRefused(ctx, p.TileID, p.Restores); err != nil {
+				return err
+			}
+			if err := o.restoreRunning(ctx, p.TileID); err != nil {
 				return err
 			}
 			ctx, err := o.withTileNode(ctx, p.TileID)

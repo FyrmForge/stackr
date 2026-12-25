@@ -392,58 +392,17 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	}
 	defer release()
 	ctx := g.Context()
-	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200)
+	feed := render.NewLogFeed(c.Request().Header.Get("Last-Event-ID"))
+	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200, feed.Since)
 	if err != nil {
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
-	out, done := make(chan stream.HTML), make(chan struct{})
-	go func() {
-		defer close(out)
-		tick := time.NewTicker(stream.Heartbeat)
-		defer tick.Stop()
-		for {
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					return
-				}
-				b, err := render.Event(ctx, comp.LogLine(xLogLine(l)))
-				if err != nil {
-					return
-				}
-				select {
-				case out <- b:
-				case <-done:
-					return
-				}
-			case <-tick.C:
-				// on the heartbeat the right is read again: the log ends with it
-				g.Ask()
-			case <-done:
-				return
-			}
-		}
-	}()
-	return stream.Lines(c, out, func() {
+	done := make(chan struct{})
+	// on the heartbeat the right is read again: the log ends with it
+	return stream.LinesID(c, feed.Rows(ctx, lines, done, g.Ask), func() {
 		close(done)
 		stop()
-	})
-}
-
-// xLogLine splits docker's stream mark and RFC 3339 timestamp off a line.
-func xLogLine(l string) comp.LogLineView {
-	rest := l
-	for _, s := range []string{"O ", "E "} {
-		if r, ok := strings.CutPrefix(l, s); ok {
-			rest = r
-		}
-	}
-	if ts, msg, ok := strings.Cut(rest, " "); ok {
-		if at, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			return comp.NewLogLine(at, msg)
-		}
-	}
-	return comp.NewLogLine(time.Time{}, l)
+	}, feed.Reset(), render.LogGap)
 }
 
 // GET <base>/live[?tab=status]: the open drawer's stream. "word" when what
@@ -539,7 +498,7 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 	} {
 		site.GET(l.path, h.xDrawer, l.gate)
 		stream.GET(site, l.path+"/live", wire.Drawer, h.xLive, l.gate)
-		site.GET(l.path+"/logs/stream", h.xLogStream, l.gate)
+		stream.GET(site, l.path+"/logs/stream", wire.Logs, h.xLogStream, l.gate)
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)
 		site.POST(l.path+"/remove", h.xRemove, l.gate)

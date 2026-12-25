@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -528,6 +529,14 @@ func (o *Orchestrator) backupVolumeTo(ctx context.Context, r *jobs.Run, p backup
 			}
 		}
 	}
+	// The mode or the mounts may have changed since the job was queued.
+	stops, err := o.stopLocks(ctx, v.ID, method, sp.Mode)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(stops, func(id string) bool { return !slices.Contains(r.Job.LockSet, id) }) {
+		return "", errs.Conflictf("The apps or backup mode of %s changed while this waited, so nothing was touched. Run it again.", v.Slug)
+	}
 	_, err = o.backup.Backup(ctx, sub, sp, r.Log)
 	if sp.Dest.Kind == "local" {
 		return "", err
@@ -619,8 +628,9 @@ type lockedRestore struct {
 
 // restoreHolders are the tiles that hold v now: by their rows, and by the
 // containers on its node that really mount it (a row can drop a mount before
-// the container is replaced). Any read error ends the restore.
-func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume) ([]store.Tile, error) {
+// the container is replaced). Any read error ends the restore, and so does a
+// leftover run of a tile in locked: nothing here stops it.
+func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locked []string) ([]store.Tile, error) {
 	ts, err := o.holderRows(ctx, v)
 	if err != nil {
 		return nil, err
@@ -636,8 +646,10 @@ func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume) ([]st
 	}
 	for _, c := range cs {
 		id := c.Labels[tile.LabelTile]
+		replica := c.Labels[tile.LabelRole] == "replica"
+		known := slices.ContainsFunc(ts, func(t store.Tile) bool { return t.ID == id })
 		switch {
-		case id == "" || slices.ContainsFunc(ts, func(t store.Tile) bool { return t.ID == id }):
+		case id == "" || known && replica:
 			continue
 		case c.State != "running" && c.State != "restarting" && c.State != "paused":
 			continue
@@ -659,7 +671,12 @@ func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume) ([]st
 		if err != nil {
 			return nil, err
 		}
-		ts = append(ts, t)
+		if !replica && slices.Contains(locked, id) {
+			return nil, errs.Conflictf("A run of %s still uses %s. Stop it, then restore again.", t.Slug, v.Slug)
+		}
+		if !known {
+			ts = append(ts, t)
+		}
 	}
 	return ts, nil
 }
@@ -675,7 +692,7 @@ func (o *Orchestrator) lockHolders(
 	late bool, // stopped is what the flow will stop
 	stopped []store.Tile,
 ) ([]store.Tile, error) {
-	holders, err := o.restoreHolders(ctx, v)
+	holders, err := o.restoreHolders(ctx, v, r.Job.LockSet)
 	if err != nil {
 		return nil, err
 	}
@@ -718,6 +735,19 @@ func (o *Orchestrator) lockHolders(
 	// Past Swap the new job, which covers this one, cannot cancel it.
 	if err := r.Swap(); err != nil {
 		return nil, err
+	}
+	// A newer restore of this volume redoes it: queued again, this one would
+	// replace it and leave the older data.
+	queued, err := o.jobRows.List(ctx, job.Queued)
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range queued {
+		var other restoreJob
+		if j.Kind == string(kindRestore) && j.CreatedAt.After(r.Job.CreatedAt) && slices.Contains(j.LockSet, "volume:"+v.ID) &&
+			json.Unmarshal([]byte(j.Payload), &other) == nil && other.TargetVolumeID == v.ID {
+			return nil, jobs.ErrSuperseded
+		}
 	}
 	actx := store.WithActor(context.WithoutCancel(ctx), r.Job.ActorID, r.Job.ActorKeyID)
 	j, err := o.enqueue(actx, kindRestore, lockedRestore{p, true}, append(slices.Clone(r.Job.LockSet), missing...)...)

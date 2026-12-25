@@ -74,7 +74,7 @@ function world() {
     bars: 0,
     unbars: 0,
     busy: false,
-    liveWs: "/-/events /connectors/live",
+    liveWs: "/-/events /connectors/live /logs/stream",
     answer: true as true | false | "hold" | "reject", // what the panel check says
     asks: 0,
     holds: [] as Array<(v: boolean) => void>,
@@ -450,7 +450,7 @@ test("five failed connects: one reload; the next page gives native EventSources,
   const w = world();
   const first = new Live(page(w), URL);
   first.create(SRC);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -464,7 +464,7 @@ test("five failed connects: one reload; the next page gives native EventSources,
   const got: string[] = [];
   src.onopen = () => opens++;
   src.addEventListener("graph", (e: any) => got.push(e.data));
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -486,7 +486,7 @@ test("five failed connects while busy: no reload, native EventSources at once", 
   w.busy = true;
   const live = new Live(page(w), URL);
   live.create(SRC);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     last(w).drop();
     await tick();
     run(w, 4000);
@@ -522,6 +522,67 @@ test("panel check that rejects counts as no", async () => {
   w.answer = "reject";
   await fiveDown(w, new Live(page(w), URL));
   assert.deepEqual([w.reloads, w.natives.length, w.asks], [0, 0, 1]);
+});
+
+// n failures in a row on whatever socket was made last, the clock moving on after each
+async function drops(w: World, n: number) {
+  for (let i = 0; i < n; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+}
+
+test("a panel yes alone is not fallback: the next connect succeeds, nothing reloads, streams resubscribe", async () => {
+  for (const busy of [false, true]) {
+    const w = world();
+    w.busy = busy;
+    const src: any = new Live(page(w), URL).create(SRC);
+    await drops(w, 5);
+    assert.deepEqual([w.reloads, w.natives.length], [0, 0], `busy ${busy}: after the yes`);
+    last(w).up();
+    last(w).frame(open(1));
+    assert.equal(subs(last(w)).length, 1, `busy ${busy}: resubscribed`);
+    assert.equal(src.readyState, 1);
+    assert.deepEqual([w.reloads, w.natives.length], [0, 0], `busy ${busy}: after the connect`);
+  }
+});
+
+test("the panel answers yes but sockets keep failing: the second yes falls back, ui and logs sockets", async () => {
+  const w = world();
+  w.busy = true;
+  const live = new Live(page(w), URL);
+  const ui: any = live.create(SRC);
+  await drops(w, 5);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0], "one yes is not enough");
+  await drops(w, 1);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 1], "the second yes falls back");
+  assert.equal(ui.readyState, 0);
+
+  const lw = world();
+  const live2 = new Live(page(lw), URL);
+  const ui2: any = live2.create(SRC);
+  lw.sockets[0].up();
+  lw.sockets[0].frame(open(1));
+  const logs: any = live2.create(LOG);
+  await drops(lw, 5);
+  assert.equal(lw.natives.length, 0, "logs: one yes is not enough");
+  await drops(lw, 1);
+  assert.equal(lw.natives.length, 1, "logs: the second yes falls back");
+  assert.equal(logs.readyState, 0);
+  assert.equal(ui2.readyState, 1, "the ui socket is untouched");
+  assert.equal(lw.reloads, 0);
+});
+
+test("yes, a failed connect, no, yes: no fallback yet", async () => {
+  const w = world();
+  const src: any = new Live(page(w), URL).create(SRC);
+  await drops(w, 5);
+  w.answer = false;
+  await drops(w, 1);
+  w.answer = true;
+  await drops(w, 1);
+  assert.deepEqual([w.reloads, w.natives.length, src.readyState], [0, 0, 0]);
 });
 
 test("while the panel check runs, a further failure starts no second check", async () => {
@@ -780,4 +841,141 @@ test("the server refused the socket under a form: the next page reloads once", (
   live.moved();
   live.moved();
   assert.deepEqual([w.reloads, w.unbars], [1, 1]);
+});
+
+const LOG = "/acme/tile/-/logs/stream?container=c1";
+const logLine = (id: number, data: string, extra: object = {}) => ({ op: "event", id, kind: "logs", event: "line", data, ...extra });
+
+test("log urls ride their own socket, the rest stay on the ui socket", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  live.create(LOG);
+  assert.deepEqual(w.sockets.map((s) => s.url), [URL, "wss://stackr.test/-/live/logs?v=1"]);
+  w.sockets[0].up();
+  w.sockets[1].up();
+  assert.deepEqual(subs(w.sockets[0]).map((m) => m.url), [SRC]);
+  assert.deepEqual(subs(w.sockets[1]).map((m) => m.url), [LOG]);
+});
+
+test("the logs socket closes 5 s after its last stream went: a normal close, no error, no reconnect", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const src: any = live.create(LOG);
+  let errors = 0;
+  src.onerror = () => errors++;
+  const s = last(w);
+  s.up();
+  s.frame(open(1, "logs"));
+  src.close();
+  assert.deepEqual(s.sent.at(-1), { op: "unsub", id: 1 });
+  run(w, 4999);
+  assert.equal(s.closed, false, "still open at 4.999 s");
+  run(w, 1);
+  assert.equal(s.closed, true);
+  s.drop(1000);
+  assert.equal(errors, 0);
+  assert.equal(w.sockets.length, 1, "no reconnect");
+  assert.equal(w.timers.length, 0);
+});
+
+test("a log view added within the 5 s reuses the logs socket and keeps it open", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const first: any = live.create(LOG);
+  const s = last(w);
+  s.up();
+  s.frame(open(1, "logs"));
+  first.close();
+  run(w, 3000);
+  live.create(LOG);
+  assert.equal(w.sockets.length, 1, "the same socket");
+  assert.equal(subs(s).length, 2);
+  run(w, 5000);
+  assert.equal(s.closed, false, "a view is on it, so it stays open");
+});
+
+test("a log view after the linger closed the socket opens a fresh one", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const src: any = live.create(LOG);
+  last(w).up();
+  src.close();
+  run(w, 5000);
+  live.create(LOG);
+  assert.equal(w.sockets.length, 2);
+  assert.equal(w.sockets[1].url, "wss://stackr.test/-/live/logs?v=1");
+});
+
+test("a logs resubscribe carries the last id seen", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(LOG);
+  const s = last(w);
+  s.up();
+  s.frame(open(1, "logs"));
+  s.frame(logLine(1, "<div>a</div>", { last: "c1|5|1" }));
+  s.drop();
+  run(w, 500);
+  last(w).up();
+  assert.equal(subs(last(w))[0].last, "c1|5|1");
+});
+
+test("five failed logs connects: no reload while the ui socket is fine, the log views go native", async () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const ui: any = live.create(SRC);
+  w.sockets[0].up();
+  w.sockets[0].frame(open(1));
+  const logs: any = live.create(LOG);
+  for (let i = 0; i < 6; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.equal(w.reloads, 0);
+  assert.equal(w.sockets[0].closed, false, "the ui socket is untouched");
+  assert.equal(ui.readyState, 1);
+  assert.equal(w.natives.length, 1, "the logs view became a native EventSource");
+  assert.equal(logs.readyState, 0);
+  live.create(LOG);
+  assert.equal(w.natives.length, 2, "later log views are native too");
+  assert.equal(w.reloads, 0);
+});
+
+test("login stops both sockets and reloads once", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  live.create(LOG);
+  w.sockets[0].up();
+  w.sockets[1].up();
+  w.sockets[1].frame(open(1, "logs"));
+  w.sockets[1].frame(closed(1, 401));
+  assert.deepEqual([w.sockets[0].closed, w.sockets[1].closed, w.reloads], [true, true, 1]);
+});
+
+test("a refused logs socket stops the log views and leaves the ui socket open", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const ui: any = live.create(SRC);
+  live.create(LOG);
+  w.sockets[0].up();
+  w.sockets[0].frame(open(1));
+  w.sockets[1].up();
+  w.sockets[1].drop(1008);
+  assert.equal(w.sockets[0].closed, false);
+  assert.equal(ui.readyState, 1);
+  assert.equal(w.reloads, 1);
+});
+
+test("bfcache restore: both sockets are connected again", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  live.create(LOG);
+  w.sockets[0].up();
+  w.sockets[1].up();
+  live.resume();
+  assert.deepEqual(w.sockets.map((s) => s.closed), [true, true, false, false]);
 });

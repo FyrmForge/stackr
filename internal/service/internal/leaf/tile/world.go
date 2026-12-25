@@ -1308,7 +1308,11 @@ func (l *Leaf) quiesce(ctx context.Context, ts []store.Tile, all bool) (resume f
 		var failed []error
 		var names []string
 		for _, c := range done {
-			if err := l.docker.Start(context.WithoutCancel(ctx), c.ID); err != nil {
+			// a server that never answers must not keep the job's locks
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			err := l.docker.Start(sctx, c.ID)
+			cancel()
+			if err != nil {
 				failed = append(failed, fmt.Errorf("starting %s: %w", c.ID, err))
 				if n := slug(c); !slices.Contains(names, n) {
 					names = append(names, n)

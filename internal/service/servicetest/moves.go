@@ -109,6 +109,22 @@ func (e *Env) StoppedTile(id string) {
 	})
 }
 
+// TileState sets the state of the tile's one replica (added the first time),
+// so the tile's status word reads that state.
+func (e *Env) TileState(id, state string) {
+	e.Docker.Locked(func() {
+		for i := range e.Docker.Containers {
+			if e.Docker.Containers[i].Labels[tile.LabelTile] == id {
+				e.Docker.Containers[i].State = state
+				return
+			}
+		}
+		e.Docker.Containers = append(e.Docker.Containers, docker.Container{
+			ID: id, State: state, Labels: map[string]string{tile.LabelTile: id, tile.LabelRole: "replica"},
+		})
+	})
+}
+
 // CompletedMoveArchive records a cleaned move and its backup for presentation tests.
 func (e *Env) CompletedMoveArchive(t *testing.T, orgID, envID string) (moveID, runID string) {
 	t.Helper()

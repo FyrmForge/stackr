@@ -989,7 +989,8 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 	}
 	note := strings.Join(notes, "\n")
 	var first Job
-	for _, t := range deployOrder(ts) {
+	order := deployOrder(ts)
+	for i, t := range order {
 		j, err := o.deployAfter(ctx, t.ID, note, slices.Clone(queued))
 		var down *NodeDownError
 		switch {
@@ -1000,15 +1001,22 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		case first.ID == "":
 			first = j
 		}
+		lost := false
 		for _, d := range dumps[t.ID] {
 			dj, err := o.queueRestore(ctx, d.run, d.v, d.v, hold...)
 			if err != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", d.v.Slug, err))
+				lost = true
 				continue
 			}
 			queued = append(queued, dj.ID)
 		}
 		delete(dumps, t.ID)
+		if lost {
+			// a later deploy would not know to wait for this dump
+			o.rebuildProblem(ctx, envID, order[i+1:], nil, true)
+			break
+		}
 	}
 	for _, ds := range dumps {
 		for _, d := range ds {
@@ -1032,8 +1040,19 @@ func (o *Orchestrator) rebuildProblem(ctx context.Context, envID string, ts []st
 	if queueFailed {
 		why = append(why, "A restore could not be queued.")
 	}
-	o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning,
-		fmt.Sprintf("Not started: %s. %s Restore the volumes, then deploy.", strings.Join(apps, ", "), strings.Join(why, " ")))
+	msg := strings.Join(why, " ") + " Restore the volumes, then deploy."
+	if len(apps) > 0 {
+		msg = "Not started in " + o.scopePath(ctx, ScopeEnv, envID) + ": " + strings.Join(apps, ", ") + ". " + msg
+	}
+	o.rebuildFailed(ctx, envID, msg)
+}
+
+// rebuildFailed opens the env's problem anew: a dismissed one must not hide
+// the next failure.
+func (o *Orchestrator) rebuildFailed(ctx context.Context, envID, msg string) {
+	key := "alert.rebuildfailed." + envID
+	o.clearProblem(ctx, key)
+	o.openProblem(ctx, key, SevWarning, msg)
 }
 
 // auditEnvRestoreFailed is the row a refused deploy leaves when its restore failed.
@@ -1070,10 +1089,10 @@ func (o *Orchestrator) restoresRefused(ctx context.Context, tileID string, resto
 			app = t.Slug
 		}
 		envID := o.tileEnvID(ctx, tileID)
-		msg := fmt.Sprintf("%s was not started. The restore of %s %s. Restore the volume, then deploy.", app, vol, what)
-		o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, msg)
+		problem := fmt.Sprintf("%s in %s was not started. The restore of %s %s. Restore the volume, then deploy.", app, o.scopePath(ctx, ScopeEnv, envID), vol, what)
+		o.rebuildFailed(ctx, envID, problem)
 		_ = o.noted(ctx, nil, auditEnvRestoreFailed, "env", envID, "restore failed: "+vol+"; "+app+" not started")
-		return errs.Refusedf("%s", msg)
+		return errs.Refusedf("%s was not started. The restore of %s %s. Restore the volume, then deploy.", app, vol, what)
 	}
 	return nil
 }
