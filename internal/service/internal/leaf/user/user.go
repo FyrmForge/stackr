@@ -155,7 +155,7 @@ func (l *Leaf) SetPassword(ctx context.Context, id, next string) error {
 // SetHash is SetPassword with the password already hashed (HashPassword),
 // for a caller that hashes before its transaction.
 func (l *Leaf) SetHash(ctx context.Context, id, hash string) error {
-	if err := l.update(ctx, id, func(u *store.User) { u.PasswordHash = hash }); err != nil {
+	if err := l.users.SetColumn(ctx, id, "password_hash", hash, time.Now().UTC()); err != nil {
 		return err
 	}
 	return l.sessions.DeleteBySubjectID(ctx, id)
@@ -218,7 +218,7 @@ func (l *Leaf) SetTheme(ctx context.Context, id, theme string) error {
 	if !slices.Contains(Themes, theme) {
 		return errs.Invalidf("theme", "must be system, light or dark")
 	}
-	return l.update(ctx, id, func(u *store.User) { u.Theme = theme })
+	return l.users.SetColumn(ctx, id, "theme", theme, time.Now().UTC())
 }
 
 // SetTimeZone is the zone the user reads times in, empty for the browser's.
@@ -229,7 +229,7 @@ func (l *Leaf) SetTimeZone(ctx context.Context, id, zone string) error {
 			return errs.Invalidf("time_zone", "unknown time zone %s", zone)
 		}
 	}
-	return l.update(ctx, id, func(u *store.User) { u.TimeZone = zone })
+	return l.users.SetColumn(ctx, id, "time_zone", zone, time.Now().UTC())
 }
 
 // Authenticate checks the password of an active user.
@@ -430,24 +430,24 @@ func (l *Leaf) DeleteKey(ctx context.Context, keyID string) error {
 // "loses powers" rule.
 func (l *Leaf) SetActive(ctx context.Context, id string, active bool) error {
 	if !active {
-		return l.losePowers(ctx, id, func(u *store.User) { u.Active = false })
+		return l.losePowers(ctx, id, "active", false)
 	}
-	return l.update(ctx, id, func(u *store.User) { u.Active = true })
+	return l.users.SetColumn(ctx, id, "active", true, time.Now().UTC())
 }
 
 // SetAdmin grants or takes the stackr admin role. Taking it goes through the
 // one "loses powers" rule.
 func (l *Leaf) SetAdmin(ctx context.Context, id string, admin bool) error {
 	if !admin {
-		return l.losePowers(ctx, id, func(u *store.User) { u.Role = "user" })
+		return l.losePowers(ctx, id, "role", "user")
 	}
-	return l.update(ctx, id, func(u *store.User) { u.Role = "admin" })
+	return l.users.SetColumn(ctx, id, "role", "admin", time.Now().UTC())
 }
 
 // losePowers is B16: one rule for demote and disable. The install's last
 // active admin cannot lose its powers (nobody could give them back); anyone
 // else gets the change and every session and key closed.
-func (l *Leaf) losePowers(ctx context.Context, id string, change func(*store.User)) error {
+func (l *Leaf) losePowers(ctx context.Context, id, col string, val any) error {
 	u, err := l.users.Get(ctx, id)
 	if err != nil {
 		return err
@@ -467,22 +467,10 @@ func (l *Leaf) losePowers(ctx context.Context, id string, change func(*store.Use
 			return errs.Conflictf("the last stackr admin cannot be demoted or disabled")
 		}
 	}
-	change(&u)
-	u.UpdatedAt = time.Now().UTC()
-	if err := l.users.Update(ctx, u); err != nil {
+	if err := l.users.SetColumn(ctx, id, col, val, time.Now().UTC()); err != nil {
 		return err
 	}
 	return l.CloseAccess(ctx, id, "")
-}
-
-func (l *Leaf) update(ctx context.Context, id string, f func(*store.User)) error {
-	u, err := l.users.Get(ctx, id)
-	if err != nil {
-		return err
-	}
-	f(&u)
-	u.UpdatedAt = time.Now().UTC()
-	return l.users.Update(ctx, u)
 }
 
 // CloseAccess is the one revoke function (B16): it ends every session of
