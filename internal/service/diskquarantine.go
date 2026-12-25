@@ -486,10 +486,29 @@ func (o *Orchestrator) memberDiskDown(ctx context.Context, m InstanceMember) boo
 	return err == nil && slices.ContainsFunc(fs, func(f store.DiskFolder) bool { return f.Name == m.Volume })
 }
 
-// meshGate refuses to start anything of a forced env on a node where its
-// rules never landed: it would use the node's own line.
+// meshGate refuses to start a forced env on a node whose rules for it are not
+// known to be set: it would use the node's own line. One sync is tried first.
 func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID string) error {
-	if o.mesh == nil || !o.mesh.Unruled(nodeID, e.Subnet) {
+	// A new env has no subnet until its first deploy makes the network; the
+	// check right before the container start reads the env again by then.
+	if _, ok := envPref(e.Subnet); !ok {
+		return nil
+	}
+	if o.mesh == nil {
+		return nil
+	}
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	forced, err := o.mesh.Forced(ctx, e, n)
+	if err != nil || !forced || o.mesh.Ruled(nodeID, e.Subnet) {
+		return err
+	}
+	if err := o.mesh.Ensure(ctx, nodeID); err != nil {
+		slog.Warn("mesh: ensure at the gate", "node", nodeID, "err", err)
+	}
+	if o.mesh.Ruled(nodeID, e.Subnet) {
 		return nil
 	}
 	return errs.Refusedf("%s must use another server's internet, but its network rules could not be set on %s. Nothing was started. Try again when the server is healthy.", e.Slug, o.nodeName(ctx, nodeID))
@@ -535,7 +554,7 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 				return errs.Refusedf("The disk on %s has failed and this database keeps data on it. Check the disk first.", o.nodeName(ctx, node))
 			}
 			e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
-			if err != nil {
+			if err != nil || node != e.NodeID { // the plan rules an env only on its own node
 				return err
 			}
 			return o.meshGate(ctx, e, node)

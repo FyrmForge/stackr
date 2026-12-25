@@ -140,8 +140,8 @@ func (o *Orchestrator) kickMesh() {
 
 // ensureMesh pushes the mesh to the node in ctx before containers start on
 // it, so their traffic never leaves by the wrong uplink. meshNodes decides
-// whether a lone controller takes a push. A failure is logged here; runGateEnv
-// then refuses a forced env whose rules never landed (meshSvc.Unruled).
+// whether a lone controller takes a push. A failure is logged here; the gate
+// (meshGate) then refuses a forced env whose rules are not known to be set.
 func (o *Orchestrator) ensureMesh(ctx context.Context) {
 	if o.mesh == nil {
 		return
