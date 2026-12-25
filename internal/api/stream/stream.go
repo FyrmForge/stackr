@@ -57,7 +57,10 @@ var (
 // Stop ends every open stream at its next poll. The server calls it on
 // shutdown, which otherwise waits its whole timeout on the browsers
 // holding one open.
-func Stop() { stopOnce.Do(func() { close(stopping) }) }
+func Stop() {
+	stopOnce.Do(func() { close(stopping) })
+	cancelSockets()
+}
 
 func stopped() bool {
 	select {
@@ -78,6 +81,11 @@ func start(c *echo.Context) {
 	h.Set(echo.HeaderCacheControl, "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	c.Response().WriteHeader(http.StatusOK)
+	if s := sinkOf(c); s != nil {
+		kind, _ := KindOf(c)
+		s.open(kind)
+		return
+	}
 	flush(c)
 }
 
@@ -95,6 +103,9 @@ func event(c *echo.Context, name string, v any) error { return eventID(c, name, 
 // eventID is event with an SSE id: line, so a reconnecting client sends it
 // back as Last-Event-ID.
 func eventID(c *echo.Context, name, id string, v any) error {
+	if s := sinkOf(c); s != nil {
+		return s.event(name, id, v)
+	}
 	b, err := json.Marshal(v)
 	if h, ok := v.(HTML); ok {
 		b, err = []byte(dataLines.Replace(string(h))), nil
@@ -116,10 +127,17 @@ func eventID(c *echo.Context, name, id string, v any) error {
 // event shaped like the API's error body (error, status, code), since the
 // 200 is long sent.
 func failed(c *echo.Context, err error) error {
+	if s := sinkOf(c); s != nil {
+		s.fail("stream: failed", "kind", s.kind, "err", err)
+		return nil
+	}
 	return event(c, "error", map[string]any{"error": err.Error(), "status": http.StatusInternalServerError, "code": "internal"})
 }
 
 func ping(c *echo.Context) error {
+	if sinkOf(c) != nil {
+		return nil // the socket has its own
+	}
 	if _, err := io.WriteString(c.Response(), ": ping\n\n"); err != nil {
 		return err
 	}
@@ -234,8 +252,20 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 	cutWrites(c, g)
 	tick := time.NewTicker(Heartbeat)
 	defer tick.Stop()
+	// A cancelled request lets go of the source at once; a deadline does not.
+	// A socket's subscription ends by that alone, not by the process channel.
+	req := c.Request().Context()
+	left, quit := req.Done(), stopping
+	if sinkOf(c) != nil {
+		quit = nil
+	}
 	for {
 		select {
+		case <-left:
+			if errors.Is(req.Err(), context.Canceled) {
+				return nil
+			}
+			left = nil
 		case l, ok := <-lines:
 			if !g.Live() {
 				return nil
@@ -252,7 +282,7 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 			}
 		case <-g.Context().Done():
 			return nil
-		case <-stopping:
+		case <-quit:
 			return nil
 		}
 	}
