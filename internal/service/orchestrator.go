@@ -565,6 +565,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return nil, err
 	}
 	cfg.DataDir = abs
+	if cfg.Metrics == nil {
+		cfg.Metrics = &metrics.Memory{}
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, err
 	}
