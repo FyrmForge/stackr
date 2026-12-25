@@ -62,6 +62,7 @@ Settings keys:
 - Cleanup: `cleanup_enabled`, `cleanup_schedule`, `registry_cleanup_schedule`, `registry_keep`, `orphans_enabled`, `orphans_schedule`.
 - Panel backup: `panel_backup_enabled`, `panel_backup_schedule`, `panel_backup_keep`, `panel_backup_dest` (a destination name).
 - Observe: `observe_enabled`, `observe_metrics_retention`, `observe_min_free`, `observe_logs_enabled`, `observe_logs_retention`, `observe_logs_max_size`, `observe_max_memory`, `observe_access_query`, `observe_access_ip`, `observe_access_headers`.
+- Node shell: `node_shell` (off by default). `true` lets server admins open a root shell on every node, so the plan waits for approval. The password prompt does not make root safe from a stolen admin login.
 - Alerts: `alert_webhook_url`, `heartbeat_url` (refs).
 
 The `server_config_*` knobs are the binding itself. Set them with `stkr server bind`, never in the file. `stkr knobs` lists every knob with its default.
