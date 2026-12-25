@@ -61,7 +61,8 @@ func (d *Client) StreamLogs(ctx context.Context, id string, tail int) (<-chan st
 		_ = outW.CloseWithError(err)
 		_ = errW.CloseWithError(err)
 	}()
-	ch := make(chan string, 64)
+	// a line can be 1 MiB: a follower that stops reading must not hold 64 of them
+	ch := make(chan string, 8)
 	var wg sync.WaitGroup
 	done := make(chan struct{})
 	scan := func(r io.Reader, mark string) {

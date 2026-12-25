@@ -439,10 +439,13 @@ export class LiveSource {
         this.onopen?.({ type: "open" });
     }
     event(f) {
+        const fns = this.listeners.get(f.event) ?? [];
+        if (fns.length === 0)
+            return;
         if (typeof f.last === "string")
             this.last = f.last;
         const e = { type: f.event, data: f.data, lastEventId: this.last ?? "" };
-        for (const fn of this.listeners.get(e.type) ?? [])
+        for (const fn of fns)
             fn(e);
     }
     closed(status) {

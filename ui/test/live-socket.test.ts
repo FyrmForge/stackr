@@ -396,9 +396,23 @@ test("a frame for a closed id and a frame of an older generation are ignored", (
 
 test("last is sent on resubscribe, and only once one was seen", () => {
   const w = world();
-  const { s } = opened(w);
+  const { src, s } = opened(w);
+  src.addEventListener("graph", () => {});
   assert.equal("last" in subs(s)[0], false);
   s.frame(ev(1, "graph", "a", { last: "e7" }));
+  s.drop();
+  run(w, 500);
+  const s2 = last(w);
+  s2.up();
+  assert.equal(subs(s2)[0].last, "e7");
+});
+
+test("an event nobody listens for does not move last: a reconnect does not skip what the tab never showed", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  src.addEventListener("graph", () => {});
+  s.frame(ev(1, "graph", "a", { last: "e7" }));
+  s.frame(ev(1, "traffic", "b", { last: "e8" }));
   s.drop();
   run(w, 500);
   const s2 = last(w);
@@ -877,7 +891,8 @@ test("a log view after the linger closed the socket opens a fresh one", () => {
 test("a logs resubscribe carries the last id seen", () => {
   const w = world();
   const live = new Live(page(w), URL);
-  live.create(LOG);
+  const src: any = live.create(LOG);
+  src.addEventListener("line", () => {});
   const s = last(w);
   s.up();
   s.frame(open(1, "logs"));

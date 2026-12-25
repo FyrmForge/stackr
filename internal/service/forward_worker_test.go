@@ -300,8 +300,10 @@ func TestDialTileNodeDownAndCancel(t *testing.T) {
 func TestDialTileCallerDeadline(t *testing.T) {
 	t.Parallel()
 	r := newWrig(t, echoServer(t))
-	hang := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, q *http.Request) { <-q.Context().Done() }))
+	stop := make(chan struct{}) // the server does not always notice that the client left
+	hang := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
 	t.Cleanup(hang.Close)
+	t.Cleanup(func() { close(stop) }) // runs before hang.Close, which waits for the handler
 	r.useWorker(hang)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()

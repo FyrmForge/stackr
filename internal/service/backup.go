@@ -396,7 +396,7 @@ func (o *Orchestrator) queueRestore(ctx context.Context, runID string, src, dst 
 	lock = append(lock, tileIDs(mounting)...)
 	// A container keeps a mount its row dropped. The job reads again and
 	// refuses a holder it does not lock, so a failed read here only logs.
-	if hs, err := o.restoreHolders(ctx, dst, nil); err != nil {
+	if hs, err := o.restoreHolders(ctx, dst, nil, false); err != nil {
 		slog.Warn("restore: could not read who holds the volume", "volume", dst.Slug, "err", err)
 	} else {
 		lock = append(lock, tileIDs(hs)...)
@@ -629,8 +629,9 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 // restoreHolders are the tiles that hold v now: by their rows, and by the
 // containers on its node that really mount it (a row can drop a mount before
 // the container is replaced). Any read error ends the restore, and so does a
-// leftover run of a tile in locked: nothing here stops it.
-func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locked []string) ([]store.Tile, error) {
+// leftover run of a tile in locked: nothing here stops it. stopped counts the
+// containers that are not running too: a start would run them again.
+func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locked []string, stopped bool) ([]store.Tile, error) {
 	ts, err := o.holderRows(ctx, v)
 	if err != nil {
 		return nil, err
@@ -651,7 +652,7 @@ func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locke
 		switch {
 		case id == "" || known && replica:
 			continue
-		case c.State != "running" && c.State != "restarting" && c.State != "paused":
+		case !stopped && c.State != "running" && c.State != "restarting" && c.State != "paused":
 			continue
 		}
 		det, err := o.docker.Inspect(nctx, c.ID)
@@ -692,7 +693,7 @@ func (o *Orchestrator) lockHolders(
 	late bool, // stopped is what the flow will stop
 	stopped []store.Tile,
 ) ([]store.Tile, error) {
-	holders, err := o.restoreHolders(ctx, v, r.Job.LockSet)
+	holders, err := o.restoreHolders(ctx, v, r.Job.LockSet, false)
 	if err != nil {
 		return nil, err
 	}

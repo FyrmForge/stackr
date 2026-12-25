@@ -120,6 +120,7 @@ type mux struct {
 	answers  int // held open and closed frames
 	subs     map[uint64]*sub
 	flushing bool // the log flusher: started by the first log sub
+	waiting  *sub // the log sub first in line for room, see flushRows
 }
 
 func newMux(conn FrameConn, e *echo.Echo, handshake *http.Request, kinds func(wire.Kind) bool) *mux {

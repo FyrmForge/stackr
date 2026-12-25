@@ -47,6 +47,8 @@ g.htmx = {
     return { readyState: 1, close() {}, addEventListener() {} };
   },
 };
+// main.js runs a 15 s sweep: no timer, so node exits when the tests do
+(globalThis as { setInterval?: unknown }).setInterval = () => 0;
 await import("../static/js/main.js");
 
 const fire = (name: string, target: unknown) => handlers[name].forEach((f) => f({ target }));

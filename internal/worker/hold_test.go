@@ -610,3 +610,51 @@ func TestFreshApplyHoldsNewEnv(t *testing.T) {
 	}
 	wantHeld(t, run, spy, "10.213.1.0/24 10.213.2.0/24")
 }
+
+// An apply that cannot put its hold in changes nothing, and leaves nothing to
+// clean up.
+func TestApplyMeshStopsWithoutHold(t *testing.T) {
+	ctx := context.Background()
+	for _, broken := range []string{"iptables-restore", "-I DOCKER-USER 1 -j STACKR-EXITHOLD"} {
+		s, run, spy := applied(t, forcedSpec("nx"))
+		s.cfg.Runner = failOn{spy, broken}
+		if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err == nil {
+			t.Fatalf("%s: apply did not fail", broken)
+		}
+		for _, c := range run.calls {
+			if strings.HasPrefix(c, "ip ") || strings.HasPrefix(c, "wg ") || strings.HasPrefix(c, "iptables -t") {
+				t.Errorf("%s: changed without a hold: %s", broken, c)
+			}
+		}
+		// nothing touched, so no hold is needed and none can fail it
+		if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+			t.Fatalf("%s: %v", broken, err)
+		}
+		if run.count(exits.Iface("ny"))+run.count("table 1002") != 0 {
+			t.Errorf("%s: cleaned up what was never built: %q", broken, run.calls)
+		}
+	}
+}
+
+// noUserChain is a box where Docker has not made DOCKER-USER yet.
+type noUserChain struct {
+	Runner
+	made bool
+}
+
+func (n *noUserChain) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	out, err := n.Runner.Run(ctx, in, name, args...)
+	n.made = n.made || slices.Contains(args, "-N") && slices.Contains(args, "DOCKER-USER")
+	if !n.made && slices.Contains(args, "-I") && slices.Contains(args, "DOCKER-USER") {
+		return nil, errors.New("no chain")
+	}
+	return out, err
+}
+
+func TestApplyMeshMakesUserChain(t *testing.T) {
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	s.cfg.Runner = &noUserChain{Runner: run}
+	if err := s.ApplyMesh(context.Background(), forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+}

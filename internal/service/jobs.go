@@ -269,6 +269,14 @@ func withOwed(payload string, owed []string) string {
 	return string(b)
 }
 
+// reuseGate is the gate of a start or restart of t's containers as they are.
+func (o *Orchestrator) reuseGate(ctx context.Context, t Tile) error {
+	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, true); err != nil {
+		return err
+	}
+	return o.runGateTile(ctx, t.ID)
+}
+
 // handlers names the node each job kind runs on:
 //
 //   - deploy, promote, env-sync, run, restart, stop, start and delete work
@@ -423,7 +431,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(withRanFirst(ctx, r.Job.CreatedAt), t.ID); err != nil {
+				if err := o.reuseGate(withRanFirst(ctx, r.Job.CreatedAt), t); err != nil {
 					return err
 				}
 				if err := o.container.Restart(ctx, t, r.Log); err != nil {
@@ -447,7 +455,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(withRanFirst(ctx, r.Job.CreatedAt), t.ID); err != nil {
+				if err := o.reuseGate(withRanFirst(ctx, r.Job.CreatedAt), t); err != nil {
 					return err
 				}
 				if err := o.container.Start(ctx, t, r.Log); err != nil {

@@ -418,7 +418,7 @@ func (o *Orchestrator) runPGUpgrade(ctx context.Context, r *jobs.Run, p pgUpgrad
 		return errs.Conflictf("there is no change to postgres %d to run; start one again", p.To)
 	}
 	u.st = st
-	return u.run(ctx)
+	return u.run(withRanFirst(ctx, r.Job.CreatedAt))
 }
 
 // helper runs one step of the helper image to its end and returns its output.
@@ -612,6 +612,10 @@ func (u *pgupRun) candidate(ctx context.Context) (Tile, error) { return u.o.tile
 
 func (u *pgupRun) stop(ctx context.Context) error {
 	if err := u.buildImages(ctx); err != nil { // before anything is stopped
+		return err
+	}
+	// the data it would convert: not what a restore left part way
+	if err := u.o.runGateTile(ctx, u.t.ID); err != nil {
 		return err
 	}
 	if !u.o.tileRunning(ctx, u.t) {

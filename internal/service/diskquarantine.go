@@ -507,7 +507,7 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 	if err != nil {
 		return err
 	}
-	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID); err != nil {
+	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, false); err != nil {
 		return err
 	}
 	// an operated primary that failed over runs on its member's node, on the
@@ -561,7 +561,7 @@ func gatedSwap(swap func() error, gate func() error) func() error {
 
 // runGateEnv is runGateTile for every tile of the env at once.
 func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
-	if err := o.restoreGate(ctx, envID, ""); err != nil {
+	if err := o.restoreGate(ctx, envID, "", false); err != nil {
 		return err
 	}
 	return o.envGate(ctx, envID)
@@ -569,7 +569,9 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 
 // restoreGate refuses to start tileID ("" = any tile of the env) on a volume
 // restoreRefusal refuses. Only env volumes: a tile mounts no other kind.
-func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string) error {
+// reused is a start or restart: it runs the container as it is, with the
+// mounts it has, so the containers are asked too.
+func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, reused bool) error {
 	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
 	if err != nil {
 		return err
@@ -588,6 +590,13 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string) er
 		}
 		if err != nil {
 			return err
+		}
+		if reused { // unreadable: the rows' answer stands
+			if hs, err := o.restoreHolders(ctx, v, nil, true); err != nil {
+				slog.Warn("restore: could not read who holds the volume", "volume", v.Slug, "err", err)
+			} else {
+				ts = hs
+			}
 		}
 		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
 			return refusal

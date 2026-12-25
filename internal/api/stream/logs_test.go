@@ -147,16 +147,158 @@ func TestLogsStalledReaderAndQuietView(t *testing.T) {
 			t.Fatalf("held %d frames, %d bytes", ev, b)
 		}
 		src["quiet"] <- Line{HTML: "q;"}
-		time.Sleep(100 * time.Millisecond)
-		synctest.Wait()
-		// everything queued before the quiet line's flush is at most the queue
-		for i := range maxEvents + 1 {
+		// the loud view keeps producing while the reader reads, so the quiet
+		// line has to come behind the loud batch in line, not after a stop
+		for range 4 * maxEvents {
+			for range 50 {
+				src["loud"] <- Line{HTML: big}
+			}
 			if g := p.recv(t); g.ID == 2 {
 				return
-			} else if i == maxEvents {
-				t.Fatal("the quiet view's line never came")
 			}
 		}
+		t.Fatal("the quiet view's line never came")
+	})
+}
+
+// slowRead lets 20 ms pass and reads at most one frame: a reader that frees
+// room a frame at a time.
+func slowRead(t *testing.T, p *pipe) (got, bool) {
+	time.Sleep(150 * time.Millisecond)
+	synctest.Wait()
+	select {
+	case b := <-p.out:
+		var g got
+		if err := json.Unmarshal(b, &g); err != nil {
+			t.Fatal(err)
+		}
+		return g, true
+	default:
+		return got{}, false
+	}
+}
+
+// A slow reader must not keep a big batch from the room it waits for: small
+// views that flood the socket queue behind it.
+func TestLogsBigBatchNotStarved(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		src, stopped := sources("big", "s1", "s2", "s3")
+		p, m, _ := dial(t, logPanel(allow, src, stopped), nil)
+		for i, n := range []string{"big", "s1", "s2", "s3"} {
+			p.sub(t, i+1, "/t/logs?n="+n)
+			p.want(t, fmt.Sprintf("open %d logs", i+1))
+		}
+		row := HTML(strings.Repeat("y", 1<<10) + ";")
+		bigRow := HTML(strings.Repeat("x", 60<<10) + ";")
+		served := 0
+		for range 300 {
+			src["big"] <- Line{HTML: bigRow}
+			for _, n := range []string{"s1", "s2", "s3"} {
+				for range 40 {
+					src[n] <- Line{HTML: row}
+				}
+			}
+			if g, ok := slowRead(t, p); ok {
+				if g.ID == 1 {
+					served++
+				}
+				t.Logf("id %d len %d", g.ID, len(g.Data))
+			}
+			if ev, b := held(m); true {
+				t.Logf("held %d %d", ev, b)
+			}
+		}
+		if served == 0 {
+			t.Fatal("the big view never got a batch through")
+		}
+	})
+}
+
+// Deterministic form of the starvation: a big batch waits for room, and the
+// small batch that would fit in what is free must wait its turn.
+func TestLogsWaiterFirstInLine(t *testing.T) {
+	m := newMux(newPipe(), echo.New(), httptest.NewRequest("GET", "/", nil), anyKind)
+	m.wake = make(chan struct{})
+	view := func(id uint64, n, size int) *sub {
+		s := &sub{m: m, id: id, ctx: context.Background(), openSent: true, kind: wire.Logs, log: &logBuf{}}
+		for range n {
+			s.log.rows = append(s.log.rows, logRow{html: strings.Repeat("x", size), size: size})
+			s.log.size += size
+		}
+		m.subs[id] = s
+		return s
+	}
+	big, small := view(1, 4, 60<<10), view(2, 1, 1<<10)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bytes = maxBytes - 100<<10 // room for the small batch only
+	if big.flushRows() {
+		t.Fatal("the big batch queued without room")
+	}
+	if small.flushRows() {
+		t.Fatal("the small batch took the room the big one waits for")
+	}
+	m.bytes = 0 // the reader frees room
+	if !big.flushRows() {
+		t.Fatal("the big batch still waits with room")
+	}
+	if len(m.q) != 1 {
+		t.Fatalf("%d frames queued, want the big batch alone", len(m.q))
+	}
+}
+
+// The end of a source that finished gets through a flooded socket too.
+func TestLogsEndNotStarved(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		src, stopped := sources("ended", "s1", "s2", "s3")
+		p, _, _ := dial(t, logPanel(allow, src, stopped), nil)
+		for i, n := range []string{"ended", "s1", "s2", "s3"} {
+			p.sub(t, i+1, "/t/logs?n="+n)
+			p.want(t, fmt.Sprintf("open %d logs", i+1))
+		}
+		row := HTML(strings.Repeat("y", 1<<10) + ";")
+		bigRow := HTML(strings.Repeat("x", 60<<10) + ";")
+		for range 3 {
+			src["ended"] <- Line{HTML: bigRow}
+		}
+		close(src["ended"])
+		for range 300 {
+			for _, n := range []string{"s1", "s2", "s3"} {
+				for range 40 {
+					src[n] <- Line{HTML: row}
+				}
+			}
+			if g, ok := slowRead(t, p); ok && g.ID == 1 && g.Event == "end" {
+				return
+			}
+		}
+		t.Fatal("the end of the finished source never came")
+	})
+}
+
+// A view that waits for room and then goes away does not hold back the rest.
+func TestLogsWaiterUnsubLetsGo(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		src, stopped := sources("big", "s1")
+		p, _, _ := dial(t, logPanel(allow, src, stopped), nil)
+		p.sub(t, 1, "/t/logs?n=big")
+		p.want(t, "open 1 logs")
+		p.sub(t, 2, "/t/logs?n=s1")
+		p.want(t, "open 2 logs")
+		bigRow := HTML(strings.Repeat("x", 60<<10) + ";")
+		for range 60 { // no reads: the big view waits for room
+			src["big"] <- Line{HTML: bigRow}
+			time.Sleep(100 * time.Millisecond)
+		}
+		synctest.Wait()
+		p.unsub(t, 1)
+		src["s1"] <- Line{HTML: "s;"}
+		for range 300 {
+			if g, ok := slowRead(t, p); ok && g.ID == 2 {
+				return
+			}
+		}
+		t.Fatal("the other view waits behind the one that went away")
 	})
 }
 

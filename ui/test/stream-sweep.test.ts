@@ -25,6 +25,12 @@ g.htmx = {
   ajax: () => new Promise(() => {}),
   process() {},
 };
+// main.js sweeps every 15 s: the stub keeps the test process from waiting on it
+const ticks: Array<() => void> = [];
+g.setInterval = (f: () => void) => {
+  ticks.push(f);
+  return 0;
+};
 await import("../static/js/main.js");
 
 const fire = (name: string, detail: unknown) => handlers[name]?.forEach((f) => f(detail));
@@ -99,6 +105,15 @@ test("a native EventSource is closed the same way", () => {
   el.isConnected = false;
   fire("htmx:afterSettle", { target: el });
   assert.equal(native.closed, true);
+});
+
+test("an element removed with no event is swept by the interval", () => {
+  const src = source();
+  const el = region(src);
+  fire("htmx:afterProcessNode", { target: el });
+  el.isConnected = false; // a bare remove(): no event follows
+  ticks.forEach((f) => f());
+  assert.equal(src.closed, true);
 });
 
 test("a drawer closed before its stream opened leaves none behind", () => {
