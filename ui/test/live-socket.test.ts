@@ -1,0 +1,735 @@
+// node --test test/ (from ui/): the live socket behind htmx.createEventSource, driven by a
+// fake WebSocket and a fake clock. Every page object of one test shares the store and clock.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Live } from "../ts/live-socket.ts";
+
+class FakeWS {
+  url: string;
+  sent: any[] = [];
+  closed = false;
+  onopen: any = null;
+  onmessage: any = null;
+  onclose: any = null;
+  onerror: any = null;
+  constructor(url: string) {
+    this.url = url;
+  }
+  send(s: string) {
+    this.sent.push(JSON.parse(s));
+  }
+  close() {
+    this.closed = true;
+  }
+  up() {
+    this.onopen?.({});
+  }
+  frame(f: object) {
+    this.onmessage?.({ data: JSON.stringify(f) });
+  }
+  drop(code = 1006) {
+    this.onclose?.({ code });
+  }
+  // a browser fires error, then close, for one failed socket
+  failThenClose(code: number) {
+    this.onerror?.({});
+    this.onclose?.({ code });
+  }
+}
+
+class FakeNative {
+  url: string;
+  readyState = 0;
+  closed = false;
+  onopen: any = null;
+  onerror: any = null;
+  listeners: Array<[string, (e: any) => void]> = [];
+  constructor(url: string) {
+    this.url = url;
+  }
+  addEventListener(n: string, f: (e: any) => void) {
+    this.listeners.push([n, f]);
+  }
+  removeEventListener() {}
+  close() {
+    this.closed = true;
+    this.readyState = 2;
+  }
+  emit(n: string, data: string) {
+    for (const [k, f] of this.listeners) if (k === n) f({ type: n, data, lastEventId: "" });
+  }
+}
+
+function world() {
+  return {
+    sockets: [] as FakeWS[],
+    natives: [] as FakeNative[],
+    timers: [] as { id: number; at: number; f: () => void }[],
+    delays: [] as number[],
+    store: new Map<string, string>(),
+    now: 0,
+    seq: 0,
+    reloads: 0,
+    bars: 0,
+    busy: false,
+    liveWs: "/-/events /connectors/live",
+    answer: true as true | false | "hold" | "reject", // what the panel check says
+    asks: 0,
+    holds: [] as Array<(v: boolean) => void>,
+  };
+}
+type World = ReturnType<typeof world>;
+
+function page(w: World, path = "/acme/x") {
+  return {
+    WS: function (url: string) {
+      const s = new FakeWS(url);
+      w.sockets.push(s);
+      return s;
+    },
+    setTimeout(f: () => void, ms: number) {
+      w.delays.push(ms);
+      w.timers.push({ id: ++w.seq, at: w.now + ms, f });
+      return w.seq;
+    },
+    clearTimeout(id: number) {
+      w.timers = w.timers.filter((t) => t.id !== id);
+    },
+    random: () => 0,
+    alive(): Promise<boolean> {
+      w.asks++;
+      if (w.answer === "hold") return new Promise<boolean>((resolve) => w.holds.push(resolve));
+      if (w.answer === "reject") return Promise.reject(new Error("no panel"));
+      return Promise.resolve(w.answer);
+    },
+    store: {
+      getItem: (k: string) => w.store.get(k) ?? null,
+      setItem: (k: string, v: string) => void w.store.set(k, v),
+    },
+    now: () => w.now,
+    path,
+    reload: () => void w.reloads++,
+    bar: () => void w.bars++,
+    busy: () => w.busy,
+    native(url: string) {
+      const n = new FakeNative(url);
+      w.natives.push(n);
+      return n;
+    },
+    liveWs: () => w.liveWs,
+  };
+}
+
+// move the clock on, firing the timers that come due, in order
+function run(w: World, ms: number) {
+  const end = w.now + ms;
+  for (;;) {
+    const due = w.timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+    if (!due) break;
+    w.timers = w.timers.filter((t) => t !== due);
+    w.now = due.at;
+    due.f();
+  }
+  w.now = end;
+}
+
+// lets the promise callbacks of the panel check run
+const tick = () => new Promise((r) => setImmediate(r));
+
+const URL = "wss://stackr.test/-/live/ui?v=1";
+const SRC = "/acme/-/events?n=3";
+const subs = (s: FakeWS) => s.sent.filter((m) => m.op === "sub");
+const last = (w: World) => w.sockets[w.sockets.length - 1];
+const open = (id: number, kind = "canvas") => ({ op: "open", id, kind });
+const ev = (id: number, event: string, data: string, extra: object = {}) => ({ op: "event", id, kind: "canvas", event, data, ...extra });
+const closed = (id: number, status: number) => ({ op: "closed", id, status });
+
+// one live source on one socket, the socket up and the stream open (id 1)
+function opened(w: World, path?: string) {
+  const live = new Live(page(w, path), URL);
+  const src: any = live.create(SRC);
+  const s = last(w);
+  s.up();
+  s.frame(open(1));
+  return { live, src, s };
+}
+
+test("two sources share one socket, opened by the first subscription", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  assert.equal(w.sockets.length, 0, "no socket before a stream asks");
+  live.create("/acme/-/events");
+  live.create("/connectors/live");
+  assert.equal(w.sockets.length, 1);
+  w.sockets[0].up();
+  assert.deepEqual(subs(w.sockets[0]).map((m) => m.url), ["/acme/-/events", "/connectors/live"]);
+});
+
+test("open: readyState 1 and onopen", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const src: any = live.create(SRC);
+  let opens = 0;
+  src.onopen = () => opens++;
+  w.sockets[0].up();
+  w.sockets[0].frame(open(1));
+  assert.equal(src.readyState, 1);
+  assert.equal(opens, 1);
+});
+
+test("event frame: dispatched by name as a MessageEvent-like object, with lastEventId", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const got: object[] = [];
+  src.addEventListener("graph", (e: object) => got.push(e));
+  s.frame(ev(1, "graph", "<div>a</div>", { last: "abc" }));
+  s.frame(ev(1, "traffic", "<p>b</p>"));
+  assert.deepEqual(got, [{ type: "graph", data: "<div>a</div>", lastEventId: "abc" }]);
+});
+
+test("socket dropped: onerror at state 0, reconnect after 0.5 s, then subscribe again", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const states: number[] = [];
+  src.onerror = () => states.push(src.readyState);
+  s.drop();
+  assert.deepEqual(states, [0]);
+  run(w, 499);
+  assert.equal(w.sockets.length, 1);
+  run(w, 1);
+  assert.equal(w.sockets.length, 2);
+  w.sockets[1].up();
+  assert.equal(subs(w.sockets[1]).length, 1);
+});
+
+test("closed with status 0: onerror at state 0, subscribes again after 0.5 s, no reload", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const states: number[] = [];
+  src.onerror = () => states.push(src.readyState);
+  s.frame(closed(1, 0));
+  assert.deepEqual(states, [0]);
+  run(w, 499);
+  assert.equal(subs(s).length, 1);
+  run(w, 1);
+  assert.deepEqual(subs(s).map((m) => m.id), [1, 2]);
+  assert.equal(w.reloads, 0);
+});
+
+test("closed 503 after open: backoff resubscribe, no reload, no bar, no login", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 503));
+  run(w, 500);
+  assert.equal(subs(s).length, 2);
+  assert.deepEqual([w.reloads, w.bars, s.closed], [0, 0, false]);
+});
+
+test("closed 429 before any open: backs off 0.5, 1, 2, 4, 4 s, for ever", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  const s = last(w);
+  s.up();
+  for (let i = 0; i < 5; i++) {
+    s.frame(closed(i + 1, 429));
+    run(w, 4000);
+  }
+  assert.deepEqual(w.delays, [500, 1000, 2000, 4000, 4000]);
+  assert.equal(w.reloads, 0);
+});
+
+test("a frame that fails its guard: subscribes again at once; a second in a row backs off", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const states: number[] = [];
+  src.onerror = () => states.push(src.readyState);
+  s.frame(ev(1, "nope", "x"));
+  assert.deepEqual(states, [0]);
+  assert.deepEqual(s.sent.map((m) => m.op), ["sub", "unsub", "sub"]);
+  s.frame(ev(2, "nope", "x"));
+  assert.equal(subs(s).length, 2, "second failure waits");
+  run(w, 500);
+  assert.equal(subs(s).length, 3);
+});
+
+test("a good frame resets the guard count", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(ev(1, "nope", "x")); // subscribes again as id 2
+  s.frame(ev(2, "graph", "<p>ok</p>"));
+  s.frame(ev(2, "nope", "x")); // count was reset: subscribes again as id 3
+  assert.deepEqual(subs(s).map((m) => m.id), [1, 2, 3]);
+});
+
+test("closed 401: login reload at once, also when busy", () => {
+  const w = world();
+  const { s } = opened(w);
+  w.busy = true;
+  s.frame(closed(1, 401));
+  assert.deepEqual([w.reloads, w.bars], [1, 0]);
+  assert.equal(s.closed, true);
+});
+
+test("close code 4401: login reload at once, also when busy", () => {
+  const w = world();
+  const { s } = opened(w);
+  w.busy = true;
+  s.drop(4401);
+  assert.deepEqual([w.reloads, w.bars], [1, 0]);
+});
+
+test("closed 0 then 401 on the resubscribe: login reload", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 0));
+  run(w, 500);
+  s.frame(closed(2, 401));
+  assert.equal(w.reloads, 1);
+});
+
+test("closed 0 then 403 on the resubscribe: one reload", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 0));
+  run(w, 500);
+  s.frame(closed(2, 403));
+  assert.equal(w.reloads, 1);
+  assert.equal(w.bars, 0);
+});
+
+test("open then closed 404: one reload; a new page object inside 60 s with the same store gets the bar", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 404));
+  assert.deepEqual([w.reloads, w.bars], [1, 0]);
+  const { s: s2 } = opened(w);
+  s2.frame(closed(1, 404));
+  assert.deepEqual([w.reloads, w.bars], [1, 1]);
+});
+
+test("busy: open then closed 404 shows the bar, no reload", () => {
+  const w = world();
+  w.busy = true;
+  const { s } = opened(w);
+  s.frame(closed(1, 404));
+  assert.deepEqual([w.reloads, w.bars], [0, 1]);
+});
+
+test("never open then 403: no reload, retry after 30 s", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  const s = last(w);
+  s.up();
+  s.frame(closed(1, 403));
+  assert.equal(w.reloads, 0);
+  run(w, 29999);
+  assert.equal(subs(s).length, 1);
+  run(w, 1);
+  assert.equal(subs(s).length, 2);
+  assert.equal(w.reloads, 0);
+});
+
+for (const code of [1008, 4400]) {
+  test(`close code ${code}: stop everything, reload once, stay stopped at state 0`, () => {
+    const w = world();
+    const { src, s } = opened(w);
+    const states: number[] = [];
+    src.onerror = () => states.push(src.readyState);
+    s.drop(code);
+    assert.deepEqual(states, [0]);
+    assert.equal(w.reloads, 1);
+    run(w, 60000);
+    assert.equal(w.sockets.length, 1, "no reconnect");
+    assert.equal(src.readyState, 0);
+  });
+}
+
+test("close(): sends unsub, no onerror, state 2", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  let errors = 0;
+  src.onerror = () => errors++;
+  src.close();
+  assert.deepEqual(s.sent.at(-1), { op: "unsub", id: 1 });
+  assert.equal(errors, 0);
+  assert.equal(src.readyState, 2);
+  s.drop();
+  run(w, 60000);
+  assert.equal(subs(s).length, 1, "no resubscribe");
+  assert.equal(w.sockets.length, 1, "no socket for a page with no live stream");
+  assert.equal(src.readyState, 2, "a socket drop after close() leaves state 2");
+  assert.equal(errors, 0);
+});
+
+test("onerror never reports state 2, whatever the cause", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const states: number[] = [];
+  src.onerror = () => states.push(src.readyState);
+  s.frame(closed(1, 503));
+  run(w, 500);
+  s.frame(ev(2, "nope", "x"));
+  s.drop();
+  assert.deepEqual(states, [0, 0, 0]);
+});
+
+test("a retry timer and a socket reopen together give one subscribe, not two", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 503));
+  s.drop();
+  run(w, 500);
+  const s2 = last(w);
+  s2.up();
+  run(w, 10000);
+  assert.equal(subs(s2).length, 1);
+});
+
+test("a frame for a closed id and a frame of an older generation are ignored", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const got: string[] = [];
+  src.addEventListener("graph", (e: any) => got.push(e.data));
+  s.frame(closed(1, 503));
+  s.frame(ev(1, "graph", "closed id"));
+  s.drop();
+  run(w, 500);
+  const s2 = last(w);
+  s2.up();
+  s2.frame(open(2));
+  s.frame(ev(2, "graph", "older generation"));
+  s2.frame(ev(2, "graph", "current"));
+  assert.deepEqual(got, ["current"]);
+});
+
+test("last is sent on resubscribe, and only once one was seen", () => {
+  const w = world();
+  const { s } = opened(w);
+  assert.equal("last" in subs(s)[0], false);
+  s.frame(ev(1, "graph", "a", { last: "e7" }));
+  s.drop();
+  run(w, 500);
+  const s2 = last(w);
+  s2.up();
+  assert.equal(subs(s2)[0].last, "e7");
+});
+
+test("resubscribe order is the order the streams were first made", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create("/a/-/events");
+  live.create("/b/-/events");
+  live.create("/c/-/events");
+  w.sockets[0].up();
+  w.sockets[0].drop();
+  run(w, 500);
+  w.sockets[1].up();
+  assert.deepEqual(subs(w.sockets[1]).map((m) => m.url), ["/a/-/events", "/b/-/events", "/c/-/events"]);
+});
+
+test("open, then closed 0 at once, again and again: the backoff reaches 4 s", () => {
+  const w = world();
+  const { s } = opened(w);
+  for (const wait of [500, 1000, 2000, 4000, 4000]) {
+    const id = subs(s).length;
+    s.frame(open(id));
+    s.frame(closed(id, 0));
+    const before = subs(s).length;
+    run(w, wait - 1);
+    assert.equal(subs(s).length, before, `no resubscribe before ${wait} ms`);
+    run(w, 1);
+    assert.equal(subs(s).length, before + 1, `resubscribe at ${wait} ms`);
+  }
+});
+
+test("five failed connects: one reload; the next page gives native EventSources, existing ones too", async () => {
+  const w = world();
+  const first = new Live(page(w), URL);
+  first.create(SRC);
+  for (let i = 0; i < 5; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.equal(w.reloads, 1);
+  assert.equal(w.natives.length, 0);
+
+  const next = new Live(page(w), URL);
+  const src: any = next.create(SRC);
+  let opens = 0;
+  const got: string[] = [];
+  src.onopen = () => opens++;
+  src.addEventListener("graph", (e: any) => got.push(e.data));
+  for (let i = 0; i < 5; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.equal(w.reloads, 1, "no second reload");
+  assert.equal(w.natives.length, 1, "the existing stream became native");
+  const n = w.natives[0];
+  n.onopen({});
+  n.emit("graph", "forwarded");
+  assert.equal(opens, 1);
+  assert.deepEqual(got, ["forwarded"]);
+  assert.equal(src.readyState, 0);
+  next.create("/acme/-/events");
+  assert.equal(w.natives.length, 2, "streams created later are native too");
+});
+
+test("five failed connects while busy: no reload, native EventSources at once", async () => {
+  const w = world();
+  w.busy = true;
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  for (let i = 0; i < 5; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.deepEqual([w.reloads, w.natives.length], [0, 1]);
+});
+
+// five failures in a row, each followed by the clock moving on, as a panel that stays down
+async function fiveDown(w: World, live: Live) {
+  live.create(SRC);
+  for (let i = 0; i < 5; i++) {
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+}
+
+test("five failed connects, panel check says no: no reload, retries on the normal backoff", async () => {
+  const w = world();
+  w.answer = false;
+  await fiveDown(w, new Live(page(w), URL));
+  assert.equal(w.asks, 1);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
+  assert.equal(w.sockets.length, 6, "still retrying after the fifth failure");
+  last(w).drop();
+  await tick();
+  assert.equal(w.asks, 2, "asked again at the next failure");
+  assert.equal(w.reloads, 0);
+});
+
+test("panel check that rejects counts as no", async () => {
+  const w = world();
+  w.answer = "reject";
+  await fiveDown(w, new Live(page(w), URL));
+  assert.deepEqual([w.reloads, w.natives.length, w.asks], [0, 0, 1]);
+});
+
+test("while the panel check runs, a further failure starts no second check", async () => {
+  const w = world();
+  w.answer = "hold";
+  const live = new Live(page(w), URL);
+  await fiveDown(w, live);
+  last(w).drop();
+  await tick();
+  assert.equal(w.asks, 1, "no second check");
+  assert.equal(w.reloads, 0);
+});
+
+test("a panel check answered after the socket opened is ignored", async () => {
+  const w = world();
+  w.answer = "hold";
+  await fiveDown(w, new Live(page(w), URL));
+  last(w).up();
+  w.holds[0](true);
+  await tick();
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
+});
+
+test("a panel check answered for an older socket is ignored", async () => {
+  const w = world();
+  w.answer = "hold";
+  await fiveDown(w, new Live(page(w), URL));
+  last(w).drop();
+  await tick();
+  w.holds[0](true);
+  await tick();
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
+});
+
+test("a panel check answered after stop is ignored", async () => {
+  const w = world();
+  w.answer = "hold";
+  await fiveDown(w, new Live(page(w), URL));
+  last(w).drop(1008);
+  assert.equal(w.reloads, 1, "the stop reloads once");
+  w.holds[0](true);
+  await tick();
+  assert.deepEqual([w.reloads, w.natives.length], [1, 0]);
+});
+
+test("browser fires error then close: the close code is kept", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.failThenClose(1008);
+  assert.equal(w.reloads, 1, "1008 from the close event, not swallowed by the error");
+});
+
+test("guards: flip has no trigger, a bare footer: is no event, an unknown kind fails, a number is no data", () => {
+  const cases: Array<[string, string, unknown, boolean]> = [
+    ["flip", "trigger", "x", false],
+    ["flip", "connectors", "x", true],
+    ["canvas", "footer:", "x", false],
+    ["canvas", "footer:a", "x", true],
+    ["mystery", "graph", "x", false],
+    ["canvas", "graph", 5, false],
+  ];
+  for (const [kind, event, data, accepted] of cases) {
+    const w = world();
+    const { src, s } = opened(w);
+    const got: unknown[] = [];
+    let errors = 0;
+    src.addEventListener(event, (e: any) => got.push(e.data));
+    src.onerror = () => errors++;
+    s.frame({ op: "event", id: 1, kind, event, data });
+    assert.deepEqual([kind, event, got.length === 1, errors], [kind, event, accepted, accepted ? 0 : 1]);
+  }
+});
+
+test("a closed stream leaves the socket's list", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const a: any = live.create("/a/-/events");
+  live.create("/b/-/events");
+  assert.equal(live.conn!.sources.length, 2);
+  a.close();
+  assert.equal(live.conn!.sources.length, 1);
+});
+
+test("onerror of the first stream closes the second: the second hears nothing and is not subscribed", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const a: any = live.create("/a/-/events");
+  const b: any = live.create("/b/-/events");
+  w.sockets[0].up();
+  let bErrors = 0;
+  b.onerror = () => bErrors++;
+  a.onerror = () => b.close();
+  w.sockets[0].drop();
+  assert.equal(bErrors, 0);
+  run(w, 500);
+  const s2 = last(w);
+  s2.up();
+  assert.deepEqual(subs(s2).map((m) => m.url), ["/a/-/events"]);
+  assert.equal(bErrors, 0);
+});
+
+test("a proxy that accepts and drops at once: the reconnect keeps backing off", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  w.sockets[0].up();
+  w.sockets[0].drop();
+  run(w, 499);
+  assert.equal(w.sockets.length, 1);
+  run(w, 1);
+  w.sockets[1].up();
+  w.sockets[1].drop();
+  run(w, 999);
+  assert.equal(w.sockets.length, 2, "1 s wait, not the 0.5 s of a reset");
+  run(w, 1);
+  assert.equal(w.sockets.length, 3);
+});
+
+test("the first message of a connection resets the reconnect backoff", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  w.sockets[0].up();
+  w.sockets[0].drop();
+  run(w, 500);
+  w.sockets[1].up();
+  w.sockets[1].frame(open(2));
+  w.sockets[1].drop();
+  run(w, 499);
+  assert.equal(w.sockets.length, 2);
+  run(w, 1);
+  assert.equal(w.sockets.length, 3, "back at 0.5 s after a message");
+});
+
+test("an event without its own id carries the last id seen", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const ids: string[] = [];
+  src.addEventListener("graph", (e: any) => ids.push(e.lastEventId));
+  s.frame(ev(1, "graph", "a"));
+  s.frame(ev(1, "graph", "b", { last: "e1" }));
+  s.frame(ev(1, "graph", "c"));
+  assert.deepEqual(ids, ["", "e1", "e1"]);
+});
+
+test("a stream made after the socket gave up gets one async onerror, then nothing", () => {
+  const w = world();
+  const { live, s } = opened(w);
+  s.drop(1008);
+  const b: any = live.create("/b/-/events");
+  const errs: number[] = [];
+  b.onerror = () => errs.push(b.readyState);
+  assert.equal(errs.length, 0, "not synchronous");
+  run(w, 0);
+  assert.deepEqual(errs, [0]);
+  run(w, 60000);
+  assert.equal(errs.length, 1, "no retry");
+});
+
+test("the path decides the transport: the query is ignored, an unlisted path is native", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create("/acme/-/events?n=3");
+  assert.equal(w.sockets.length, 1);
+  live.create("/acme/events?/-/events");
+  assert.equal(w.natives.length, 1);
+  assert.equal(w.sockets.length, 1);
+});
+
+test("an empty or missing list never opens a socket", () => {
+  const w = world();
+  w.liveWs = "";
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  assert.equal(w.sockets.length, 0);
+  assert.equal(w.natives.length, 1);
+});
+
+test("a stream that opens and is closed at once does not reset the backoff", () => {
+  const w = world();
+  const { s } = opened(w);
+  s.frame(closed(1, 0));
+  run(w, 500);
+  s.frame(open(2));
+  run(w, 500);
+  s.frame(closed(2, 0));
+  run(w, 999);
+  assert.equal(subs(s).length, 2, "the 1 s healthy mark never came: still the doubled wait");
+  run(w, 1);
+  assert.equal(subs(s).length, 3);
+});
+
+test("bfcache restore: resume connects at once, on a fresh socket", () => {
+  const w = world();
+  const { live, s } = opened(w);
+  live.resume();
+  assert.equal(s.closed, true);
+  assert.equal(w.sockets.length, 2);
+  w.sockets[1].up();
+  assert.equal(subs(w.sockets[1]).length, 1);
+});
+
+test("a stream made inside an onerror handler does not open a second socket", () => {
+  const w = world();
+  const { live, src, s } = opened(w);
+  src.onerror = () => {
+    src.onerror = null;
+    live.create("/b/-/events");
+  };
+  s.drop();
+  run(w, 4000);
+  assert.equal(w.sockets.length, 2, "the dropped socket and one new one");
+});

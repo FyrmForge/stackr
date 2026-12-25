@@ -1,0 +1,499 @@
+// Browser side of the shared live socket (/-/live/ui?v=1). htmx.createEventSource
+// hands out one LiveSource per stream url. Streams whose path is listed in
+// <body data-live-ws> ride one WebSocket; every other url gets a native
+// EventSource. The classes take everything outside through Env, so the tests
+// drive them with a fake socket and a fake clock. The bootstrap at the bottom
+// only runs in a browser.
+
+export type Listener = (e: { type: string; data: string; lastEventId: string }) => void;
+
+// onclose always follows a failed socket (the browser fires error first), so only close is wired
+export interface Sock {
+  send(s: string): void;
+  close(): void;
+  onopen: ((e: unknown) => void) | null;
+  onmessage: ((e: { data: string }) => void) | null;
+  onclose: ((e: { code: number }) => void) | null;
+}
+
+// the EventSource shape a stream falls back to
+export interface Native {
+  readonly readyState: number;
+  onopen: ((e: unknown) => void) | null;
+  onerror: ((e: unknown) => void) | null;
+  addEventListener(name: string, fn: Listener): void;
+  removeEventListener(name: string, fn: Listener): void;
+  close(): void;
+}
+
+export type Env = {
+  WS: new (url: string) => Sock;
+  setTimeout: (f: () => void, ms: number) => unknown;
+  clearTimeout: (t: unknown) => void;
+  random: () => number;
+  store: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+  now: () => number;
+  path: string;
+  reload: () => void;
+  bar: () => void;
+  busy: () => boolean;
+  native: (url: string) => Native;
+  liveWs: () => string;
+  alive: () => Promise<boolean>; // does the panel answer (health check)
+};
+
+type Frame = {
+  op?: string;
+  id?: number;
+  kind?: string;
+  event?: unknown;
+  data?: unknown;
+  last?: string;
+  status?: number;
+};
+
+// event names each slice 1 kind may send (the server refuses the rest); any other kind fails
+const KINDS = new Map<string, (ev: string) => boolean>([
+  ["canvas", (ev) => ev === "graph" || ev === "traffic" || (ev.startsWith("footer:") && ev.length > 7)],
+  ["flip", (ev) => ev === "connectors" || ev === "tsheld" || ev === "tsmodal"],
+]);
+
+function good(f: Frame): boolean {
+  if (typeof f.event !== "string" || typeof f.data !== "string") return false;
+  const ok = KINDS.get(f.kind ?? "");
+  return ok !== undefined && ok(f.event);
+}
+
+// 0.5 s doubling to 4 s, up to 25% shorter at random
+function backoff(o: { wait: number }, env: Env): number {
+  const ms = o.wait * (1 - 0.25 * env.random());
+  o.wait = Math.min(o.wait * 2, 4000);
+  return ms;
+}
+
+// true when this reason already reloaded the page within 60 s. Storage that
+// throws counts as yes: the page shows the bar, never a loop.
+function stamped(env: Env, key: string): boolean {
+  try {
+    const at = env.store.getItem(key);
+    if (at !== null && env.now() - Number(at) < 60000) return true;
+    env.store.setItem(key, String(env.now()));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// One per page: the socket, the fallback state and the one reload or bar a page may ask for.
+export class Live {
+  env: Env;
+  socketUrl: string;
+  conn: Conn | null = null;
+  asked = false; // a reload or the bar was asked: the page asks nothing more of that sort
+  native = false; // the socket gave up: real EventSources from now on
+
+  constructor(env: Env, socketUrl: string) {
+    this.env = env;
+    this.socketUrl = socketUrl;
+  }
+
+  create(url: string): Native {
+    const path = new URL(url, "http://local").pathname;
+    const rides = this.env.liveWs().split(/\s+/).some((p) => p !== "" && path.endsWith(p));
+    if (this.native || !rides) return this.env.native(url);
+    if (!this.conn) this.conn = new Conn(this, this.socketUrl);
+    const s = new LiveSource(this.conn, url);
+    this.conn.add(s);
+    return s;
+  }
+
+  askReload(): void {
+    if (this.asked) return;
+    this.asked = true;
+    if (this.env.busy() || stamped(this.env, "live-reload:" + this.env.path)) this.env.bar();
+    else this.env.reload();
+  }
+
+  // signed out: reload at once, busy or not, the server sends the login page
+  login(): void {
+    this.conn?.stop();
+    this.env.reload();
+  }
+
+  // the socket failed five times in a row before it ever opened
+  fallback(conn: Conn): void {
+    if (!this.env.busy() && !stamped(this.env, "live-fallback:" + this.env.path)) {
+      conn.stop();
+      this.env.reload();
+      return;
+    }
+    this.native = true;
+    conn.toNative();
+  }
+
+  // bfcache restore: the socket is gone, connect at once
+  resume(): void {
+    this.conn?.resume();
+  }
+}
+
+export class Conn {
+  live: Live;
+  url: string;
+  sources: LiveSource[] = [];
+  route = new Map<number, LiveSource>(); // current subscription id to its stream
+  nextId = 1;
+  gen = 0;
+  sock: Sock | null = null;
+  open = false;
+  stopped = false;
+  fails = 0;
+  wait = 500;
+  heard = false; // a message came on this connection: the backoff may reset
+  probing = false; // a panel check is out
+  timer: unknown = null;
+
+  constructor(live: Live, url: string) {
+    this.live = live;
+    this.url = url;
+  }
+
+  add(s: LiveSource): void {
+    if (this.stopped) {
+      // made after the socket gave up: one error, once the caller has the object, and no retry
+      s.done = true;
+      this.live.env.setTimeout(() => {
+        if (s.readyState === 0) s.fail();
+      }, 0);
+      return;
+    }
+    this.sources.push(s);
+    if (this.open) s.subscribe();
+    else if (!this.sock && this.timer === null) this.connect();
+  }
+
+  connect(): void {
+    this.timer = null;
+    if (this.sock) return; // an onerror handler made a stream and connected already
+    this.heard = false;
+    const g = ++this.gen;
+    const s = new this.live.env.WS(this.url);
+    this.sock = s;
+    s.onopen = () => {
+      if (this.current(g)) this.onOpen();
+    };
+    s.onmessage = (e) => {
+      if (this.current(g)) this.onMessage(e.data);
+    };
+    s.onclose = (e) => this.lost(g, e.code);
+  }
+
+  current(g: number): boolean {
+    return g === this.gen && this.sock !== null;
+  }
+
+  onOpen(): void {
+    this.open = true;
+    this.fails = 0;
+    for (const s of this.sources.slice()) if (!s.done) s.subscribe();
+  }
+
+  forgetSource(s: LiveSource): void {
+    this.sources = this.sources.filter((x) => x !== s);
+  }
+
+  onMessage(raw: string): void {
+    // a proxy can accept and drop at once: the backoff only resets once the server has spoken
+    if (!this.heard) {
+      this.heard = true;
+      this.wait = 500;
+    }
+    let f: Frame;
+    try {
+      f = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const s = f && typeof f.id === "number" ? this.route.get(f.id) : undefined;
+    if (!s) return;
+    if (f.op === "open") s.opened();
+    else if (f.op === "event") s.event(f);
+    else if (f.op === "closed") s.closed(typeof f.status === "number" ? f.status : 0);
+  }
+
+  lost(g: number, code: number): void {
+    if (!this.current(g)) return;
+    const wasOpen = this.open;
+    this.sock = null;
+    this.open = false;
+    if (code === 4401) return this.live.login();
+    if (code === 1008 || code === 4400) {
+      this.stop();
+      return this.live.askReload();
+    }
+    if (!wasOpen) this.fails++;
+    for (const s of this.sources.slice()) s.lostSocket();
+    if (!wasOpen && this.fails >= 5 && !this.probing) this.probe();
+    if (!this.sources.some((s) => !s.done)) return; // nothing left to carry: the next add connects
+    this.timer = this.live.env.setTimeout(() => this.connect(), backoff(this, this.live.env));
+  }
+
+  // Five failures in a row: does the panel answer? Yes means the socket is the problem
+  // (fallback). No, or no answer, means the panel is down: keep retrying, ask at the next failure.
+  probe(): void {
+    this.probing = true;
+    const g = this.gen;
+    const answer = (ok: boolean) => {
+      this.probing = false;
+      if (g === this.gen && !this.open && !this.stopped) {
+        if (ok) this.live.fallback(this);
+        return;
+      }
+      // a stale answer: a failure since then has no answer of its own yet
+      if (this.fails >= 5 && this.sock === null && !this.stopped) this.probe();
+    };
+    this.live.env.alive().then(answer, () => answer(false));
+  }
+
+  send(m: object): void {
+    if (this.open && this.sock) this.sock.send(JSON.stringify(m));
+  }
+
+  clear(): void {
+    if (this.timer !== null) this.live.env.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  // give up the socket; the streams stay as they are
+  shut(): void {
+    this.stopped = true;
+    this.clear();
+    const s = this.sock;
+    this.sock = null;
+    this.open = false;
+    if (s) s.close();
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.shut();
+    for (const s of this.sources.slice()) s.halt();
+  }
+
+  toNative(): void {
+    this.shut();
+    for (const s of this.sources.slice()) if (!s.done) s.toNative();
+  }
+
+  resume(): void {
+    if (this.stopped || !this.sources.some((s) => !s.done)) return;
+    const s = this.sock;
+    if (s) {
+      this.sock = null;
+      this.open = false;
+      s.close();
+      for (const src of this.sources.slice()) src.lostSocket();
+    }
+    this.clear();
+    this.connect();
+  }
+}
+
+export class LiveSource {
+  readonly url: string;
+  onopen: ((e: unknown) => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+  conn: Conn;
+  state = 0;
+  id = 0; // the subscription in flight on the socket, 0 for none
+  last: string | undefined = undefined;
+  wasOpen = false;
+  done = false; // no more retries on this page
+  bad = 0; // guard failures in a row
+  wait = 500;
+  timer: unknown = null;
+  healthy: unknown = null;
+  inner: Native | null = null;
+  listeners = new Map<string, Listener[]>();
+
+  constructor(conn: Conn, url: string) {
+    this.conn = conn;
+    this.url = url;
+  }
+
+  get readyState(): number {
+    return this.inner ? this.inner.readyState : this.state;
+  }
+
+  addEventListener(name: string, fn: Listener): void {
+    this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]);
+    if (this.inner) this.inner.addEventListener(name, fn);
+  }
+
+  removeEventListener(name: string, fn: Listener): void {
+    this.listeners.set(name, (this.listeners.get(name) ?? []).filter((f) => f !== fn));
+    if (this.inner) this.inner.removeEventListener(name, fn);
+  }
+
+  close(): void {
+    if (this.inner) return this.inner.close();
+    this.done = true;
+    this.cancel();
+    this.unsubscribe();
+    this.state = 2;
+    this.conn.forgetSource(this);
+  }
+
+  subscribe(): void {
+    this.cancel();
+    const c = this.conn;
+    if (this.id !== 0 || this.done || this.inner || !c.open) return;
+    this.id = c.nextId++;
+    c.route.set(this.id, this);
+    const m: { op: string; id: number; url: string; last?: string } = { op: "sub", id: this.id, url: this.url };
+    if (this.last !== undefined) m.last = this.last;
+    c.send(m);
+  }
+
+  forget(): void {
+    if (this.id === 0) return;
+    this.conn.route.delete(this.id);
+    this.id = 0;
+  }
+
+  unsubscribe(): void {
+    if (this.id !== 0) this.conn.send({ op: "unsub", id: this.id });
+    this.forget();
+  }
+
+  cancel(): void {
+    const env = this.conn.live.env;
+    if (this.timer !== null) env.clearTimeout(this.timer);
+    if (this.healthy !== null) env.clearTimeout(this.healthy);
+    this.timer = null;
+    this.healthy = null;
+  }
+
+  schedule(ms: number): void {
+    this.cancel();
+    this.timer = this.conn.live.env.setTimeout(() => {
+      this.timer = null;
+      this.subscribe();
+    }, ms);
+  }
+
+  fail(): void {
+    this.state = 0;
+    this.onerror?.({ type: "error" });
+  }
+
+  // a stream that is finished on this page: no retry, state 0
+  halt(): void {
+    if (this.done) return; // closed or already halted: no second onerror, state stays 2
+    this.done = true;
+    this.cancel();
+    this.forget();
+    this.conn.forgetSource(this);
+    this.fail();
+  }
+
+  lostSocket(): void {
+    if (this.done) return;
+    this.cancel();
+    this.forget();
+    this.fail();
+  }
+
+  opened(): void {
+    this.cancel();
+    this.state = 1;
+    this.wasOpen = true;
+    const env = this.conn.live.env;
+    this.healthy = env.setTimeout(() => {
+      this.healthy = null;
+      this.wait = 500;
+    }, 1000);
+    this.onopen?.({ type: "open" });
+  }
+
+  event(f: Frame): void {
+    const env = this.conn.live.env;
+    if (!good(f)) {
+      this.bad++;
+      this.unsubscribe();
+      this.fail();
+      if (this.bad === 1) this.subscribe();
+      else this.schedule(backoff(this, env));
+      return;
+    }
+    this.bad = 0;
+    this.wait = 500;
+    if (typeof f.last === "string") this.last = f.last;
+    // an event without its own id carries the last one seen, as an EventSource does
+    const e = { type: f.event as string, data: f.data as string, lastEventId: this.last ?? "" };
+    for (const fn of this.listeners.get(e.type) ?? []) fn(e);
+  }
+
+  closed(status: number): void {
+    this.forget();
+    this.cancel();
+    if (status === 401) return this.conn.live.login();
+    if (status === 403 || status === 404 || (status >= 200 && status < 400)) {
+      if (this.wasOpen) {
+        this.halt();
+        return this.conn.live.askReload();
+      }
+      this.fail();
+      return this.schedule(30000);
+    }
+    this.fail();
+    this.schedule(backoff(this, this.conn.live.env));
+  }
+
+  toNative(): void {
+    this.cancel();
+    this.forget();
+    const n = this.conn.live.env.native(this.url);
+    this.inner = n;
+    n.onopen = (e) => this.onopen?.(e);
+    n.onerror = (e) => this.onerror?.(e);
+    for (const [name, fns] of this.listeners) for (const fn of fns) n.addEventListener(name, fn);
+    this.conn.forgetSource(this);
+  }
+}
+
+// Bootstrap: only in a page with htmx. main.js wraps whatever is set here, so
+// this file must load before it.
+declare const htmx: { createEventSource?: (url: string) => unknown } | undefined;
+type Win = Window & { pollDirty?: (root: Element) => boolean };
+const HEALTH_URL = "/api/health"; // the panel's health route: the one place it is named
+
+if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
+  const env: Env = {
+    WS: WebSocket as unknown as new (url: string) => Sock,
+    setTimeout: (f, ms) => setTimeout(f, ms),
+    clearTimeout: (t) => clearTimeout(t as number),
+    random: () => Math.random(),
+    store: {
+      getItem: (k) => sessionStorage.getItem(k),
+      setItem: (k, v) => sessionStorage.setItem(k, v),
+    },
+    now: () => Date.now(),
+    path: location.pathname,
+    reload: () => location.reload(),
+    bar: () => {
+      const b = document.getElementById("stale-page");
+      if (b) b.hidden = false;
+    },
+    busy: () => !!document.querySelector("term-pane") || !!(window as Win).pollDirty?.(document.body),
+    native: (url) => new EventSource(url, { withCredentials: true }) as unknown as Native,
+    liveWs: () => document.body?.dataset.liveWs ?? "",
+    alive: () => fetch(HEALTH_URL, { cache: "no-store" }).then((r) => r.ok, () => false),
+  };
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const live = new Live(env, `${proto}//${location.host}/-/live/ui?v=1`);
+  htmx.createEventSource = (url) => live.create(url);
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) live.resume();
+  });
+}
