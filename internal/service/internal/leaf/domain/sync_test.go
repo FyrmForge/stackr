@@ -587,3 +587,117 @@ func TestDroppedLaneOldPushEndsFirst(t *testing.T) {
 		t.Fatalf("pushes %s, want %s", got, want)
 	}
 }
+
+// A node left out of a build and back again keeps its push lock while the old
+// push runs, so the old config never lands last.
+func TestOmittedNodeOldPushEndsFirst(t *testing.T) {
+	release := make(chan struct{})
+	oldStarted := make(chan struct{})
+	freshStarted := make(chan struct{})
+	var mu sync.Mutex
+	var events []string
+	nodes, cfg := []string{"w"}, `1`
+	s := &domain.Syncer{
+		BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+			out := map[string]json.RawMessage{"ctl": json.RawMessage(`0`)}
+			for _, n := range nodes {
+				out[n] = json.RawMessage(cfg)
+			}
+			return out, nil
+		},
+		PushNode: func(_ context.Context, n string, c json.RawMessage) error {
+			if n != "w" {
+				return nil
+			}
+			mu.Lock()
+			events = append(events, "start "+string(c))
+			mu.Unlock()
+			switch string(c) {
+			case `1`:
+				close(oldStarted)
+				<-release
+			case `2`:
+				close(freshStarted)
+			}
+			mu.Lock()
+			events = append(events, "end "+string(c))
+			mu.Unlock()
+			return nil
+		},
+		Soft: soft,
+	}
+	ctx := context.Background()
+	run := func() {
+		if err := s.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	<-oldStarted
+	nodes = nil
+	run()
+	nodes, cfg = []string{"w"}, `2`
+	run()
+	// real time: synctest does not count a mutex wait as blocked
+	select {
+	case <-freshStarted:
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	<-freshStarted
+	s.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	want := "[start 1 end 1 start 2 end 2]"
+	if got := fmt.Sprint(events); got != want {
+		t.Fatalf("pushes %s, want %s", got, want)
+	}
+}
+
+// A push that hangs is cut after Timeout, so it cannot hold the node's lock
+// for ever.
+func TestHungLanePushIsCapped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var events []string
+		note := func(e string) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}
+		cfg := `1`
+		s := &domain.Syncer{
+			BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+				return map[string]json.RawMessage{"w": json.RawMessage(cfg)}, nil
+			},
+			PushNode: func(ctx context.Context, _ string, c json.RawMessage) error {
+				note("start " + string(c))
+				if string(c) == `1` {
+					<-ctx.Done()
+					note("end 1")
+					return ctx.Err()
+				}
+				return nil
+			},
+			Soft: soft,
+		}
+		defer s.Close()
+		_ = s.Sync(context.Background())
+		synctest.Wait()
+		s.Drop("w")
+		time.Sleep(domain.Timeout + time.Second)
+		synctest.Wait()
+		mu.Lock()
+		ended := len(events) == 2
+		mu.Unlock()
+		if !ended {
+			t.Fatal("the hung push was not cut") // Close ends it
+		}
+		cfg = `2`
+		_ = s.Sync(context.Background())
+		synctest.Wait()
+		if got := fmt.Sprint(events); got != "[start 1 end 1 start 2]" {
+			t.Errorf("pushes %s", got)
+		}
+	})
+}

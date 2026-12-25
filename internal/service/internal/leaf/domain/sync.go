@@ -27,7 +27,7 @@ type Syncer struct {
 	// BuildAll and PushNode, when both are set, replace Build and Push: one
 	// config per ingress node, each pushed to that node's Caddy.
 	BuildAll func(context.Context) (map[string]json.RawMessage, error)
-	// PushNode caps its own /load; the Syncer adds no per-push timeout.
+	// A lane caps each push at Timeout; an inline push is inside the run's.
 	PushNode func(ctx context.Context, node string, cfg json.RawMessage) error
 	// Soft names nodes that get a lane instead of an inline push: one
 	// ingress worker down must not fail or delay a deploy it does not serve.
@@ -51,7 +51,8 @@ type Syncer struct {
 	runs uint64     // runs started
 
 	nodes  map[string]*lane // every node of the last run
-	ctx    context.Context  // owns lane pushes; created lazily
+	locks  map[string]*pushLock
+	ctx    context.Context // owns lane pushes; created lazily
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // lane goroutines
 }
@@ -74,7 +75,13 @@ type lane struct {
 	dropped bool
 	backoff time.Duration
 	wake    chan struct{}
-	push    *sync.Mutex // one per node, shared with the lane that replaces this one
+}
+
+// pushLock orders one node's pushes across lanes. It is kept while any lane
+// goroutine of the node lives, also one the node no longer lists.
+type pushLock struct {
+	sync.Mutex
+	lanes int // guarded by Syncer.mu
 }
 
 const (
@@ -179,7 +186,7 @@ func (s *Syncer) Drop(node string) {
 		l.dropped, l.has = true, false
 		l.signal()
 		// A new lane in its place: the node stays in Nodes until the next run.
-		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1), push: l.push}
+		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1)}
 	}
 	s.mu.Unlock()
 	if l != nil {
@@ -195,8 +202,6 @@ func (s *Syncer) keep(cfgs map[string]json.RawMessage) {
 		if _, ok := cfgs[n]; !ok {
 			l.dropped, l.has = true, false
 			l.signal()
-			// ponytail: a node that goes and comes back gets a new push lock, so
-			// its old push may overlap the new one. Carry the lock over if it matters.
 			delete(s.nodes, n)
 			changed = true
 		}
@@ -214,7 +219,7 @@ func (s *Syncer) laneFor(node string) *lane {
 	}
 	l := s.nodes[node]
 	if l == nil {
-		l = &lane{wake: make(chan struct{}, 1), push: new(sync.Mutex)}
+		l = &lane{wake: make(chan struct{}, 1)}
 		l.Node = node
 		s.nodes[node] = l
 	}
@@ -280,8 +285,17 @@ func (s *Syncer) offer(node string, gen uint64, cfg json.RawMessage) {
 		if s.ctx == nil {
 			s.ctx, s.cancel = context.WithCancel(context.Background())
 		}
+		if s.locks == nil {
+			s.locks = map[string]*pushLock{}
+		}
+		push := s.locks[node]
+		if push == nil {
+			push = new(pushLock)
+			s.locks[node] = push
+		}
+		push.lanes++
 		s.wg.Add(1)
-		go s.runLane(s.ctx, l)
+		go s.runLane(s.ctx, l, push)
 	}
 	s.mu.Unlock()
 	s.changed()
@@ -298,8 +312,15 @@ func (s *Syncer) Wake(node string) {
 	}
 }
 
-func (s *Syncer) runLane(ctx context.Context, l *lane) {
+func (s *Syncer) runLane(ctx context.Context, l *lane, push *pushLock) {
 	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if push.lanes--; push.lanes == 0 {
+			delete(s.locks, l.Node)
+		}
+	}()
 	var (
 		cfg   json.RawMessage
 		gen   uint64
@@ -308,26 +329,29 @@ func (s *Syncer) runLane(ctx context.Context, l *lane) {
 	for {
 		// The node's push lock is taken before the dropped check, so a lane
 		// replaced while it waited for the lock sees it and pushes nothing.
-		l.push.Lock()
+		push.Lock()
 		s.mu.Lock()
 		switch {
 		case l.dropped:
 			l.running = false
 			s.mu.Unlock()
-			l.push.Unlock()
+			push.Unlock()
 			return
 		case l.has:
 			cfg, gen, l.has = l.cfg, l.gen, false
 		case !retry:
 			l.running = false
 			s.mu.Unlock()
-			l.push.Unlock()
+			push.Unlock()
 			return
 		}
 		s.mu.Unlock()
 
-		err := s.PushNode(ctx, l.Node, cfg)
-		l.push.Unlock()
+		// Capped: a hung push must not hold the node's lock for ever.
+		pctx, cancel := context.WithTimeout(ctx, Timeout)
+		err := s.PushNode(pctx, l.Node, cfg)
+		cancel()
+		push.Unlock()
 
 		s.mu.Lock()
 		if l.dropped || ctx.Err() != nil {
