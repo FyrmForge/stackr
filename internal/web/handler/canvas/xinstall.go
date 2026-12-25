@@ -398,8 +398,6 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	out, done := make(chan stream.HTML), make(chan struct{})
 	go func() {
 		defer close(out)
-		tick := time.NewTicker(stream.Heartbeat)
-		defer tick.Stop()
 		for {
 			select {
 			case l, ok := <-lines:
@@ -415,9 +413,6 @@ func (h *handler) xLogStream(c *echo.Context) error {
 				case <-done:
 					return
 				}
-			case <-tick.C:
-				// on the heartbeat the right is read again: the log ends with it
-				g.Ask()
 			case <-done:
 				return
 			}
@@ -487,10 +482,6 @@ func (h *handler) xLive(c *echo.Context) error {
 			return nil, nil
 		}
 		last = time.Now()
-		// so a change nobody signalled shows at this pace too
-		if g, _, err := stream.Open(c); err == nil {
-			g.Ask()
-		}
 		x.p = latest.Load()
 		cur, err := h.orch.ConnectorInstallOf(ctx, x.p, x.org, x.id)
 		switch {

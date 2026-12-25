@@ -352,11 +352,7 @@ func (h *handler) MoveEvents(c *echo.Context) error {
 	var latest atomic.Pointer[service.Principal]
 	latest.Store(p)
 	stream.Also(c, func(_ context.Context, who any) error {
-		v, _ := who.(*service.Principal)
-		if v == nil || authz.Can(v.Access, "org.read", resource) != nil {
-			return stream.ErrRevoked
-		}
-		latest.Store(v)
+		latest.Store(who.(*service.Principal))
 		return nil
 	})
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
