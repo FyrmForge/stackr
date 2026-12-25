@@ -35,7 +35,7 @@ export type Env = {
   now: () => number;
   path: string;
   reload: () => void;
-  bar: () => void;
+  bar: (show: boolean) => void;
   busy: () => boolean;
   native: (url: string) => Native;
   liveWs: () => string;
@@ -89,7 +89,7 @@ export class Live {
   env: Env;
   socketUrl: string;
   conn: Conn | null = null;
-  asked = false; // a reload or the bar was asked: the page asks nothing more of that sort
+  asked: string | null = null; // the path a reload or the bar was asked for: it asks nothing more of that sort
   native = false; // the socket gave up: real EventSources from now on
 
   constructor(env: Env, socketUrl: string) {
@@ -108,10 +108,18 @@ export class Live {
   }
 
   askReload(): void {
-    if (this.asked) return;
-    this.asked = true;
-    if (this.env.busy() || stamped(this.env, "live-reload:" + this.env.path)) this.env.bar();
+    if (this.asked !== null) return;
+    this.asked = this.env.path;
+    if (this.env.busy() || stamped(this.env, "live-reload:" + this.env.path)) this.env.bar(true);
     else this.env.reload();
+  }
+
+  // htmx may have gone to another page in this document: the old page's bar does not hold there
+  moved(): void {
+    if (this.asked === null || this.asked === this.env.path) return;
+    this.asked = null;
+    this.env.bar(false);
+    if (this.conn?.stopped) this.askReload(); // nothing is live here either
   }
 
   // signed out: reload at once, busy or not, the server sends the login page
@@ -427,7 +435,6 @@ export class LiveSource {
       return;
     }
     this.bad = 0;
-    this.wait = 500;
     if (typeof f.last === "string") this.last = f.last;
     // an event without its own id carries the last one seen, as an EventSource does
     const e = { type: f.event as string, data: f.data as string, lastEventId: this.last ?? "" };
@@ -484,9 +491,9 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
       return location.pathname;
     },
     reload: () => location.reload(),
-    bar: () => {
+    bar: (show) => {
       const b = document.getElementById("stale-page");
-      if (b) b.hidden = false;
+      if (b) b.hidden = !show;
     },
     busy: () => !!document.querySelector("term-pane") || !!(window as Win).pollDirty?.(document.body),
     native: (url) => new EventSource(url, { withCredentials: true }) as unknown as Native,
@@ -496,6 +503,7 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const live = new Live(env, `${proto}//${location.host}/-/live/ui?v=1`);
   htmx.createEventSource = (url) => live.create(url);
+  for (const e of ["htmx:afterSettle", "htmx:historyRestore"]) document.addEventListener(e, () => live.moved());
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) live.resume();
   });

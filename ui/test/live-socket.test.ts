@@ -71,6 +71,7 @@ function world() {
     seq: 0,
     reloads: 0,
     bars: 0,
+    unbars: 0,
     busy: false,
     liveWs: "/-/events /connectors/live",
     answer: true as true | false | "hold" | "reject", // what the panel check says
@@ -109,7 +110,7 @@ function page(w: World, path = "/acme/x") {
     now: () => w.now,
     path,
     reload: () => void w.reloads++,
-    bar: () => void w.bars++,
+    bar: (show: boolean) => void (show ? w.bars++ : w.unbars++),
     busy: () => w.busy,
     native(url: string) {
       const n = new FakeNative(url);
@@ -732,4 +733,50 @@ test("a stream made inside an onerror handler does not open a second socket", ()
   s.drop();
   run(w, 4000);
   assert.equal(w.sockets.length, 2, "the dropped socket and one new one");
+});
+
+test("open, one event, then closed 500, again and again: the backoff reaches 4 s", () => {
+  const w = world();
+  const { s } = opened(w);
+  for (const wait of [500, 1000, 2000, 4000, 4000]) {
+    const id = subs(s).length;
+    s.frame(open(id));
+    s.frame(ev(id, "graph", "x"));
+    s.frame(closed(id, 500));
+    const before = subs(s).length;
+    run(w, wait - 1);
+    assert.equal(subs(s).length, before, `no resubscribe before ${wait} ms`);
+    run(w, 1);
+    assert.equal(subs(s).length, before + 1, `resubscribe at ${wait} ms`);
+  }
+});
+
+test("the bar goes with the page it was for, and the next page asks for itself", () => {
+  const w = world();
+  w.busy = true;
+  const { live, s } = opened(w);
+  s.frame(closed(1, 404));
+  live.moved(); // a swap on the same page (a drawer): the bar stays
+  assert.deepEqual([w.bars, w.unbars], [1, 0]);
+  (live.env as { path: string }).path = "/acme/y";
+  live.moved();
+  live.moved();
+  assert.deepEqual([w.bars, w.unbars], [1, 1]);
+  live.create("/acme/y/-/events");
+  s.frame(open(2));
+  s.frame(closed(2, 404));
+  assert.deepEqual([w.reloads, w.bars], [0, 2]);
+});
+
+test("the server refused the socket under a form: the next page reloads once", () => {
+  const w = world();
+  w.busy = true;
+  const { live, s } = opened(w);
+  s.drop(1008);
+  assert.deepEqual([w.reloads, w.bars], [0, 1]);
+  w.busy = false;
+  (live.env as { path: string }).path = "/acme/y";
+  live.moved();
+  live.moved();
+  assert.deepEqual([w.reloads, w.unbars], [1, 1]);
 });

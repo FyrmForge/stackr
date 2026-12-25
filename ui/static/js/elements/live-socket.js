@@ -29,7 +29,7 @@ export class Live {
     env;
     socketUrl;
     conn = null;
-    asked = false;
+    asked = null;
     native = false;
     constructor(env, socketUrl) {
         this.env = env;
@@ -47,13 +47,21 @@ export class Live {
         return s;
     }
     askReload() {
-        if (this.asked)
+        if (this.asked !== null)
             return;
-        this.asked = true;
+        this.asked = this.env.path;
         if (this.env.busy() || stamped(this.env, "live-reload:" + this.env.path))
-            this.env.bar();
+            this.env.bar(true);
         else
             this.env.reload();
+    }
+    moved() {
+        if (this.asked === null || this.asked === this.env.path)
+            return;
+        this.asked = null;
+        this.env.bar(false);
+        if (this.conn?.stopped)
+            this.askReload();
     }
     login() {
         this.conn?.stop();
@@ -367,7 +375,6 @@ export class LiveSource {
             return;
         }
         this.bad = 0;
-        this.wait = 500;
         if (typeof f.last === "string")
             this.last = f.last;
         const e = { type: f.event, data: f.data, lastEventId: this.last ?? "" };
@@ -419,10 +426,10 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
             return location.pathname;
         },
         reload: () => location.reload(),
-        bar: () => {
+        bar: (show) => {
             const b = document.getElementById("stale-page");
             if (b)
-                b.hidden = false;
+                b.hidden = !show;
         },
         busy: () => !!document.querySelector("term-pane") || !!window.pollDirty?.(document.body),
         native: (url) => new EventSource(url, { withCredentials: true }),
@@ -432,6 +439,8 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const live = new Live(env, `${proto}//${location.host}/-/live/ui?v=1`);
     htmx.createEventSource = (url) => live.create(url);
+    for (const e of ["htmx:afterSettle", "htmx:historyRestore"])
+        document.addEventListener(e, () => live.moved());
     window.addEventListener("pageshow", (e) => {
         if (e.persisted)
             live.resume();
