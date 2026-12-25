@@ -1134,3 +1134,32 @@ func TestTrustedProxiesCloudflareKeyword(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// node_shell from a server file: turning it on is a change with an impact
+// line, so it waits for an approval, whether the value was never set or false.
+// Turning it off applies by itself, and a value already on is no change.
+func TestNodeShellNeedsApproval(t *testing.T) {
+	const impact = "admins can open a root shell on every node"
+	for name, mut := range map[string]func(*serverconfig.Live){
+		"never set":    func(*serverconfig.Live) {},
+		"set to false": func(l *serverconfig.Live) { l.Settings["node_shell"] = "false" },
+	} {
+		p := diff(t, "settings:\n  node_shell: true\n", mut)
+		if len(p.Changes) != 1 || p.Changes[0].Field != "node_shell" || p.Changes[0].Impact != impact {
+			t.Errorf("%s: changes = %+v", name, p.Changes)
+		}
+		if p.AutoOK() {
+			t.Errorf("%s: an on switch applies by itself", name)
+		}
+	}
+
+	p := diff(t, "settings:\n  node_shell: false\n", func(l *serverconfig.Live) { l.Settings["node_shell"] = "true" })
+	if len(p.Changes) != 1 || p.Changes[0].Impact != "" || !p.AutoOK() {
+		t.Errorf("off: plan = %+v", p)
+	}
+
+	p = diff(t, "settings:\n  node_shell: true\n", func(l *serverconfig.Live) { l.Settings["node_shell"] = "true" })
+	if len(p.Changes) != 0 {
+		t.Errorf("already on: plan = %+v", p)
+	}
+}

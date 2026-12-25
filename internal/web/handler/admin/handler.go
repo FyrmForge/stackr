@@ -769,6 +769,7 @@ var knobForms = map[string][]string{
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
 	"jobs":         {"workers", "seed_max_gb"},
 	"update":       {"update_check"},
+	"nodes":        {"node_shell"},
 }
 
 // ownEditor is the server knobs a section edits with a form of its own:

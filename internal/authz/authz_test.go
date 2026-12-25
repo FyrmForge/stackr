@@ -100,6 +100,9 @@ func TestCan(t *testing.T) {
 		{"unbound key, non-admin, admin verb", unbound, "user.admin", errs.ErrRefused},
 		{"unbound key, admin", adminKey, "user.admin", nil},
 		{"org-bound key, admin, admin verb", func() User { u := adminKey; u.KeyOrg = "o1"; return u }(), "user.admin", errs.ErrRefused},
+		{"node shell, org owner refused", owner, "node.shell", errs.ErrRefused},
+		{"node shell, admin passes", admin, "node.shell", nil},
+		{"node shell, org-bound admin key refused", func() User { u := adminKey; u.KeyOrg = "o1"; return u }(), "node.shell", errs.ErrRefused},
 		{"anonymous", anonymous, "org.read", errs.ErrRefused},
 	}
 	for _, tt := range tests {
@@ -199,5 +202,13 @@ func TestCanPurgeLogs(t *testing.T) {
 	}
 	if err := Can(User{ID: "a", Active: true, Admin: true}, "env.logs.purge", r); err != nil {
 		t.Errorf("admin: %v", err)
+	}
+}
+
+// The node shell is an admin verb with its own name, so a route can be
+// checked against it (the level alone would not show it is named).
+func TestNodeShellVerbIsKnown(t *testing.T) {
+	if !KnownVerb("node.shell") || LevelOf("node.shell") != LevelAdmin {
+		t.Error("node.shell is not a known admin verb")
 	}
 }

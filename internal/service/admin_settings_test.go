@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -158,5 +159,48 @@ func TestApplySharesFieldNotValue(t *testing.T) {
 	must(t, err)
 	if c, _ = w.orch.conns.Server(ctx, conn); !c.ShareAll {
 		t.Error("the share-all row did not turn share-all on")
+	}
+}
+
+// The node shell switch writes one log row per real change, from the panel
+// or a server file. Turning it on never happens without its row; turning it
+// off still works when the row cannot be written.
+func TestNodeShellSettingWritesOneRow(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := WithActor(context.Background(), adm.User.ID, "k-1")
+	setting := func() []SecurityEvent { return events(t, w, securitylog.NodeShellSetting) }
+
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true"))
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true")) // same value: no row
+	if es := setting(); len(es) != 1 || es[0].Detail != "on, panel" || es[0].TargetKind != "server" || es[0].TargetID != "server" {
+		t.Fatalf("setting rows = %+v", es)
+	}
+
+	must(t, w.orch.SetSetting(withServerFile(ctx), "node_shell", "false"))
+	if es := setting(); len(es) != 2 || es[0].Detail != "off, server file" {
+		t.Errorf("setting rows = %+v", es)
+	}
+
+	// a switch on with no row: refused, and the switch stays off
+	breakAudit(t, w)
+	if err := w.orch.SetSetting(ctx, "node_shell", "true"); err == nil {
+		t.Fatal("switched on with no log row")
+	}
+	if v, _ := w.orch.settings.Get(ctx, "node_shell"); v != "false" {
+		t.Errorf("node_shell = %q, want false", v)
+	}
+}
+
+// Switching off goes through with no log row: the failure is logged, not returned.
+func TestNodeShellOffSurvivesFailedRow(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := WithActor(context.Background(), adm.User.ID, "k-1")
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true"))
+	breakAudit(t, w)
+	must(t, w.orch.SetSetting(ctx, "node_shell", "false"))
+	if v, _ := w.orch.settings.Get(ctx, "node_shell"); v != "false" {
+		t.Errorf("node_shell = %q, want false", v)
 	}
 }

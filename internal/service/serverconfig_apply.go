@@ -561,7 +561,7 @@ func (w *serverWalk) settings() error {
 	if w.approver != "" {
 		ctx = WithActor(ctx, w.approver, "") // a server admin's approval grants a widening, as a panel save does
 	}
-	return w.o.SetSettings(ctx, vals)
+	return w.o.SetSettings(withServerFile(ctx), vals)
 }
 
 // defaults writes the server rung of the cascade from the file's block; a

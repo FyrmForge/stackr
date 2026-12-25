@@ -33,6 +33,11 @@ var securityActions = []struct{ Key, Label string }{
 	{"password.reset_ask", "password reset asked for"},
 	{"password.reset", "password reset"},
 	{"password.refused", "password refused"},
+	{"node.shell_refused", "node shell refused"},
+	{"node.shell_open", "node shell opened"},
+	{"node.shell_close", "node shell closed"},
+	{"node.shell_setting", "node shell setting changed"},
+	{"user.admin", "admin rights changed"},
 	{"grant.approve", "host access approved"},
 	{"grant.revoke", "host access revoked"},
 	{"grant.fwd_cut", "forward auth approvals cut"},
@@ -221,9 +226,9 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 			Actor:   actor,
 			Action:  actionWord(label, e.Action),
 			Target:  target(e),
-			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "password.refused" || e.Action == "node.reject" || e.Action == "connector.refused",
+			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "password.refused" || e.Action == "node.reject" || e.Action == "connector.refused" || e.Action == "node.shell_refused",
 		}
-		if e.Action == "connector.refused" {
+		if e.Action == "connector.refused" || e.Action == "node.shell_refused" || e.Action == "password.refused" {
 			r.Note = e.Detail // why, never the token
 		}
 		if r.Target == r.Actor { // a sign-in names its own user

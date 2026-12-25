@@ -668,6 +668,10 @@ func (d *differ) settingImpact(key, have, want string) string {
 		return "X-Forwarded-For is trusted from these addresses; a wrong list lets clients spoof their IP"
 	case "acme_email":
 		return "certificates are issued under this contact address from now on"
+	case "node_shell":
+		if want == "true" {
+			return "admins can open a root shell on every node"
+		}
 	}
 	return ""
 }

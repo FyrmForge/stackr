@@ -22,7 +22,7 @@ func TestAdminSections(t *testing.T) {
 		"overview":     {"Open problems", "Alerts webhook", `href="/-/setup/server/ui/domains"`},
 		"users":        {"owner@acme.test"},
 		"host-access":  {`id="tab-access"`, "Grants"},
-		"nodes":        {`id="tab-nodes"`, "Add node"},
+		"nodes":        {`id="tab-nodes"`, "Add node", `name="node_shell"`},
 		"placements":   {`id="tab-placements"`, `name="share" value="all"`},
 		"traffic":      {"External routes", `name="route_host"`},
 		"domains":      {`name="panel_domain"`, `name="root_domain"`, `name="acme_email"`, `name="trusted_proxies"`, `name="sites_through"`, `name="ipv6"`, `<textarea id="proxy_custom"`, "/-/admin/caddy/sync"},
@@ -175,5 +175,24 @@ func TestAdminInternetRow(t *testing.T) {
 	row := `name="internet"`
 	if b := s.As(t, root, "GET", "/-/admin/org-defaults", nil).Body.String(); !strings.Contains(b, row) {
 		t.Error("no internet row")
+	}
+}
+
+// The node shell switch's row reads in words on the security log.
+func TestSecurityLogNodeShellSetting(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.Orch.SetSetting(t.Context(), "node_shell", "true"))
+	b := s.As(t, root, "GET", "/-/admin/security-log", nil).Body.String()
+	for _, x := range []string{"node shell setting changed", "on, panel"} {
+		if !strings.Contains(b, x) {
+			t.Errorf("security log: no %q", x)
+		}
 	}
 }

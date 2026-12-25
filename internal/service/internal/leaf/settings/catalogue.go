@@ -128,6 +128,14 @@ var Catalogue = []Knob{
 
 	// Install-wide rows.
 	{
+		Key:     "node_shell",
+		Label:   "Node shell",
+		Type:    TBool,
+		Default: "false",
+		Scopes:  Flat,
+		Desc:    "Admins can open a root shell on a node.",
+	},
+	{
 		Key:     "workers",
 		Label:   "Job workers",
 		Type:    TInt,

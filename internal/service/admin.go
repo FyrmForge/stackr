@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -419,6 +420,9 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, 
 		if key == "root_domain" {
 			write = func() error { return o.setRootDomain(ctx, raw, strings.Join(confirm, "")) } // renames the instance domain resource
 		}
+		if key == "node_shell" {
+			write = func() error { return o.setNodeShell(ctx, raw) }
+		}
 		if err := write(); err != nil {
 			return err
 		}
@@ -454,6 +458,57 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, 
 		return errors.Join(err, o.sync.Sync(ctx))
 	}
 	return err
+}
+
+// serverFileKey marks a save the server file's apply made, so the log says so.
+type serverFileKey struct{}
+
+func withServerFile(ctx context.Context) context.Context {
+	return context.WithValue(ctx, serverFileKey{}, true)
+}
+
+// nodeShellOn is the switch's meaning: only "true" is on, anything else is off.
+func nodeShellOn(v string) bool { return v == "true" }
+
+// setNodeShell writes the node shell switch and, only when its value really
+// changes, one log row. Turning it on writes the row in the same transaction,
+// so it never switches on unlogged. Turning it off must still work, so a row
+// that cannot be written is logged and the switch goes off anyway.
+func (o *Orchestrator) setNodeShell(ctx context.Context, raw string) error {
+	was, err := o.settings.Get(ctx, "node_shell")
+	if err != nil {
+		return err
+	}
+	// stored as true or false only, so every reader sees the same two values
+	on := nodeShellOn(raw)
+	stored := strconv.FormatBool(on)
+	if on == nodeShellOn(was) {
+		return o.settings.Set(ctx, "node_shell", stored)
+	}
+	word, from := "off", "panel"
+	if on {
+		word = "on"
+	}
+	if ctx.Value(serverFileKey{}) != nil {
+		from = "server file"
+	}
+	detail := word + ", " + from
+	if !on {
+		if err := o.settings.Set(ctx, "node_shell", stored); err != nil {
+			return err
+		}
+		return o.noted(ctx, nil, securitylog.NodeShellSetting, ScopeServer, ScopeServer, detail)
+	}
+	user, key := store.ActorFrom(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.NodeShellSetting, ActorID: user, KeyID: key,
+			TargetKind: ScopeServer, TargetID: ScopeServer, Detail: detail,
+		}); err != nil {
+			return err
+		}
+		return tx.Settings.Set(ctx, "node_shell", stored)
+	})
 }
 
 // checkSetting is one key's refusal; a panel domain is stored cleaned.

@@ -18,6 +18,8 @@ type NodesView struct {
 	Pending []PendingRow
 	Rows    []NodeRow
 	Adder   *AddNodeView // the open add-node steps, nil = closed
+	// Knobs is the node shell switch, one flat row above the list; nil = not shown.
+	Knobs *c.SettingsFormView
 }
 
 // TrafficView is the Traffic section: the cluster-wide default ingress and
@@ -580,6 +582,9 @@ templ Nodes(v NodesView) {
 			@AddNodeModal(*v.Adder)
 		}
 		@c.Section("", "", "") {
+			if v.Knobs != nil {
+				@c.SettingsForm(*v.Knobs)
+			}
 			<ul class="space-y-3">
 				for _, r := range v.Rows {
 					@NodeItem(r)

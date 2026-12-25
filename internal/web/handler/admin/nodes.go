@@ -331,6 +331,11 @@ func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 		return nil, err
 	}
 	v := ui.NodesView{Add: nodesBase + "/add", Adder: x.adder, Placements: ui.Href("placements")}
+	knobs, err := h.settings(c, "nodes", nil)
+	if err != nil {
+		return nil, err
+	}
+	v.Knobs = &knobs
 	ps, err := h.orch.PendingNodes(ctx)
 	if err != nil {
 		return nil, err
