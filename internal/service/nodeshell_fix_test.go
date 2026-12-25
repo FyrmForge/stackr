@@ -165,8 +165,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 		}
 	}
 	setup := func(t *testing.T) (*world, *Principal, *shellFake) {
-		w, by := shellDockerWorld(t)
-		w.orch.shellLive.pace = pace
+		w, by := shellDockerWorld(t, withShellPace(pace))
 		return w, by, steer(w)
 	}
 
@@ -250,8 +249,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 // switch check must go on.
 func TestNodeShellWatchesWhileTheDatabaseIsHeld(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: 5 * time.Millisecond, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 5 * time.Millisecond, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	held, release := make(chan struct{}), make(chan struct{})
@@ -315,7 +313,7 @@ func TestNodeShellHangUpIsClientLeft(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
 		var armed atomic.Bool
-		w, by := shellWorldWith(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
+		w, by := shellDockerWorld(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
 			return hookSettings{SettingStore: s, get: func(k string) {
 				if k == "node_shell" && armed.Load() {
 					cancel()
@@ -378,26 +376,12 @@ func (h hookSettings) Set(ctx context.Context, k, v string) error {
 	return err
 }
 
-// shellWorldWith is shellWorld with options.
-func shellWorldWith(t *testing.T, opts ...Option) (*world, *Principal) {
-	t.Helper()
-	w := newWorld(t, opts...)
-	u, err := w.orch.users.CreateAdmin(context.Background(), "adm@x.test", pwHash(t, adminPW), "Adm")
-	must(t, err)
-	must(t, w.orch.settings.Set(context.Background(), "node_shell", "true"))
-	shellNode(t, w, "w1", node.StatusOnline)
-	by := &Principal{User: u}
-	by.Access.ID, by.Access.Active, by.Access.Admin = u.ID, true, true
-	w.orch.docker.(*DockerRouter).Set("w1", w.fake)
-	return w, by
-}
-
 // A hang up right after the save does not lose the off row.
 func TestNodeShellOffRowSurvivesHangUp(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	var armed atomic.Bool
-	w, _ := shellWorldWith(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
+	w, _ := shellDockerWorld(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
 		return hookSettings{SettingStore: s, set: func(k string) {
 			if k == "node_shell" && armed.Load() {
 				cancel()
@@ -451,16 +435,16 @@ func TestNodeShellDurationIsTheShell(t *testing.T) {
 // An image that is gone and cannot be pulled again is the image's failure.
 func TestNodeShellSecondPullFailsIsImageFailed(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	installPanel(w)
-	w.fake.Err = map[string]error{"Run": docker.ErrNotFound}
 	asked := 0
-	w.orch.dh.image = func(context.Context) (string, error) {
-		if asked++; asked > 1 {
-			return "", errors.New("registry down")
+	w, by := shellDockerWorld(t, installPanel(), withSetup(func(o *Orchestrator) {
+		o.dh.image = func(context.Context) (string, error) {
+			if asked++; asked > 1 {
+				return "", errors.New("registry down")
+			}
+			return "stackr:v1", nil
 		}
-		return "stackr:v1", nil
-	}
+	}))
+	w.fake.Err = map[string]error{"Run": docker.ErrNotFound}
 	_, err := openShell(t, w, by, "w1", nil, nil)
 	if !refusedAs(err, ShellImageFailed) {
 		t.Fatalf("err = %v, want %q", err, ShellImageFailed)
@@ -470,8 +454,7 @@ func TestNodeShellSecondPullFailsIsImageFailed(t *testing.T) {
 // Settings nobody can read end the shell under their own name.
 func TestNodeShellUnreadableSetting(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
 	must(t, w.orch.readDB.Close())
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
@@ -629,8 +612,7 @@ func TestNodeShellRevokeIsNotClientLeft(t *testing.T) {
 	})
 	t.Run("during the pull", func(t *testing.T) {
 		t.Parallel()
-		w, by := shellDockerWorld(t)
-		installPanel(w)
+		w, by := shellDockerWorld(t, installPanel())
 		w.fake.PullFor = time.Minute
 		ctx, cancel := context.WithCancelCause(context.Background())
 		steer(w).pull = func() { cancel(revoked) }

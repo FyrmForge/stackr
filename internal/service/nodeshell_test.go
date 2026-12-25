@@ -19,9 +19,9 @@ import (
 
 // shellDockerWorld is shellWorld with w1's Docker answered by the fake, as a
 // worker's client is in production.
-func shellDockerWorld(t *testing.T) (*world, *Principal) {
+func shellDockerWorld(t *testing.T, opts ...Option) (*world, *Principal) {
 	t.Helper()
-	w, by := shellWorld(t)
+	w, by := shellWorld(t, opts...)
 	r, ok := w.orch.docker.(*DockerRouter)
 	if !ok {
 		t.Fatal("the world has no docker router")
@@ -32,10 +32,17 @@ func shellDockerWorld(t *testing.T) (*world, *Principal) {
 
 // installPanel makes the world an installed panel: the helper image comes
 // from the registry (dh.image is stubbed) and the controller runs its proxy.
-func installPanel(w *world) {
-	w.orch.cfg.Version = "0.8.2"
-	w.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	w.orch.dh.image = func(context.Context) (string, error) { return "stackr:v1", nil }
+func installPanel() Option {
+	return withSetup(func(o *Orchestrator) {
+		o.cfg.Version = "0.8.2"
+		o.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
+		o.dh.image = func(context.Context) (string, error) { return "stackr:v1", nil }
+	})
+}
+
+// withShellPace shortens the shell's checks; the test's pace, not defaultPace.
+func withShellPace(p shellPace) Option {
+	return withSetup(func(o *Orchestrator) { o.shellLive.pace = p })
 }
 
 // openShell takes a ticket for node and opens its shell.
@@ -218,21 +225,23 @@ func TestNodeShellFinishTwice(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellImageGoneOnWorkerPullsOnce(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	installPanel(w)
-	w.fake.Err = map[string]error{}
+	var hookWorld atomic.Pointer[world] // the hook runs once the world exists
 	asked := 0
-	w.orch.dh.image = func(context.Context) (string, error) {
-		asked++
-		w.fake.Edit(func() {
-			if asked == 1 {
-				w.fake.Err["Run"] = docker.ErrNotFound
-			} else {
-				delete(w.fake.Err, "Run")
-			}
-		})
-		return "stackr:v1", nil
-	}
+	w, by := shellDockerWorld(t, installPanel(), withSetup(func(o *Orchestrator) {
+		o.dh.image = func(context.Context) (string, error) {
+			asked++
+			hookWorld.Load().fake.Edit(func() {
+				if asked == 1 {
+					hookWorld.Load().fake.Err["Run"] = docker.ErrNotFound
+				} else {
+					delete(hookWorld.Load().fake.Err, "Run")
+				}
+			})
+			return "stackr:v1", nil
+		}
+	}))
+	hookWorld.Store(w)
+	w.fake.Err = map[string]error{}
 	var progress bytes.Buffer
 	sess, err := openShell(t, w, by, "w1", &progress, nil)
 	must(t, err)
@@ -253,8 +262,7 @@ func TestNodeShellImageGoneOnWorkerPullsOnce(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellControllerNoPull(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	installPanel(w)
+	w, by := shellDockerWorld(t, installPanel())
 	w.fake.Containers = append(w.fake.Containers, docker.Container{ID: "proxy", Name: installspec.ProxyName, State: "running", Image: "stackr:ctl"})
 	w.fake.Err = map[string]error{"Pull": errors.New("registry down")}
 	ctx := context.Background()
@@ -294,8 +302,7 @@ func TestNodeShellFakeHostDevImage(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellSettingOffClosesWhileOpen(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	must(t, w.orch.settings.Set(context.Background(), "node_shell", "false"))
@@ -314,8 +321,7 @@ func TestNodeShellSettingOffClosesWhileOpen(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellFinishesAnUnansweredClose(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: 20 * time.Millisecond}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: 20 * time.Millisecond}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	must(t, w.orch.settings.Set(context.Background(), "node_shell", "false"))
@@ -336,8 +342,7 @@ func TestNodeShellFinishesAnUnansweredClose(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellMaxTime(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: time.Hour, check: time.Hour, max: 20 * time.Millisecond, grace: time.Hour}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: time.Hour, max: 20 * time.Millisecond, grace: time.Hour}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	defer sess.Finish("test")
@@ -355,8 +360,7 @@ func TestNodeShellMaxTime(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellHeartbeatStopsAtFinish(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.orch.shellLive.pace = shellPace{beat: 5 * time.Millisecond, check: time.Hour, max: time.Hour, grace: time.Hour}
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 5 * time.Millisecond, check: time.Hour, max: time.Hour, grace: time.Hour}))
 	touches := func() int {
 		n := 0
 		for _, c := range w.fake.Calls() {
@@ -582,10 +586,10 @@ func TestNodeShellCancelInRecheckLeavesNothing(t *testing.T) {
 // Fails first: NodeShell reports start failed for a cancelled run (behaviour).
 func TestNodeShellCancelledRunIsClientLeft(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	installPanel(w)
 	ctx, cancel := context.WithCancel(context.Background())
-	w.orch.dh.image = func(context.Context) (string, error) { cancel(); return "stackr:v1", nil }
+	w, by := shellDockerWorld(t, installPanel(), withSetup(func(o *Orchestrator) {
+		o.dh.image = func(context.Context) (string, error) { cancel(); return "stackr:v1", nil }
+	}))
 	w.fake.Err = map[string]error{"Run": errors.New("daemon says no")}
 	tk, err := w.orch.NodeShellTicket(context.Background(), by, "sess-1", "w1", adminPW, pwMeta)
 	must(t, err)
@@ -599,8 +603,7 @@ func TestNodeShellCancelledRunIsClientLeft(t *testing.T) {
 // Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellClientLeavesDuringPull(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
-	installPanel(w)
+	w, by := shellDockerWorld(t, installPanel())
 	w.fake.PullFor = time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
 	steer(w).pull = cancel // the client leaves with the pull under way

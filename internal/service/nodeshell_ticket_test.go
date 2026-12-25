@@ -19,16 +19,18 @@ import (
 )
 
 // shellWorld is an admin with a session (no key), the node shell switched on
-// and one online worker w1.
-func shellWorld(t *testing.T) (*world, *Principal) {
+// and one online worker w1. opts go to newWorld.
+func shellWorld(t *testing.T, opts ...Option) (*world, *Principal) {
 	t.Helper()
-	w, adm := secWorld(t)
+	w := newWorld(t, opts...)
+	u, err := w.orch.users.CreateAdmin(context.Background(), "adm@x.test", pwHash(t, adminPW), "Adm")
+	must(t, err)
 	ctx := context.Background()
 	must(t, w.orch.settings.Set(ctx, "node_shell", "true"))
 	shellNode(t, w, "w1", node.StatusOnline)
-	by := *adm
-	by.KeyID = ""
-	return w, &by
+	by := &Principal{User: u}
+	by.Access.ID, by.Access.Active, by.Access.Admin = u.ID, true, true
+	return w, by
 }
 
 func shellNode(t *testing.T, w *world, id, status string) {
