@@ -180,7 +180,7 @@ func (o *Orchestrator) RegistryOverview(ctx context.Context) (RegistryOverview, 
 		v.Versions += u.Versions
 		v.Bytes += u.Bytes
 	}
-	if c, ok := o.LastRegistryClean(); ok {
+	if c, ok := o.LastRegistryClean(ctx); ok {
 		v.Last = &RegistryCleanState{At: c.At, Deleted: c.Deleted, Freed: c.Freed, Errors: c.Errors}
 	}
 	return v, nil

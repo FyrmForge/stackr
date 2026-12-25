@@ -181,7 +181,7 @@ func TestRegistrySweep(t *testing.T) {
 	if !gc {
 		t.Errorf("no garbage collect run: %v", w.fake.Calls())
 	}
-	res, ok := w.orch.LastRegistryClean()
+	res, ok := storedClean(t, w)
 	if !ok || res.Deleted != 6 || !res.Manual || len(res.Errors) != 0 || !res.Measured {
 		t.Errorf("result = %+v, %v", res, ok)
 	}
@@ -209,8 +209,87 @@ func TestRegistrySweepFailureOpensGate(t *testing.T) {
 	if w.orch.regs.Gate().Closed() {
 		t.Error("gate shut after a failed sweep")
 	}
-	if res, ok := w.orch.LastRegistryClean(); !ok || len(res.Errors) == 0 {
+	if res, ok := storedClean(t, w); !ok || len(res.Errors) == 0 {
 		t.Errorf("result = %+v, %v", res, ok)
+	}
+}
+
+// storedClean is the sweep's result as the settings row keeps it.
+func storedClean(t *testing.T, w *world) (RegistryClean, bool) {
+	t.Helper()
+	v, ok, err := w.st.Settings.Get(context.Background(), "registry.clean.last")
+	must(t, err)
+	var res RegistryClean
+	if ok {
+		must(t, json.Unmarshal([]byte(v), &res))
+	}
+	return res, ok
+}
+
+// reopenPanel restarts the panel on the same data dir, as a reboot does.
+func reopenPanel(t *testing.T, w *world) *Orchestrator {
+	t.Helper()
+	must(t, w.orch.Close())
+	dir := w.orch.cfg.DataDir
+	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
+		WithDocker(w.fake), WithVIP(vipStub{}),
+		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+	must(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	return o
+}
+
+// The newest result, good or failed, shows on the registry page after a panel
+// restart.
+func TestRegistryCleanStatusSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		execErr error
+	}{
+		{"ok", nil},
+		{"failed", context.DeadlineExceeded},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			ctx := context.Background()
+			srv := httptest.NewServer(&fakeRegistry{tags: map[string]map[string]string{}})
+			defer srv.Close()
+			w.orch.regs.WithBase(srv.URL)
+			w.fake.ExecOut = "512\t/var/lib/registry\n"
+			if c.execErr != nil {
+				w.fake.Err = map[string]error{"Exec": c.execErr}
+			}
+			j, err := w.orch.CleanRegistryNow(ctx, "u1")
+			must(t, err)
+			w.wait(t, j.ID)
+
+			o := reopenPanel(t, w)
+			o.regs.WithBase(srv.URL)
+			v, err := o.RegistryOverview(ctx)
+			must(t, err)
+			if v.Last == nil {
+				t.Fatal("last clean not shown after restart")
+			}
+			if failed := c.execErr != nil; failed != (len(v.Last.Errors) > 0) {
+				t.Errorf("last clean = %+v, want failed %v", v.Last, failed)
+			}
+		})
+	}
+}
+
+// A row that cannot be parsed shows as not known; the overview still loads.
+func TestRegistryCleanBrokenRowKeepsOverview(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	must(t, w.st.Settings.Set(ctx, "registry.clean.last", "{not json"))
+	v, err := w.orch.RegistryOverview(ctx)
+	if err != nil {
+		t.Fatalf("overview failed: %v", err)
+	}
+	if v.Last != nil {
+		t.Errorf("last clean = %+v, want not known", v.Last)
 	}
 }
 
