@@ -56,6 +56,7 @@ type DefaultsView struct {
 	IngressAction, ExitAction string
 	Ingress, Exit             string // node id in force; Exit "" = each node's own uplink
 	IngressNodes, ExitNodes   []Option
+	ExitGone                  string // name of a default exit whose server is gone; "" = none
 	// Preview is the DNS check of a switch to a node, nil = none asked. The
 	// ingress form posts to IngressAction for it; Confirm then moves the default.
 	Preview *IngressPreview
@@ -358,8 +359,10 @@ type WarningRow struct {
 
 // ForgetBody is the list inside the forget dialog.
 type ForgetBody struct {
-	Name string
-	Lost []string
+	Name        string
+	Lost        []string
+	NoInternet  []string
+	DefaultExit bool
 }
 
 // versionNote reads "0.6.0-dev.12, behind" or "0.6.0-dev.9, too old".
@@ -766,6 +769,12 @@ templ ForgetWarning(b ForgetBody) {
 				<li>{ l }</li>
 			}
 		</ul>
+	}
+	if len(b.NoInternet) > 0 {
+		<p class="text-sm text-rw-text mt-2">These apps lose their internet: { strings.Join(b.NoInternet, ", ") }.</p>
+	}
+	if b.DefaultExit {
+		<p class="text-sm text-rw-muted mt-2">Apps on the default exit have no internet until you pick another.</p>
 	}
 	<p class="text-sm text-rw-muted mt-2">Cut off at once:</p>
 	<ul class="text-sm text-rw-text list-disc pl-5">

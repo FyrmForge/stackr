@@ -35,6 +35,15 @@ templ Traffic(v TrafficView) {
 						</select>
 					</div>
 				</form>
+				if d.ExitGone != "" {
+					<div class="flex flex-wrap items-center gap-3 mt-3">
+						<p class="text-sm text-rw-text">{ d.ExitGone } is gone. Apps on it have no internet until you pick another.</p>
+						<form hx-post={ d.ExitAction } hx-target={ target() } hx-swap="outerHTML">
+							<input type="hidden" name="node" value=""/>
+							<button type="submit" class="btn btn-ghost btn-sm">Clear</button>
+						</form>
+					</div>
+				}
 			}
 		} else {
 			@c.Section("Ingress and exit", "instance", "") {

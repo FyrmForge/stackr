@@ -328,6 +328,9 @@ func (a *app) showDefaults() error {
 	if exit == "(none)" || exit == "" {
 		exit = "each node's own uplink"
 	}
+	if m["exit_gone"] == true {
+		exit += " (gone, apps on it have no internet)"
+	}
 	a.say("default ingress\t%s\ndefault exit\t%s", cell(m["ingress"]), exit)
 	return nil
 }

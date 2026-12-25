@@ -61,7 +61,7 @@ func (h *handler) reviewBackupMove(c *echo.Context, req service.BackupEnvMoveRev
 	}
 	w := ui.BackupMoveReview{
 		Env: middleware.ScopeOf(c).Env.Name, From: plan.FromPlacement, To: plan.ToPlacement,
-		Destination: plan.DestinationLabel, Volumes: plan.Volumes, Action: base(c) + "/move/start",
+		Destination: plan.DestinationLabel, Volumes: plan.Volumes, Stays: strings.Join(plan.Stays, ", "), Action: base(c) + "/move/start",
 		Vals: confirmVals(vals, ui.DNSView{}),
 	}
 	// The choice itself is part of the review. Switching it reads and shows a

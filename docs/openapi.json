@@ -717,6 +717,12 @@
           "review": {
             "type": "string"
           },
+          "stays": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "to_placement": {
             "type": "string"
           },
@@ -729,6 +735,7 @@
         },
         "required": [
           "volumes",
+          "stays",
           "dns",
           "from_placement",
           "to_placement",
@@ -3119,13 +3126,17 @@
           "exit": {
             "type": "string"
           },
+          "exit_gone": {
+            "type": "boolean"
+          },
           "ingress": {
             "type": "string"
           }
         },
         "required": [
           "ingress",
-          "exit"
+          "exit",
+          "exit_gone"
         ],
         "type": "object"
       },
@@ -4641,6 +4652,31 @@
         ],
         "type": "object"
       },
+      "ForgetExits": {
+        "properties": {
+          "default_exit": {
+            "type": "boolean"
+          },
+          "lost": {
+            "items": {
+              "$ref": "#/components/schemas/NodeEnv"
+            },
+            "type": "array"
+          },
+          "no_internet": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lost",
+          "no_internet",
+          "default_exit"
+        ],
+        "type": "object"
+      },
       "ForgetOut": {
         "properties": {
           "job": {
@@ -5995,6 +6031,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "hold": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -6636,6 +6675,33 @@
           "was_bytes",
           "formatted",
           "erroring"
+        ],
+        "type": "object"
+      },
+      "NodeEnv": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "tiles": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "placement",
+          "pin",
+          "tiles"
         ],
         "type": "object"
       },
@@ -18597,6 +18663,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ForgetOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/forget-plan": {
+      "get": {
+        "operationId": "admin.node-forget-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgetExits"
                 }
               }
             },

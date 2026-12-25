@@ -379,6 +379,9 @@ func (h *handler) trafficTab(c *echo.Context, x extra) (templ.Component, error) 
 			d.Ingress = id
 		}
 		d.Exit = h.orch.DefaultExit(ctx)
+		if dv, err := h.orch.Defaults(ctx); err == nil && dv.ExitGone {
+			d.ExitGone = dv.Exit
+		}
 		if f := refill(c, d.IngressAction); f != nil {
 			d.Ingress = f.Get("node")
 		}
@@ -730,13 +733,13 @@ func (h *handler) nodeView(c *echo.Context, d service.NodeDetail, base, tab stri
 			v.JoinCommand, v.JoinTwoStep = out.OneLine, out.TwoStep
 			v.JoinExpires = "in " + fmt.Sprint(int(time.Until(out.ExpiresAt).Round(time.Minute).Minutes())) + " minutes"
 		}
-		lost, err := h.orch.ForgetPreview(c.Request().Context(), d.ID)
+		fx, err := h.orch.ForgetExits(c.Request().Context(), d.ID)
 		if err != nil {
 			return v, err
 		}
 		vals, _ := json.Marshal(map[string]string{"confirm": d.Name})
-		fb := ui.ForgetBody{Name: d.Name}
-		for _, e := range lost {
+		fb := ui.ForgetBody{Name: d.Name, NoInternet: fx.NoInternet, DefaultExit: fx.DefaultExit}
+		for _, e := range fx.Lost {
 			fb.Lost = append(fb.Lost, e.Path)
 		}
 		v.Remove = comp.ConfirmView{

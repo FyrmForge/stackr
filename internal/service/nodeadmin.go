@@ -71,10 +71,11 @@ func rejoin(n store.Node) bool { return n.Status == node.StatusPending && n.WGAd
 
 // NodeEnv is an env on a node.
 type NodeEnv struct {
-	ID, Path  string // "org / stack / env"
-	Placement string // the placement the env belongs to
-	Pin       string // where its placement came from
-	Tiles     int
+	ID        string `json:"id"`
+	Path      string `json:"path"`      // "org/stack/env"
+	Placement string `json:"placement"` // the placement the env belongs to
+	Pin       string `json:"pin"`       // where its placement came from
+	Tiles     int    `json:"tiles"`
 }
 
 // NodeCertInfo is one certificate of a node.

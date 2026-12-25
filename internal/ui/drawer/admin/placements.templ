@@ -87,6 +87,7 @@ type MoveEnvRow struct {
 type MoveProgressView struct {
 	Placement, State, From, To, Error string
 	Done, All                         int
+	Restored                          bool // a finished rebuild from backups
 	Envs                              []MoveProgressEnv
 	Poll, Retry, Back                 string
 }
@@ -316,6 +317,9 @@ templ MoveProgress(v MoveProgressView) {
 			<span class="ml-auto">@c.Chip(moveStateWord(v.State), moveStateTone(v.State))</span>
 		</div>
 		<p class="text-sm text-rw-muted" aria-live="polite">{ fmt.Sprint(v.Done) } of { plural(v.All, "env") } moved.</p>
+		if v.Restored {
+			<p class="text-sm text-rw-muted">Restores and deploys are queued. An app starts only when its restores ended well.</p>
+		}
 		if v.Error != "" {
 			<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
 		}

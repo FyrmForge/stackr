@@ -79,6 +79,7 @@ type PlacementMoveStatus struct {
 	From, To  string
 	Done, All int
 	Error     string
+	Restore   bool // a rebuild from backups off a forgotten node
 	Envs      []MoveStatus
 }
 
@@ -1227,7 +1228,7 @@ func (o *Orchestrator) PlacementMove(ctx context.Context, placement string) (*Pl
 		return nil, err
 	}
 	nm := o.pmNodeNames(ctx)
-	s := &PlacementMoveStatus{State: pm.State, From: nm.label(pm.FromNode), To: nm.label(pm.ToNode), Error: pm.Error}
+	s := &PlacementMoveStatus{State: pm.State, From: nm.label(pm.FromNode), To: nm.label(pm.ToNode), Error: pm.Error, Restore: pm.Restore}
 	es, err := o.store.Environments.ListByPlacement(ctx, p.ID)
 	if err != nil {
 		return nil, err
