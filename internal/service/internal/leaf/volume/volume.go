@@ -130,6 +130,7 @@ func (l *Leaf) CheckHere(ctx context.Context, v store.Volume) error {
 
 // takeBack writes v's row as live again, under the orphan lock and on a fresh
 // read of where the data is. A live volume names no node: it follows its env.
+// The orphan lock does not cover a node change, so the write does.
 func (l *Leaf) takeBack(ctx context.Context, v *store.Volume, set func(*store.Volume)) error {
 	l.orphanMu.Lock()
 	defer l.orphanMu.Unlock()
@@ -140,13 +141,22 @@ func (l *Leaf) takeBack(ctx context.Context, v *store.Volume, set func(*store.Vo
 	if err := l.CheckHere(ctx, cur); err != nil {
 		return err
 	}
+	read := cur
 	if cur.OrphanedAt != nil && cur.ScopeKind == "env" && l.Node != nil {
 		cur.NodeID = ""
 	}
 	cur.OrphanedAt = nil
 	set(&cur)
 	*v = cur
-	return l.volumes.Update(ctx, cur)
+	if read.OrphanedAt == nil {
+		return l.volumes.Update(ctx, cur)
+	}
+	ok, err := l.volumes.TakeBack(ctx, read, cur)
+	if err == nil && !ok {
+		*v = read
+		err = errs.Conflictf("%s changed while it was added back. Try again.", read.Slug)
+	}
+	return err
 }
 
 // at is ctx for Docker calls on the node v lives on, and that node's id ("" when
@@ -352,7 +362,9 @@ func (l *Leaf) ReadContents(ctx context.Context, v store.Volume) (Contents, erro
 			if err != nil {
 				return ContentsUnknown, err
 			}
-			switch u := use[v.Name]; {
+			switch u, ok := use[v.Name]; {
+			case !ok:
+				return ContentsUnknown, fmt.Errorf("the disk gave no answer for %s", v.Name)
 			case u.Missing:
 				return ContentsUnknown, &MissingError{Node: node}
 			case !u.Empty:
