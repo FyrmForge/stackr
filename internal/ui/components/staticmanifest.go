@@ -12,7 +12,7 @@ var StaticManifest = map[string]string{
 	"images/logo-mark.png": "images/logo-mark.c7991eef2bbb.png",
 	"js/elements/confirm-dialog.js": "js/elements/confirm-dialog.ec3e4f3108d6.js",
 	"js/elements/fill-from.js": "js/elements/fill-from.5ace4bade0b9.js",
-	"js/elements/flash-toast.js": "js/elements/flash-toast.501050e8900f.js",
+	"js/elements/flash-toast.js": "js/elements/flash-toast.022ed2b9d288.js",
 	"js/elements/graph-canvas.js": "js/elements/graph-canvas.1f0412f2c20d.js",
 	"js/elements/graph-node.js": "js/elements/graph-node.1f8fc46a398f.js",
 	"js/elements/local-time.js": "js/elements/local-time.8c2649648e5f.js",
