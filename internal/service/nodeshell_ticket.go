@@ -1,0 +1,219 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+const (
+	shellTicketTTL  = 30 * time.Second
+	shellTicketsMax = 3 // unused tickets kept per login session
+	shellCoolOff    = 24 * time.Hour
+	// adminGranted and adminRemoved are the user.admin detail words.
+	adminGranted = "granted"
+	adminRemoved = "removed"
+)
+
+// Why a node shell is refused. The handler tells them apart by these, not by
+// the text.
+const (
+	ShellOff        = "setting off"
+	ShellCoolingOff = "cooling off"
+	ShellOffline    = "node offline"
+	ShellTooOld     = "node too old"
+	ShellPassword   = "password"
+	ShellLimited    = "too many tries"
+)
+
+// ShellRefusal is a refused node shell. Err is what the user reads.
+type ShellRefusal struct {
+	Reason string
+	Err    error
+}
+
+func (e ShellRefusal) Error() string { return e.Err.Error() }
+func (e ShellRefusal) Unwrap() error { return e.Err }
+
+// errShellLink is the one answer for a ticket that is unknown, used, expired
+// or presented by the wrong session, user or node.
+var errShellLink = errs.Refused{Msg: "This shell link has expired. Open it again."}
+
+// shellTicket is one unused ticket. Only its hash is kept.
+type shellTicket struct {
+	sessionID, userID, nodeID string
+	expires                   time.Time
+	seq                       uint64
+}
+
+// shellTickets is the set of unused tickets. Its zero value is ready.
+// ponytail: in memory, one lock; a restart drops every ticket, so a shell
+// asks for the password again.
+type shellTickets struct {
+	mu  sync.Mutex
+	seq uint64
+	m   map[[32]byte]shellTicket
+}
+
+// issueTicket makes a ticket for one shell and returns it. Expired tickets
+// are swept, and the session's oldest unused ticket goes when it would have
+// more than shellTicketsMax.
+func (o *Orchestrator) issueTicket(sessionID, userID, nodeID string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(b)
+	t := &o.shells
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[[32]byte]shellTicket{}
+	}
+	now := time.Now()
+	for k, v := range t.m {
+		if !now.Before(v.expires) {
+			delete(t.m, k)
+		}
+	}
+	for {
+		var oldest [32]byte
+		n := 0
+		for k, v := range t.m {
+			if v.sessionID != sessionID {
+				continue
+			}
+			n++
+			if n == 1 || v.seq < t.m[oldest].seq {
+				oldest = k
+			}
+		}
+		if n < shellTicketsMax {
+			break
+		}
+		delete(t.m, oldest)
+	}
+	t.seq++
+	t.m[sha256.Sum256([]byte(ticket))] = shellTicket{
+		sessionID: sessionID, userID: userID, nodeID: nodeID,
+		expires: now.Add(shellTicketTTL), seq: t.seq,
+	}
+	return ticket, nil
+}
+
+// takeTicket uses a ticket once. It is removed whatever the answer, so a
+// presented ticket that does not match is burnt.
+func (o *Orchestrator) takeTicket(ticket, sessionID, userID, nodeID string) error {
+	k := sha256.Sum256([]byte(ticket))
+	t := &o.shells
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, ok := t.m[k]
+	delete(t.m, k)
+	if !ok || !time.Now().Before(v.expires) || v.sessionID != sessionID || v.userID != userID || v.nodeID != nodeID {
+		return errShellLink
+	}
+	return nil
+}
+
+// shellCoolingOff is true when the user's password was set, changed or reset,
+// or the user was made admin, within the last 24 hours. An error means the
+// log could not be read; the caller fails closed.
+func (o *Orchestrator) shellCoolingOff(ctx context.Context, userID string) (bool, error) {
+	since := time.Now().Add(-shellCoolOff)
+	log := securitylog.New(o.store.SecurityEvents)
+	for _, action := range []string{securitylog.PasswordSet, securitylog.PasswordChange, securitylog.PasswordReset, securitylog.UserAdmin} {
+		rows, err := log.List(ctx, store.SecurityFilter{Action: action, TargetKind: "user", TargetID: userID, Since: since})
+		if err != nil {
+			return false, err
+		}
+		for _, r := range rows {
+			if r.Action != securitylog.UserAdmin || r.Detail == adminGranted {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// shellRow writes one node shell row about nodeID for by. A caller that hangs
+// up does not get out of its row.
+func (o *Orchestrator) shellRow(ctx context.Context, action string, by *Principal, nodeID, detail string, meta RequestMeta) error {
+	ctx = context.WithoutCancel(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: action, ActorID: by.User.ID, KeyID: by.KeyID,
+			TargetKind: "node", TargetID: nodeID, Detail: detail,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
+	})
+}
+
+// refuse writes the refusal row and returns the typed refusal. A failed row
+// is logged; the refusal stands.
+func (o *Orchestrator) refuse(ctx context.Context, by *Principal, nodeID, name, reason string, meta RequestMeta, err error) error {
+	if rerr := o.shellRow(ctx, securitylog.NodeShellRefused, by, nodeID, reason+", "+name, meta); rerr != nil {
+		slog.Error("audit", "action", securitylog.NodeShellRefused, "error", rerr.Error())
+	}
+	return ShellRefusal{Reason: reason, Err: err}
+}
+
+// NodeShellTicket checks everything a shell needs before the helper starts:
+// the switch, the cooling off, the node, the password. On success it returns
+// the ticket the browser sends over the socket.
+func (o *Orchestrator) NodeShellTicket(ctx context.Context, by *Principal, sessionID, nodeID, password string, meta RequestMeta) (string, error) {
+	if by == nil || by.KeyID != "" || sessionID == "" {
+		return "", errs.ErrRefused
+	}
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if err != nil {
+		return "", err
+	}
+	on, err := o.settings.Get(ctx, "node_shell")
+	if err != nil {
+		return "", err
+	}
+	if !nodeShellOn(on) {
+		return "", o.refuse(ctx, by, nodeID, n.Name, ShellOff, meta, errs.Conflict{Msg: "Node shells are off."})
+	}
+	held, err := o.shellCoolingOff(ctx, by.User.ID)
+	if err != nil {
+		return "", err
+	}
+	if held {
+		return "", o.refuse(ctx, by, nodeID, n.Name, ShellCoolingOff, meta, errs.Conflict{Msg: "Password or admin rights changed today. Try again tomorrow."})
+	}
+	var down *NodeDownError
+	if err := o.nodeUp(ctx, nodeID); errors.As(err, &down) {
+		return "", o.refuse(ctx, by, nodeID, n.Name, ShellOffline, meta, errs.Conflict{Msg: "The node is offline."})
+	} else if err != nil {
+		return "", err
+	}
+	if err := o.gate(ctx, nodeID, true); err != nil {
+		return "", o.refuse(ctx, by, nodeID, n.Name, ShellTooOld, meta, err)
+	}
+	if err := o.checkPassword(ctx, by.User.ID, password, "node shell", meta); err != nil {
+		var r passwordRefusal
+		if !errors.As(err, &r) {
+			return "", err
+		}
+		if !r.Limited {
+			return "", o.refuse(ctx, by, nodeID, n.Name, ShellPassword, meta, err)
+		}
+		// a limited window writes one row, at its first refusal
+		if !r.First {
+			return "", ShellRefusal{Reason: ShellLimited, Err: err}
+		}
+		return "", o.refuse(ctx, by, nodeID, n.Name, ShellLimited, meta, err)
+	}
+	return o.issueTicket(sessionID, by.User.ID, nodeID)
+}

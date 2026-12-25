@@ -335,6 +335,8 @@ type Orchestrator struct {
 	recoverSeen recoverNonces
 	// passwords is the limit on every password prompt (password.go).
 	passwords pwTries
+	// shells are the node shell tickets in memory (nodeshell_ticket.go).
+	shells shellTickets
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).
 	restartPending sync.Map
 	db             *sqlx.DB

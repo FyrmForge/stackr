@@ -89,7 +89,8 @@ func (o *Orchestrator) SetTimeZone(ctx context.Context, userID, zone string) err
 
 // SetPassword is the admin reset. The user is told by mail which admin did
 // it. With no actor in ctx (an internal caller; the API and CLI carry one)
-// nothing is mailed or logged. With an actor, the row commits with the reset.
+// nothing is mailed. The row always commits with the reset: the node shell's
+// 24 hour hold reads it.
 func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) error {
 	hash, err := user.HashPassword(next)
 	if err != nil {
@@ -102,9 +103,6 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 		}
 		if err := o.resets(tx).EndAllFor(ctx, userID); err != nil {
 			return err
-		}
-		if by == "" {
-			return nil
 		}
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.PasswordSet, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,

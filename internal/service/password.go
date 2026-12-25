@@ -21,10 +21,11 @@ const (
 
 // passwordRefusal is a refused password prompt. It is an errs.Invalid on the
 // prompt's field, so each form shows it where a wrong password shows. Limited
-// marks a window that no hash check reached.
+// marks a window that no hash check reached; First marks its first refusal.
 type passwordRefusal struct {
 	bad     errs.Invalid
 	Limited bool
+	First   bool
 }
 
 func (e passwordRefusal) Error() string { return e.bad.Error() }
@@ -99,6 +100,7 @@ func (o *Orchestrator) guardPassword(ctx context.Context, userID, prompt, field 
 		return passwordRefusal{
 			bad:     errs.Invalid{Field: field, Msg: fmt.Sprintf("Too many tries. Try again in %d %s.", wait, unit)},
 			Limited: true,
+			First:   first,
 		}
 	}
 	err := check()

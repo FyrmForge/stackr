@@ -266,12 +266,13 @@ func TestPasswordChangedMails(t *testing.T) {
 		t.Errorf("set rows = %+v", es)
 	}
 
-	// no actor in ctx (an internal caller): nothing mailed, nothing logged
+	// no actor in ctx (an internal caller): nothing mailed, but logged with no
+	// actor, since the node shell's 24 hour hold reads the row
 	if err := env.Orch.SetPassword(ctx, id, "cli chose 5"); err != nil {
 		t.Fatal(err)
 	}
-	if box.count() != 2 || len(rows(t, env, securitylog.PasswordSet)) != 1 {
-		t.Error("a set with no actor mailed or logged")
+	if es := rows(t, env, securitylog.PasswordSet); box.count() != 2 || len(es) != 2 || es[0].TargetID != id || es[0].ActorID != "" {
+		t.Errorf("a set with no actor: %d mails, rows %+v", box.count(), es)
 	}
 }
 
