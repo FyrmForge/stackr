@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -292,42 +293,74 @@ func (l *Leaf) Expired(ctx context.Context, retention time.Duration, now time.Ti
 	return out, err
 }
 
-// HoldsData is the one answer to "is there anything to lose". Fails safe: a
-// size Docker cannot tell (-1) or an inspect error counts as data; only a
-// volume that is gone or measured empty does not. A disk volume is never
-// measured by Docker: only the disk's own answer can say empty, and a latched
-// or unreadable disk, a ghost or a failed lookup all count as data.
-func (l *Leaf) HoldsData(ctx context.Context, v store.Volume) bool {
+// Contents is what a volume holds: nothing, data, or unknown when the read
+// failed or Docker cannot size it. Unknown is neither empty nor data.
+type Contents int
+
+const (
+	ContentsEmpty Contents = iota
+	ContentsData
+	ContentsUnknown
+)
+
+// ReadContents reads what v holds. Unknown comes with the reason: the read
+// that failed, or a *MissingError or *GhostError. A disk volume is never
+// measured by Docker: only the disk's own answer can say empty.
+func (l *Leaf) ReadContents(ctx context.Context, v store.Volume) (Contents, error) {
 	ctx, node, err := l.at(ctx, v)
 	if err != nil {
-		return true
+		return ContentsUnknown, err
 	}
 	st, err := l.state(ctx, node)
 	if err != nil {
-		return true
+		return ContentsUnknown, err
 	}
 	if st != DiskNone {
 		p, err := l.resolve(ctx, node, v.Name, st)
 		if err != nil {
-			return true
+			return ContentsUnknown, err
 		}
 		switch p.rt {
-		case RouteMissing, RouteGhost:
-			return true
+		case RouteMissing:
+			return ContentsUnknown, &MissingError{Node: node}
+		case RouteGhost:
+			return ContentsUnknown, &GhostError{Name: v.Name, Device: p.obj.Device}
 		case RouteDisk:
 			if !p.hasRow && !p.obj.Found {
-				return false // nothing was ever made
+				return ContentsEmpty, nil // nothing was ever made
 			}
 			use, err := l.disk.Usage(ctx, node, UseEmpty, v.Name)
-			u := use[v.Name]
-			return err != nil || u.Missing || !u.Empty
+			if err != nil {
+				return ContentsUnknown, err
+			}
+			switch u := use[v.Name]; {
+			case u.Missing:
+				return ContentsUnknown, &MissingError{Node: node}
+			case !u.Empty:
+				return ContentsData, nil
+			}
+			return ContentsEmpty, nil
 		}
 	}
 	info, err := l.docker.InspectVolume(ctx, v.Name)
-	if errors.Is(err, docker.ErrNotFound) {
-		return false
+	switch {
+	case errors.Is(err, docker.ErrNotFound):
+		return ContentsEmpty, nil
+	case err != nil:
+		return ContentsUnknown, err
+	case info.SizeBytes < 0:
+		return ContentsUnknown, fmt.Errorf("docker cannot size %s", v.Name)
+	case info.SizeBytes > 0:
+		return ContentsData, nil
 	}
-	return err != nil || info.SizeBytes != 0
+	return ContentsEmpty, nil
+}
+
+// HoldsData is the one answer to "is there anything to lose". Fails safe: only
+// a volume that is gone or verified empty does not hold data.
+func (l *Leaf) HoldsData(ctx context.Context, v store.Volume) bool {
+	c, _ := l.ReadContents(ctx, v)
+	return c != ContentsEmpty
 }
 
 // Delete removes the Docker volume and the row: explicit, from the UI or

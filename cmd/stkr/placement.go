@@ -550,7 +550,13 @@ func (a *app) envRestore() *cobra.Command {
 			if err := a.confirm(fmt.Sprintf("%sRestore placement %s on %s? Each env is brought back from its last backup; data written since is lost.", ackNote(acks), placement, to)); err != nil {
 				return err
 			}
-			return a.followMove(c, placement, placementPath(placement)+"/move", moveBody(to, placement, startEmpty, pm))
+			if err := a.followMove(c, placement, placementPath(placement)+"/move", moveBody(to, placement, startEmpty, pm)); err != nil {
+				return err
+			}
+			if !a.json {
+				a.say("Restores and deploys are queued. An app starts only when its restores ended well.")
+			}
+			return nil
 		}))
 	c.Example = "  stkr env restore --placement eu-db --to h5\n  stkr env restore --placement eu-db --to h5 --start-empty"
 	c.Flags().BoolVar(&startEmpty, "start-empty", false, "restore even though some volumes have no backup: they start empty")

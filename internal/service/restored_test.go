@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,5 +242,119 @@ func TestRestoreVolumesBeforeDeploy(t *testing.T) {
 	must(t, err)
 	if len(evs) != 1 || !strings.Contains(evs[0].Detail, "no backup for cache; it starts empty") {
 		t.Errorf("security log = %+v", evs)
+	}
+}
+
+// lostVolume is an env volume with one finished backup and no Docker volume.
+func lostVolume(t *testing.T, w *world) store.Volume {
+	t.Helper()
+	ctx := context.Background()
+	old := time.Now().Add(-time.Hour)
+	v := store.Volume{ID: "v-data", ScopeKind: "env", ScopeID: w.env, Slug: "data", Name: "stackr-vol-data", CreatedAt: old}
+	must(t, w.st.Volumes.Create(ctx, v))
+	must(t, w.st.BackupDests.Create(ctx, store.BackupDest{ID: "d", Kind: "s3", Name: "d", Endpoint: "e", Bucket: "b", AccessKey: "a", SecretKey: "s", CreatedAt: old}))
+	must(t, w.st.BackupRuns.Create(ctx, store.BackupRun{ID: "r-data", Kind: "volume", VolumeID: &v.ID, DestID: "d", Status: backup.Done, ObjectKey: "data.tar.gz.age", CreatedAt: old}))
+	return v
+}
+
+// queuedOf lists the jobs of kind whose payload names id.
+func queuedOf(t *testing.T, w *world, kind jobs.Kind, id string) []store.Job {
+	t.Helper()
+	js, err := w.st.Jobs.ListByState(context.Background())
+	must(t, err)
+	var out []store.Job
+	for _, j := range js {
+		if j.Kind == string(kind) && strings.Contains(j.Payload, id) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// A restore that failed keeps its app from starting on the empty volume. The
+// problem says so, a deploy by hand still runs, and a run again of the refused
+// deploy is refused again.
+func TestRestoreFailedKeepsAppStopped(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	app := w.tile(t, "app", false)
+	lostVolume(t, w)
+	_, _, err := w.orch.restoreThenDeploy(ctx, w.env, []Tile{app})
+	must(t, err)
+	rs := queuedOf(t, w, kindRestore, "v-data")
+	ds := queuedOf(t, w, kindDeploy, app.ID)
+	if len(rs) != 1 || len(ds) != 1 {
+		t.Fatalf("restores %d, deploys %d; want 1 and 1", len(rs), len(ds))
+	}
+	// the archive is gone when the restore runs: it fails
+	rs[0].State = job.Failed
+	must(t, w.st.Jobs.Update(ctx, rs[0]))
+	err = w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: ds[0], Log: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "data") {
+		t.Fatalf("deploy after a failed restore: %v", err)
+	}
+	for _, c := range w.fake.Calls() {
+		if c.Method == "Create" {
+			t.Fatalf("a container was created: %+v", c)
+		}
+	}
+	ps, err := w.orch.Problems(ctx)
+	must(t, err)
+	if !slices.ContainsFunc(ps, func(p Problem) bool {
+		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "app") && strings.Contains(p.Message, "data")
+	}) {
+		t.Errorf("problems = %+v", ps)
+	}
+	evs, err := w.orch.SecurityLog(ctx, SecurityFilter{Action: auditEnvRestoreFailed, TargetID: w.env})
+	must(t, err)
+	if !slices.ContainsFunc(evs, func(e SecurityEvent) bool { return strings.Contains(e.Detail, "restore failed") }) {
+		t.Errorf("security log = %+v", evs)
+	}
+	if err := w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: ds[0], Log: io.Discard}); err == nil {
+		t.Error("run again: the refused deploy ran")
+	}
+	byHand, err := w.orch.Deploy(ctx, app.ID)
+	must(t, err)
+	if err := w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: byHand, Log: io.Discard}); err != nil && strings.Contains(err.Error(), "restore") {
+		t.Errorf("deploy by hand refused: %v", err)
+	}
+}
+
+// A volume that cannot be read is neither empty nor data: no deploy of its env
+// is queued, and the problem names the volume.
+func TestUnreadableVolumeQueuesNoDeploy(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	app := w.tile(t, "app", false)
+	lostVolume(t, w)
+	w.fake.Err = map[string]error{"InspectVolume": errors.New("daemon down")}
+	_, _, _ = w.orch.restoreThenDeploy(ctx, w.env, []Tile{app})
+	if ds := queuedOf(t, w, kindDeploy, app.ID); len(ds) != 0 {
+		t.Errorf("deploys queued for an unreadable volume: %d", len(ds))
+	}
+	ps, err := w.orch.Problems(ctx)
+	must(t, err)
+	if !slices.ContainsFunc(ps, func(p Problem) bool {
+		return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "data")
+	}) {
+		t.Errorf("problems = %+v", ps)
+	}
+}
+
+// A restore that cannot be queued queues no deploy of its env.
+func TestRestoreNotQueuedQueuesNoDeploy(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	app := w.tile(t, "app", false)
+	lostVolume(t, w)
+	w.fake.Err = map[string]error{"CreateVolume": errors.New("disk full")}
+	if _, _, err := w.orch.restoreThenDeploy(ctx, w.env, []Tile{app}); err == nil {
+		t.Error("a restore that was not queued passed silently")
+	}
+	if ds := queuedOf(t, w, kindDeploy, app.ID); len(ds) != 0 {
+		t.Errorf("deploys queued next to a failed restore: %d", len(ds))
 	}
 }

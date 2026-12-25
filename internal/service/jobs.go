@@ -91,6 +91,9 @@ type tileJob struct {
 	// Cascade: a side effect of another change (a server setting, a param),
 	// not a deploy the actor asked for: it never auto-grants a widening.
 	Cascade bool `json:"cascade,omitempty"`
+	// Restores are the restore jobs queued before this deploy: it starts only
+	// if each ended done.
+	Restores []string `json:"restores,omitempty"`
 }
 
 type promoteJob struct {
@@ -285,6 +288,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 			}
 			r.Job.Payload = withLeftOut(r.Job.Payload, nil) // a parked job runs again: no stale note
+			if err := o.restoresRefused(ctx, p.TileID, p.Restores); err != nil {
+				return err
+			}
 			ctx, err := o.withTileNode(ctx, p.TileID)
 			if err != nil {
 				return err

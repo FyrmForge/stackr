@@ -244,3 +244,33 @@ func TestDeleteOrphanUsesTheServerReadUnderTheLock(t *testing.T) {
 		t.Errorf("removed on %v, want b", fake.removedOn)
 	}
 }
+
+// Unknown is a read that failed or a size Docker cannot tell: it is neither
+// empty nor data, and HoldsData counts it as data.
+func TestReadContentsThreeWay(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := dockerfake.New()
+	l := volume.New(st.Volumes, fake)
+	v, _, _ := l.Declare(ctx, env, "data", nil)
+	if _, err := l.Ensure(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		size int64
+		err  error
+		want volume.Contents
+	}{
+		{0, nil, volume.ContentsEmpty},
+		{10, nil, volume.ContentsData},
+		{-1, nil, volume.ContentsUnknown},
+		{0, errors.New("daemon down"), volume.ContentsUnknown},
+		{0, docker.ErrNotFound, volume.ContentsEmpty},
+	} {
+		fake.Volumes = []docker.VolumeInfo{{Name: v.Name, SizeBytes: c.size}}
+		fake.Err = map[string]error{"InspectVolume": c.err}
+		got, err := l.ReadContents(ctx, v)
+		if got != c.want || l.HoldsData(ctx, v) != (c.want != volume.ContentsEmpty) || (got == volume.ContentsUnknown) != (err != nil) {
+			t.Errorf("size %d err %v: ReadContents = %v, %v", c.size, c.err, got, err)
+		}
+	}
+}
