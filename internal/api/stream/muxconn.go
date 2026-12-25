@@ -36,7 +36,7 @@ func Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	}
 	ws.SetReadLimit(maxFrame)
 	ctx, cancel := context.WithCancel(context.Background())
-	go keepalive(ctx, cancel, ws)
+	go keepalive(ctx, cancel, ws, PingEvery)
 	return &Conn{ws: ws, cancel: cancel}, nil
 }
 

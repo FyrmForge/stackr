@@ -456,6 +456,7 @@ const foldQ = "&fold=1"
 // Poll is the canvas stream's producer: its cards' footers and the whole
 // canvas when its shape moves.
 func (h *handler) Poll(c *echo.Context) producer {
+	render.HoldRights(c, "env.write", "org.owner.read", "connector.manage")
 	l, sh, drawn := where(c), show(c), c.QueryParam("n")
 	fold := c.QueryParam("fold") == "1" // a stack's page that shows its sole env
 	sent := map[string]stream.HTML{}

@@ -151,3 +151,15 @@ func (o *Orchestrator) accessChanged(userID string) {
 		s.ch = make(chan struct{})
 	}
 }
+
+// accessChangedAll wakes every stream to check again, for a delete that
+// cascades over memberships and keys. Call it after the commit.
+func (o *Orchestrator) accessChangedAll() {
+	a := &o.access
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.m {
+		close(s.ch)
+		s.ch = make(chan struct{})
+	}
+}

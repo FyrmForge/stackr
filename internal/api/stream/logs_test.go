@@ -73,27 +73,35 @@ func TestLogsFlood(t *testing.T) {
 				for i := range tc.n {
 					src["a"] <- Line{HTML: HTML(fmt.Sprintf("%d%s;", i, strings.Repeat(`"`, tc.pad))), ID: strconv.Itoa(i)}
 				}
-				select {
-				case b := <-p.out:
-					if after := time.Since(start); after != 100*time.Millisecond {
-						t.Errorf("first batch after %s, want 100ms", after)
+				// a batch is bounded in bytes, so the rows may come in several
+				rows, dropped, last := 0, 0, ""
+				for n := 0; rows+dropped < tc.n; n++ {
+					select {
+					case b := <-p.out:
+						if after := time.Since(start); n == 0 && after != 100*time.Millisecond {
+							t.Errorf("first batch after %s, want 100ms", after)
+						}
+						if len(b) > 1<<20 {
+							t.Errorf("frame of %d bytes", len(b))
+						}
+						var g got
+						if err := json.Unmarshal(b, &g); err != nil {
+							t.Fatal(err)
+						}
+						if n == 0 && !strings.HasPrefix(g.Data, "gap ") {
+							t.Errorf("no gap row first: %.40q", g.Data)
+						}
+						r, d := count(t, g.Data)
+						rows, dropped, last = rows+r, dropped+d, g.Last
+					case <-time.After(time.Second):
+						t.Fatal("no batch")
 					}
-					if len(b) > 1<<20 {
-						t.Errorf("frame of %d bytes", len(b))
-					}
-					var g got
-					if err := json.Unmarshal(b, &g); err != nil {
-						t.Fatal(err)
-					}
-					rows, dropped := count(t, g.Data)
-					if rows > 1000 || rows+dropped != tc.n || dropped == 0 || !strings.HasPrefix(g.Data, "gap ") {
-						t.Errorf("%d rows, %d dropped of %d", rows, dropped, tc.n)
-					}
-					if g.Last != strconv.Itoa(tc.n-1) {
-						t.Errorf("last %q", g.Last)
-					}
-				case <-time.After(time.Second):
-					t.Fatal("no batch")
+				}
+				if rows > 1000 || rows+dropped != tc.n || dropped == 0 {
+					t.Errorf("%d rows, %d dropped of %d", rows, dropped, tc.n)
+				}
+				if last != strconv.Itoa(tc.n-1) {
+					t.Errorf("last %q", last)
 				}
 				p.quiet(t)
 			})

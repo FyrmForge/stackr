@@ -12,7 +12,8 @@ const MAX = 3000;
 class LogPane extends HTMLElement {
   private observer: MutationObserver | null = null;
   private follow = true;
-  private pinned = 0; // scrollTop after our own scrollDown
+  private pinned = 0; // scrollTop after our own scroll to the tail
+  private frame = 0; // the queued scroll-to-tail, at most one per frame
 
   private onInput = (e: Event): void => {
     const el = e.target as HTMLInputElement;
@@ -44,12 +45,14 @@ class LogPane extends HTMLElement {
   // a trimmed run log): empty the pane. Follow stays as the reader left it.
   private onReset = (): void => {
     this.lines()?.replaceChildren();
-    this.pinned = 0; // the emptied pane sits at the top: not a scroll up
+    this.pinned = 0;
   };
 
+  // only the reader's scroll up stops follow. A trim clamps scrollTop too, and
+  // rows may land between our own scroll and its event: neither is one.
   private onScroll = (): void => {
     const l = this.lines();
-    if (!l || !this.follow || l.scrollTop >= this.pinned - 4) return; // only a scroll up stops follow
+    if (!l || !this.follow || l.scrollTop >= Math.min(this.pinned, l.scrollHeight - l.clientHeight) - 4) return;
     this.follow = false;
     const box = this.querySelector<HTMLInputElement>('[data-toggle="follow"]');
     if (box) box.checked = false;
@@ -68,9 +71,18 @@ class LogPane extends HTMLElement {
     const lines = this.lines();
     if (!lines) return;
     lines.addEventListener("scroll", this.onScroll);
+    lines.style.overflowAnchor = "none"; // no second correction from the browser
     this.observer = new MutationObserver((records) => {
-      for (const r of records) r.addedNodes.forEach((n) => this.filter(n));
-      while (lines.childElementCount > MAX) lines.firstElementChild?.remove();
+      const over = lines.childElementCount - MAX;
+      const before = over > 0 && !this.follow ? lines.scrollHeight : 0; // the reader's place, measured once
+      if (over > 0) {
+        const r = document.createRange(); r.setStartBefore(lines.children[0]); r.setEndAfter(lines.children[over - 1]);
+        r.deleteContents();
+      }
+      if (before) lines.scrollTop -= before - lines.scrollHeight;
+      // rows trimmed in this batch are no longer in the box: skip them
+      const c = this.criteria();
+      for (const r of records) for (const n of r.addedNodes) if (n instanceof HTMLElement && n.parentNode === lines) this.filter(n, c);
       if (this.follow) this.scrollDown();
     });
     this.observer.observe(lines, { childList: true });
@@ -91,27 +103,39 @@ class LogPane extends HTMLElement {
     return this.querySelector<HTMLElement>("[data-lines]");
   }
 
+  // one scroll per frame: a batch of rows asks for it once, and the layout is read once
   private scrollDown(): void {
-    const lines = this.lines();
-    if (!lines) return;
-    lines.scrollTop = lines.scrollHeight;
-    this.pinned = lines.scrollTop;
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      const lines = this.lines();
+      if (!lines || !this.follow) return;
+      lines.scrollTop = lines.scrollHeight;
+      this.pinned = lines.scrollTop;
+    });
   }
 
   private filterAll(): void {
-    this.lines()?.childNodes.forEach((n) => this.filter(n));
+    const c = this.criteria();
+    this.pinned = 0; // the list shrinks: not a scroll up
+    if (this.follow) this.scrollDown();
+    this.lines()?.childNodes.forEach((n) => n instanceof HTMLElement && this.filter(n, c));
+  }
+
+  // the filter as the controls say it now, read once per batch
+  private criteria(): { min: string; query: string } {
+    return {
+      min: this.querySelector<HTMLSelectElement>("[data-level]")?.value ?? "",
+      query: (this.querySelector<HTMLInputElement>("[data-search]")?.value ?? "").toLowerCase(),
+    };
   }
 
   // A line shows when its level is at or above the minimum (an unknown
   // level always shows) and its text contains the search, any case.
-  private filter(node: Node): void {
-    if (!(node instanceof HTMLElement)) return;
-    const min = this.querySelector<HTMLSelectElement>("[data-level]")?.value ?? "";
-    const query = (this.querySelector<HTMLInputElement>("[data-search]")?.value ?? "").toLowerCase();
+  private filter(node: HTMLElement, c: { min: string; query: string }): void {
     const rank = RANK[node.dataset.level ?? ""];
-    const levelOK = min === "" || rank === undefined || rank <= (RANK[min] ?? 3);
-    const textOK = query === "" || (node.textContent ?? "").toLowerCase().includes(query);
-    node.hidden = !(levelOK && textOK);
+    const levelOK = c.min === "" || rank === undefined || rank <= (RANK[c.min] ?? 3);
+    node.hidden = !levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query));
   }
 }
 

@@ -58,6 +58,8 @@ var securityActions = []struct{ Key, Label string }{
 	{"node.key_rotate", "node keys rotated"},
 	{"node.cert_renew", "node certificate renewed"},
 	{"node.rejoined", "node rejoined"},
+	{"node.exits_cleared", "dead exits cleared"},
+	{"env.restore.failed", "env restore failed"},
 	{"cert.controller_renew", "controller certificate renewed"},
 	{"cert.controller_revoke", "controller certificate replaced"},
 	{"ca.break_glass", "cluster root wiped"},

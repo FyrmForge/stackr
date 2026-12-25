@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -82,14 +84,26 @@ func (q *redeploys) await(ctx context.Context, o *Orchestrator, log io.Writer) e
 // has containers, or a deploy that worked was followed by one that failed
 // and left it with none. A tile that never ran, a run-to-completion tile
 // and a slice are not redeployed, nor is a tile whose env's node is
-// forgotten: nothing of it runs, and only a repoint brings it back.
+// forgotten: nothing of it runs, and only a repoint brings it back. Nor is
+// one a failed restore left stopped: a person starts that one.
 func (o *Orchestrator) reachedByRedeploy(ctx context.Context, t Tile) (bool, error) {
 	if o.envForgotten(ctx, t.EnvironmentID) {
 		return false, nil
 	}
 	cs, err := o.tiles.Replicas(ctx, t)
-	if err != nil || len(cs) > 0 {
-		return len(cs) > 0, err
+	if err != nil {
+		return false, err
+	}
+	up := slices.ContainsFunc(cs, func(c docker.Container) bool {
+		return c.State == "running" || c.State == "restarting" || c.State == "paused"
+	})
+	if !up {
+		if left, err := o.leftByRestore(ctx, t.ID); left || err != nil {
+			return false, err
+		}
+	}
+	if len(cs) > 0 {
+		return true, nil
 	}
 	if t.Kind == tile.Slice || tile.RunToCompletion(t.Kind) {
 		return false, nil
@@ -100,6 +114,45 @@ func (o *Orchestrator) reachedByRedeploy(ctx context.Context, t Tile) (bool, err
 	}
 	_, ok, err = o.jobRows.LastDone(ctx, t.ID, string(kindDeploy))
 	return ok, err
+}
+
+// leftByRestore: since the last deploy, start or restart of the tile that
+// worked, the newest restore touching it did not end done, or the last failed
+// deploy waited for a restore that did not.
+func (o *Orchestrator) leftByRestore(ctx context.Context, tileID string) (bool, error) {
+	js, err := o.jobRows.History(ctx, []string{tileID}, 50)
+	if err != nil {
+		return false, err
+	}
+	var sawRestore, sawDeploy bool
+	for _, j := range js { // newest first
+		switch jobs.Kind(j.Kind) {
+		case kindDeploy, kindStart, kindRestart:
+			if j.State == job.Done {
+				return false, nil
+			}
+			if j.Kind != string(kindDeploy) || j.State != job.Failed || sawDeploy {
+				continue
+			}
+			sawDeploy = true
+			var p tileJob
+			if err := json.Unmarshal([]byte(j.Payload), &p); err != nil {
+				return false, err
+			}
+			if vols, _ := o.notRestored(ctx, p.Restores); len(vols) > 0 {
+				return true, nil
+			}
+		case kindRestore:
+			if sawRestore || j.StartedAt == nil || job.Live(j.State) || j.State == job.Superseded {
+				continue
+			}
+			if j.State != job.Done {
+				return true, nil
+			}
+			sawRestore = true
+		}
+	}
+	return false, nil
 }
 
 // CollectRedeploys puts a collector on ctx: after the call, the returned func

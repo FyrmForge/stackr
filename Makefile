@@ -117,7 +117,6 @@ lint: check-node-modules
 	golangci-lint run
 	cd ui && npm run ts:check
 	go run ./cmd/stackrd --dump-openapi | diff -u docs/openapi.json - || (echo "docs/openapi.json is stale: go run ./cmd/stackrd --dump-openapi > docs/openapi.json" && exit 1)
-	go run ./cmd/stackrd --dump-wire-ts | diff -u ui/ts/wire.gen.ts - || (echo "ui/ts/wire.gen.ts is stale: go run ./cmd/stackrd --dump-wire-ts > ui/ts/wire.gen.ts" && exit 1)
 
 ## templint: Lint .templ files for common issues
 templint:

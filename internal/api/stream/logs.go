@@ -1,10 +1,12 @@
 package stream
 
 import (
-	"maps"
-	"slices"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 )
@@ -18,6 +20,11 @@ const (
 	// encoded size of a view's rows, leaving room in a 1 MiB frame for the
 	// envelope and the gap row
 	maxRowBytes = 1<<20 - 4<<10
+	// rows of one batch, so that a slow link gets it within writeLimit; a
+	// larger single row goes alone
+	maxBatchBytes = 256 << 10
+	// all views of one socket together, so that no user can pile up memory
+	maxSocketLogBytes = 8 << 20
 )
 
 type logRow struct {
@@ -69,12 +76,38 @@ func (s *sub) line(l Line) error {
 	b.rows = append(b.rows, logRow{html, l.ID, size})
 	b.size += size
 	for len(b.rows) > maxRows || b.size > maxRowBytes {
-		b.size -= b.rows[0].size
-		b.rows[0] = logRow{}
-		b.rows = b.rows[1:]
-		b.dropped++
+		b.dropOldest()
 	}
+	s.m.trimLogs()
 	return nil
+}
+
+func (b *logBuf) dropOldest() {
+	b.size -= b.rows[0].size
+	b.rows[0] = logRow{}
+	b.rows = b.rows[1:]
+	b.dropped++
+}
+
+// trimLogs keeps the views of the socket within their shared budget: the
+// biggest one loses its oldest rows. Called with mu held.
+func (m *mux) trimLogs() {
+	for {
+		total := 0
+		var big *logBuf
+		for _, s := range m.subs {
+			if s.log != nil {
+				total += s.log.size
+				if big == nil || s.log.size > big.size {
+					big = s.log
+				}
+			}
+		}
+		if total <= maxSocketLogBytes {
+			return
+		}
+		big.dropOldest()
+	}
 }
 
 // flushRows queues what s holds if the socket has room, and reports whether
@@ -94,8 +127,13 @@ func (s *sub) flushRows() bool {
 	if !b.pending() {
 		return true
 	}
+	n, size := 0, 0
+	for n < len(b.rows) && (n == 0 || size+b.rows[n].size <= maxBatchBytes) {
+		size += b.rows[n].size
+		n++
+	}
 	// before the batch is built: a full queue must not cost an encode a tick
-	if s.m.events >= maxEvents || s.m.bytes+b.size > maxBytes {
+	if s.m.events >= maxEvents || s.m.bytes+size > maxBytes {
 		return false
 	}
 	var data strings.Builder
@@ -103,15 +141,16 @@ func (s *sub) flushRows() bool {
 	if b.dropped > 0 {
 		data.WriteString(string(b.gap(b.dropped)))
 	}
-	for _, r := range b.rows {
+	for _, r := range b.rows[:n] {
 		data.WriteString(r.html)
 		last = r.id
 	}
 	if !s.offer("line", data.String(), last) {
 		return false
 	}
-	b.rows, b.size, b.dropped = nil, 0, 0
-	return true
+	clear(b.rows[:n])
+	b.rows, b.size, b.dropped = b.rows[n:], b.size-size, 0
+	return len(b.rows) == 0
 }
 
 // offer queues one event frame if it fits now. Called with mu held.
@@ -144,9 +183,17 @@ func (s *sub) drain() {
 	}
 }
 
-// flush sends a batch per log view each tick, in turn.
+// flush sends a batch per log view each tick. The map's random order is the
+// turn taking.
 func (m *mux) flush() {
 	defer m.wg.Done()
+	// outside echo's Recover, and gap is the caller's code
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("stream: log flush panicked", "panic", r, "stack", string(debug.Stack()))
+			m.end(websocket.StatusInternalError, "log flush failed")
+		}
+	}()
 	tick := time.NewTicker(flushEvery)
 	defer tick.Stop()
 	for {
@@ -154,20 +201,17 @@ func (m *mux) flush() {
 		case <-m.ctx.Done():
 			return
 		case <-tick.C:
+			m.flushAll()
 		}
-		m.mu.Lock()
-		ids := slices.Sorted(maps.Keys(m.subs))
-		from, _ := slices.BinarySearch(ids, m.turn+1)
-		first := true
-		for _, id := range slices.Concat(ids[from:], ids[:from]) {
-			s := m.subs[id]
-			if s.log == nil || !s.log.pending() || !s.flushRows() {
-				continue
-			}
-			if first { // the next tick starts after it
-				m.turn, first = id, false
-			}
+	}
+}
+
+func (m *mux) flushAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.subs {
+		if s.log != nil && s.log.pending() {
+			s.flushRows()
 		}
-		m.mu.Unlock()
 	}
 }

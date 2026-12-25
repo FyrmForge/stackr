@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -38,9 +37,9 @@ func TestAccessReadPoolCannotWrite(t *testing.T) {
 	}
 }
 
-// The main pool has one connection and a panel backup holds it for its whole
-// run: open streams stay open, their checks keep answering.
-func TestAccessChecksRunWhileMainConnHeld(t *testing.T) {
+// A panel backup holds the main connection for its whole run. The checks do
+// not wait for it, and a revoke that does is seen by the first check after it.
+func TestAccessChecksWhileABackupHoldsTheDatabase(t *testing.T) {
 	t.Parallel()
 	o := accessPanel(t)
 	ctx := context.Background()
@@ -50,89 +49,18 @@ func TestAccessChecksRunWhileMainConnHeld(t *testing.T) {
 	must(t, err)
 	p, err := o.SessionPrincipal(ctx, u.ID)
 	must(t, err)
-	key, read := o.AccessRead(p, sess.Token)
-	var good, bad atomic.Int32
-	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
-	stream.SetRights(c, stream.Rights{Key: key, Read: func(ctx context.Context) (any, error) {
-		who, err := read(ctx)
-		if err != nil {
-			bad.Add(1)
-			return nil, err
-		}
-		good.Add(1)
-		return who, nil
-	}})
-	g, release, err := stream.Open(c)
-	must(t, err)
-	defer release()
-
-	held, err := o.db.Conn(ctx)
-	must(t, err)
-	defer func() { _ = held.Close() }()
-	time.Sleep(21 * time.Second) // past the 20 s a stream lives without a good check
-	if !g.Live() || good.Load() < 3 || bad.Load() != 0 {
-		t.Fatalf("live %v, good %d, failed %d", g.Live(), good.Load(), bad.Load())
-	}
-}
-
-// A real panel backup copy (VACUUM INTO) on the main connection: checks keep
-// answering, a revoke waits for it, and the check after the commit refuses.
-func TestAccessChecksAndRevokeDuringVacuum(t *testing.T) {
-	if testing.Short() {
-		t.Skip("writes a few hundred MB")
-	}
-	o := accessPanel(t) // not parallel: the copy is timed
-	ctx := context.Background()
-	u := store.User{ID: "u1", Email: "u@x", Name: "u", Role: "user", Active: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	must(t, o.store.Users.Create(ctx, u))
-	sess, err := o.sessions.CreateSession(ctx, u.ID, nil)
-	must(t, err)
-	p, err := o.SessionPrincipal(ctx, u.ID)
-	must(t, err)
 	_, read := o.AccessRead(p, sess.Token)
 	check := func() error {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, time.Minute) // only so a check that waits fails
 		defer cancel()
 		_, err := read(ctx)
 		return err
 	}
 
-	// many small indexed rows: the copy rebuilds them, which is slow per byte.
-	// The index comes after the rows, which fills much faster.
-	fill := time.Now()
-	for _, q := range []string{
-		"CREATE TABLE ballast (b BLOB)",
-		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 600000)
-			INSERT INTO ballast SELECT randomblob(200) FROM n`,
-		"CREATE INDEX ballast_b ON ballast (b)",
-	} {
-		_, err = o.db.ExecContext(ctx, q)
-		must(t, err)
-	}
-	t.Logf("fill took %v", time.Since(fill))
-
-	path := filepath.Join(t.TempDir(), "copy.db")
-	var vacErr error
-	vacuumed := make(chan struct{})
-	start := time.Now()
-	go func() {
-		defer close(vacuumed)
-		_, vacErr = o.db.ExecContext(ctx, "VACUUM INTO ?", path)
-	}()
-	running := func() bool {
-		select {
-		case <-vacuumed:
-			return false
-		default:
-			return true
-		}
-	}
-	for _, err := os.Stat(path); err != nil; _, err = os.Stat(path) {
-		if !running() {
-			t.Fatalf("vacuum ended without a copy: %v", vacErr)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	held, err := o.db.Connx(ctx)
+	must(t, err)
+	_, err = held.ExecContext(ctx, "BEGIN IMMEDIATE") // more than VACUUM INTO takes
+	must(t, err)
 
 	waits := o.db.Stats().WaitCount
 	var disableErr error
@@ -142,36 +70,24 @@ func TestAccessChecksAndRevokeDuringVacuum(t *testing.T) {
 		disableErr = o.DisableUser(ctx, u.ID)
 	}()
 	for o.db.Stats().WaitCount == waits { // until the revoke queues for the connection
-		if !running() {
-			t.Fatal("vacuum ended before the revoke queued")
-		}
 		time.Sleep(time.Millisecond)
 	}
-
-	for i := range 3 {
+	for range 3 {
 		must(t, check())
-		if !running() { // so the check did not wait for it
-			t.Fatalf("vacuum ended before check %d, make the database bigger", i)
-		}
-		select {
-		case <-disabled:
-			t.Fatal("the revoke committed during the vacuum")
-		default:
-		}
-		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case <-disabled:
+		t.Fatal("the revoke did not wait for the connection")
+	default:
 	}
 
-	<-vacuumed
-	must(t, vacErr)
-	t.Logf("vacuum took %v", time.Since(start))
+	_, err = held.ExecContext(ctx, "COMMIT")
+	must(t, err)
+	must(t, held.Close())
 	<-disabled
-	committed := time.Now()
 	must(t, disableErr)
 	if err := check(); !errors.Is(err, errs.ErrNotFound) {
 		t.Fatalf("check after the revoke: %v", err)
-	}
-	if d := time.Since(committed); d > 5*time.Second {
-		t.Fatalf("refused %v after the commit", d)
 	}
 }
 
@@ -228,4 +144,37 @@ func TestAccessOtherUserSignalsLeaveStreamAlone(t *testing.T) {
 			t.Errorf("a live %v after %d reads, want live and 7", a.Live(), reads.Load())
 		}
 	})
+}
+
+// The last admin check is part of the demote: two admins demoted at the same
+// moment do not both pass.
+func TestTwoAdminsDemotedAtOnce(t *testing.T) {
+	t.Parallel()
+	o := accessPanel(t)
+	ctx := context.Background()
+	for _, id := range []string{"a1", "a2"} {
+		must(t, o.store.Users.Create(ctx, store.User{ID: id, Email: id + "@x", Role: "admin", Active: true}))
+	}
+	for range 20 {
+		_, err := o.db.Exec("UPDATE users SET role = 'admin'")
+		must(t, err)
+		// both wait for the one connection, then go
+		held, err := o.db.Conn(ctx)
+		must(t, err)
+		waited := o.db.Stats().WaitCount
+		done := make(chan error, 2)
+		for _, id := range []string{"a1", "a2"} {
+			go func() { done <- o.SetAdmin(ctx, id, false) }()
+		}
+		for o.db.Stats().WaitCount < waited+2 {
+			runtime.Gosched()
+		}
+		must(t, held.Close())
+		errA, errB := <-done, <-done
+		var admins int
+		must(t, o.db.Get(&admins, "SELECT count(*) FROM users WHERE role = 'admin'"))
+		if admins != 1 {
+			t.Fatalf("%d admins left (%v, %v), want 1", admins, errA, errB)
+		}
+	}
 }

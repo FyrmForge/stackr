@@ -57,33 +57,6 @@ func (w *world) calls(method string) int {
 	return n
 }
 
-func TestRestoreRequeueDoesNotReplaceANewerRestore(t *testing.T) {
-	t.Parallel()
-	w, _, a, _, run := restoreWorld(t)
-	ctx := context.Background()
-	gone := w.tile(t, "gone", false)
-	w.mounted(t, gone, a)
-	release := w.ahead(t, a)
-	older, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
-	must(t, err)
-	w.mounted(t, gone)
-	worker := w.tile(t, "worker", true)
-	w.mounted(t, worker, a)
-	w.fake.Locked(func() { w.fake.StopExits["c-worker"] = true })
-	newer, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
-	must(t, err)
-	release()
-	if got := w.ended(t, newer.ID); got.State != job.Done {
-		t.Errorf("newer restore = %s %s, want done", got.State, got.Error)
-	}
-	if got := w.ended(t, older.ID); got.State != job.Superseded {
-		t.Errorf("older restore = %s %s, want superseded", got.State, got.Error)
-	}
-	if n := len(w.restoreJobs(t)); n != 2 {
-		t.Errorf("restore jobs = %d, want 2", n)
-	}
-}
-
 // A tile that gets the volume while the restore unpacks must not start.
 func TestDeployRefusedWhileItsVolumeIsRestored(t *testing.T) {
 	t.Parallel()
@@ -104,7 +77,7 @@ func TestDeployRefusedWhileItsVolumeIsRestored(t *testing.T) {
 	got := w.ended(t, d.ID)
 	close(gate)
 	w.ended(t, first.ID)
-	if got.State != job.Failed || got.Error != "a is being restored. Deploy again when it is done." {
+	if got.State != job.Failed || got.Error != "a is being restored. Try again when it is done." {
 		t.Errorf("deploy = %s %q", got.State, got.Error)
 	}
 }
@@ -134,10 +107,6 @@ func TestRestoreRefusesALeftOverRun(t *testing.T) {
 			first, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
 			must(t, err)
 			got := w.ended(t, first.ID)
-			if got.State == job.Superseded {
-				js := w.restoreJobs(t)
-				got = w.ended(t, js[len(js)-1].ID)
-			}
 			want := "A run of " + app.Slug + " still uses a. Stop it, then restore again."
 			if got.State != job.Failed || got.Error != want {
 				t.Errorf("restore = %s %q, want failed %q", got.State, got.Error, want)

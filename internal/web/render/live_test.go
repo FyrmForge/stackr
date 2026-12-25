@@ -3,7 +3,6 @@ package render_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,16 +15,16 @@ import (
 	"github.com/FyrmForge/stackr/internal/web"
 )
 
-// STACKR_LIVE=sse (web.Deps.LiveSSE) empties <body data-live-ws>; the zero
-// value keeps the live socket paths on the page.
+// STACKR_LIVE=sse (web.Deps.LiveSSE) leaves data-live-ws off <body>; the zero
+// value puts it on.
 func TestLiveSocketSwitch(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		sse  bool
-		want string
+		want bool
 	}{
-		{"socket on", false, `data-live-ws="/events /live /logs/stream"`},
-		{"sse", true, `data-live-ws=""`},
+		{"socket on", false, true},
+		{"sse", true, false},
 	} {
 		env := servicetest.New(t)
 		srv, err := server.New(server.WithDevMode(true))
@@ -42,15 +41,17 @@ func TestLiveSocketSwitch(t *testing.T) {
 		req.AddCookie(&http.Cookie{Name: env.Orch.Sessions().CookieName(), Value: env.Session(t, owner)})
 		rec := httptest.NewRecorder()
 		srv.Echo().ServeHTTP(rec, req)
-		if !strings.Contains(rec.Body.String(), tt.want) {
-			t.Errorf("%s: body lacks %s", tt.name, tt.want)
+		if got := strings.Contains(rec.Body.String(), " data-live-ws>"); got != tt.want {
+			t.Errorf("%s: data-live-ws on body = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
 
-// Every stream route is on the socket list, so a new kind cannot stay on a
-// plain EventSource by forgetting the list: the browser matches a stream's
-// path against these endings.
+// Every stream route ends in one of these, so a new kind cannot stay on a
+// plain EventSource by forgetting the list: ui/ts/live-socket.ts matches a
+// stream's path against WS_PATHS, and this list must match it.
+var socketEndings = []string{"/events", "/live", "/logs/stream"}
+
 func TestEveryStreamRidesTheSocket(t *testing.T) {
 	env := servicetest.New(t)
 	srv, err := server.New(server.WithDevMode(true))
@@ -67,19 +68,17 @@ func TestEveryStreamRidesTheSocket(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: env.Orch.Sessions().CookieName(), Value: env.Session(t, owner)})
 	rec := httptest.NewRecorder()
 	srv.Echo().ServeHTTP(rec, req)
-	m := regexp.MustCompile(`data-live-ws="([^"]*)"`).FindStringSubmatch(rec.Body.String())
-	if m == nil {
+	if !strings.Contains(rec.Body.String(), " data-live-ws>") {
 		t.Fatal("the page has no data-live-ws")
 	}
-	list := strings.Fields(m[1])
 	streams := 0
 	for _, r := range srv.Echo().Router().Routes() {
 		if _, ok := stream.Recorded(r.Path); !ok {
 			continue
 		}
 		streams++
-		if !slices.ContainsFunc(list, func(p string) bool { return strings.HasSuffix(r.Path, p) }) {
-			t.Errorf("stream %s is not on the socket list %q", r.Path, m[1])
+		if !slices.ContainsFunc(socketEndings, func(p string) bool { return strings.HasSuffix(r.Path, p) }) {
+			t.Errorf("stream %s does not end in a socket ending %q", r.Path, socketEndings)
 		}
 	}
 	if streams == 0 {

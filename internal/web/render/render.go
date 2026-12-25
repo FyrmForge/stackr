@@ -113,18 +113,10 @@ func Bare(c *echo.Context, status int, title string, body templ.Component) error
 	return respond.HTML(c, status, components.Layout(s, body))
 }
 
-// liveWSPaths are the stream endings that ride the live sockets
-// (ui/ts/live-socket.ts matches them against the url's path). Every stream
-// route ends in one of them; logs go on the logs socket.
-const liveWSPaths = "/events /live /logs/stream"
-
 // Shell reads what the layout shows off the request. Every read tolerates
 // its middleware being absent (static generation, tests).
 func Shell(c *echo.Context, title string) components.Shell {
-	s := components.Shell{Title: title}
-	if !components.LiveSSE(c.Request().Context()) {
-		s.LiveWS = liveWSPaths
-	}
+	s := components.Shell{Title: title, LiveWS: !components.LiveSSE(c.Request().Context())}
 	s.CSRF, _ = c.Get("csrf").(string)
 	if f := hamrmw.GetFlash(c); f != nil {
 		s.Flash = components.Flash{Message: f.Message, Kind: string(f.Type)}

@@ -2,6 +2,8 @@ package render
 
 import (
 	"context"
+	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -107,14 +109,18 @@ func (f *LogFeed) id(at time.Time) (string, bool) {
 	return f.src + "|" + strconv.FormatInt(f.at.UnixNano(), 10) + "|" + strconv.Itoa(f.sent), true
 }
 
-// Rows renders lines until they end or done closes; beat, if any, runs on
-// each heartbeat.
-func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan struct{}, beat func()) <-chan stream.Line {
+// Rows renders lines until they end or done closes.
+func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan struct{}) <-chan stream.Line {
 	out := make(chan stream.Line)
 	go func() {
 		defer close(out)
-		tick := time.NewTicker(stream.Heartbeat)
-		defer tick.Stop()
+		// outside echo's Recover, and it parses what a container printed
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("render: log view panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		first := f.resumed
 		for {
 			select {
 			case l, ok := <-lines:
@@ -122,6 +128,10 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 					return
 				}
 				v := LogView(l)
+				// A resume starts with the line the viewer left off at. A newer
+				// one first means the bounded tail or a rotation cut some off.
+				gap := first && v.Time.After(f.from)
+				first = false
 				id, news := f.id(v.Time)
 				if !news {
 					continue
@@ -130,14 +140,13 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 				if err != nil {
 					return
 				}
+				if gap {
+					b = `<div class="text-rw-faint" data-gap>Some lines may be missing here.</div>` + b
+				}
 				select {
 				case out <- stream.Line{HTML: b, ID: id}:
 				case <-done:
 					return
-				}
-			case <-tick.C:
-				if beat != nil {
-					beat()
 				}
 			case <-done:
 				return

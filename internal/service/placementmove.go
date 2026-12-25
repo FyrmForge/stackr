@@ -922,7 +922,7 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		v   store.Volume
 	}
 	dumps := map[string][]dump{} // instance tile id -> its dump restores
-	var notes, unreadable []string
+	var notes, why []string      // why: what stops every deploy of the env
 	var errl, readErr []error
 	var queued []string // restore jobs queued so far: a deploy waits for them
 	for _, v := range vs {
@@ -932,10 +932,20 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		c, err := o.volumes.ReadContents(ctx, v)
 		switch c {
 		case volume.ContentsUnknown:
-			unreadable = append(unreadable, v.Slug)
+			why = append(why, "Could not read "+v.Slug+".")
 			readErr = append(readErr, fmt.Errorf("read %s: %w", v.Slug, err))
 			continue
 		case volume.ContentsData:
+			// a restore that failed part way leaves data too
+			rs, err := o.jobRows.Restores(ctx, v.ID)
+			if err != nil {
+				return Job{}, notes, err
+			}
+			if len(rs) > 0 && rs[0].State != job.Done {
+				why = append(why, "The last restore of "+v.Slug+" did not finish.")
+				readErr = append(readErr, errs.Refusedf("the last restore of %s did not finish", v.Slug))
+				continue
+			}
 			notes = append(notes, v.Slug+" holds data; not restored from a backup")
 			continue
 		}
@@ -951,6 +961,7 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			it, err := o.instanceTile(ctx, *v.InstanceID)
 			if err != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
+				why = append(why, notQueued(v.Slug))
 				continue
 			}
 			dumps[it.ID] = append(dumps[it.ID], dump{newest.ID, v})
@@ -962,10 +973,12 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			m, merr := o.operated.Get(ctx, *v.InstanceID)
 			if !errors.Is(err, errs.ErrRefused) || merr != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, errors.Join(err, merr)))
+				why = append(why, notQueued(v.Slug))
 				continue
 			}
 			if rerr := o.pitrReset(ctx, m); rerr != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, rerr))
+				why = append(why, notQueued(v.Slug))
 				continue
 			}
 			notes = append(notes, v.Slug+": point-in-time recovery starts over from a new base backup")
@@ -973,18 +986,20 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		// the pre-restore backup mounts it; made here, it carries stackr's label
 		if _, err := o.volumes.Ensure(ctx, v); err != nil {
 			errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
+			why = append(why, notQueued(v.Slug))
 			continue
 		}
 		j, err := o.queueRestore(ctx, newest.ID, v, v, hold...)
 		if err != nil {
 			errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
+			why = append(why, notQueued(v.Slug))
 			continue
 		}
 		queued = append(queued, j.ID)
 	}
-	if len(errl) > 0 || len(unreadable) > 0 {
-		// a restore that cannot be queued or a volume that cannot be read: no deploy of the env is queued
-		o.rebuildProblem(ctx, envID, ts, unreadable, len(errl) > 0)
+	if len(why) > 0 {
+		// no deploy of the env is queued
+		o.rebuildProblem(ctx, envID, ts, why)
 		return Job{}, notes, errors.Join(append(readErr, errl...)...)
 	}
 	note := strings.Join(notes, "\n")
@@ -1001,20 +1016,20 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		case first.ID == "":
 			first = j
 		}
-		lost := false
+		var lost []string
 		for _, d := range dumps[t.ID] {
 			dj, err := o.queueRestore(ctx, d.run, d.v, d.v, hold...)
 			if err != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", d.v.Slug, err))
-				lost = true
+				lost = append(lost, notQueued(d.v.Slug))
 				continue
 			}
 			queued = append(queued, dj.ID)
 		}
 		delete(dumps, t.ID)
-		if lost {
+		if len(lost) > 0 {
 			// a later deploy would not know to wait for this dump
-			o.rebuildProblem(ctx, envID, order[i+1:], nil, true)
+			o.rebuildProblem(ctx, envID, order[i+1:], lost)
 			break
 		}
 	}
@@ -1026,33 +1041,28 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 	return first, notes, errors.Join(errl...)
 }
 
-// rebuildProblem says which apps of an env were not started and why. The
+// rebuildProblem says where, which apps were not started and why. The
 // problem is dismissed by hand, like the other ones.
-func (o *Orchestrator) rebuildProblem(ctx context.Context, envID string, ts []store.Tile, unreadable []string, queueFailed bool) {
+func (o *Orchestrator) rebuildProblem(ctx context.Context, envID string, ts []store.Tile, why []string) {
 	apps := make([]string, 0, len(ts))
 	for _, t := range ts {
 		apps = append(apps, t.Slug)
 	}
-	var why []string
-	if len(unreadable) > 0 {
-		why = append(why, "Could not read "+strings.Join(unreadable, ", ")+".")
-	}
-	if queueFailed {
-		why = append(why, "A restore could not be queued.")
-	}
-	msg := strings.Join(why, " ") + " Restore the volumes, then deploy."
+	msg := "In " + o.scopePath(ctx, ScopeEnv, envID)
 	if len(apps) > 0 {
-		msg = "Not started in " + o.scopePath(ctx, ScopeEnv, envID) + ": " + strings.Join(apps, ", ") + ". " + msg
+		msg = "Not started in " + o.scopePath(ctx, ScopeEnv, envID) + ": " + strings.Join(apps, ", ")
 	}
-	o.rebuildFailed(ctx, envID, msg)
+	o.rebuildFailed(ctx, envID, msg+". "+strings.Join(why, " ")+" Restore the volumes, then deploy.")
 }
 
-// rebuildFailed opens the env's problem anew: a dismissed one must not hide
-// the next failure.
+func notQueued(volume string) string { return "The restore of " + volume + " could not be queued." }
+
+// rebuildFailed opens the env's problem anew, in one write: a dismissed one
+// must not hide the next failure.
 func (o *Orchestrator) rebuildFailed(ctx context.Context, envID, msg string) {
-	key := "alert.rebuildfailed." + envID
-	o.clearProblem(ctx, key)
-	o.openProblem(ctx, key, SevWarning, msg)
+	o.updateProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, msg, func(r *problemRow) {
+		r.Since, r.Dismissed, r.DismissedAt = time.Now().UTC(), false, time.Time{}
+	})
 }
 
 // auditEnvRestoreFailed is the row a refused deploy leaves when its restore failed.
@@ -1060,8 +1070,26 @@ const auditEnvRestoreFailed = "env.restore.failed"
 
 // restoresRefused stops a deploy whose restore jobs did not all end done. The
 // app is not started on the empty volume: the problem and the security log name
-// the app and the volume. A write that fails is logged and does not start it.
+// the app and the volumes. A write that fails is logged and does not start it.
 func (o *Orchestrator) restoresRefused(ctx context.Context, tileID string, restores []string) error {
+	vols, said := o.notRestored(ctx, restores)
+	if len(vols) == 0 {
+		return nil
+	}
+	app := tileID
+	if t, err := o.tiles.Get(ctx, tileID); err == nil {
+		app = t.Slug
+	}
+	envID := o.tileEnvID(ctx, tileID)
+	why := strings.Join(said, " ") + " Restore the " + map[bool]string{true: "volume", false: "volumes"}[len(vols) == 1] + ", then deploy."
+	o.rebuildFailed(ctx, envID, fmt.Sprintf("%s in %s was not started. %s", app, o.scopePath(ctx, ScopeEnv, envID), why))
+	_ = o.noted(ctx, nil, auditEnvRestoreFailed, "env", envID, "restore failed: "+strings.Join(vols, ", ")+"; "+app+" not started")
+	return errs.Refusedf("%s was not started. %s", app, why)
+}
+
+// notRestored is each of the restore jobs that did not end done: its volume,
+// and one sentence with what became of it.
+func (o *Orchestrator) notRestored(ctx context.Context, restores []string) (vols, said []string) {
 	for _, id := range restores {
 		j, err := o.jobs.Get(ctx, id)
 		if err == nil && j.State == job.Done {
@@ -1084,17 +1112,10 @@ func (o *Orchestrator) restoresRefused(ctx context.Context, tileID string, resto
 				}
 			}
 		}
-		app := tileID
-		if t, terr := o.tiles.Get(ctx, tileID); terr == nil {
-			app = t.Slug
-		}
-		envID := o.tileEnvID(ctx, tileID)
-		problem := fmt.Sprintf("%s in %s was not started. The restore of %s %s. Restore the volume, then deploy.", app, o.scopePath(ctx, ScopeEnv, envID), vol, what)
-		o.rebuildFailed(ctx, envID, problem)
-		_ = o.noted(ctx, nil, auditEnvRestoreFailed, "env", envID, "restore failed: "+vol+"; "+app+" not started")
-		return errs.Refusedf("%s was not started. The restore of %s %s. Restore the volume, then deploy.", app, vol, what)
+		vols = append(vols, vol)
+		said = append(said, "The restore of "+vol+" "+what+".")
 	}
-	return nil
+	return vols, said
 }
 
 // newestBackup is the volume's newest finished backup run, nil when it has

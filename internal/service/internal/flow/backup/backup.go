@@ -255,18 +255,23 @@ func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck e
 		return r, nil
 	}
 	e := &SavedPausedError{error: pausedErr(s, "the backup is saved, but ", stuck)}
+	var down *tile.NotStartedError
+	if errors.As(stuck, &down) {
+		e.Names = down.NotStarted()
+		return r, e
+	}
 	for _, t := range s.Holders {
 		e.Names = append(e.Names, t.Slug)
 	}
 	return r, e
 }
 
-// SavedPausedError is a good archive whose app could not be unpaused: the run
-// is done and restorable, only the pause is left to look at. A failed run's
-// advisory is never this type.
+// SavedPausedError is a good archive whose app could not be unpaused, or
+// started again after a stop: the run is done and restorable, only the app is
+// left to look at. A failed run's advisory is never this type.
 type SavedPausedError struct {
 	error
-	Names []string // the holders that may still be paused
+	Names []string // the holders that may still be paused or stopped
 }
 
 func (e *SavedPausedError) Unwrap() error { return e.error }
@@ -275,6 +280,10 @@ func (e *SavedPausedError) Unwrap() error { return e.error }
 func pausedErr(s Subject, prefix string, stuck error) error {
 	if stuck == nil {
 		return nil
+	}
+	var down *tile.NotStartedError
+	if errors.As(stuck, &down) { // names its tiles itself
+		return fmt.Errorf("%s%w", prefix, down)
 	}
 	var names []string
 	for _, t := range s.Holders {
@@ -478,11 +487,15 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 		logf(log, "copying %s live (a torn copy is possible)\n", s.Volume.Slug)
 	case sp.Mode == bk.Stop:
 		logf(log, "stopping holders of %s\n", s.Volume.Slug)
-		resume, err := f.Tiles.Quiesce(ctx, s.Holders)
+		resume, err := f.Tiles.QuiesceChecked(ctx, s.Holders)
 		if err != nil {
 			return err
 		}
-		defer resume()
+		defer func() {
+			if rerr := resume(); rerr != nil { // the app is down: the job must say so
+				*stuck = rerr
+			}
+		}()
 	default:
 		logf(log, "pausing holders of %s\n", s.Volume.Slug)
 		thaw, ferr := f.Tiles.Freeze(ctx, s.Holders)

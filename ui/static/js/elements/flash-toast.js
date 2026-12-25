@@ -3,7 +3,10 @@ const FADE_MS = 500;
 const RECONNECT_MS = 10000;
 const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
+const polls = new WeakSet();
 function background(d) {
+    if (d.elt && polls.has(d.elt))
+        return true;
     const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
     return /\bevery\b/.test(t);
 }
@@ -17,7 +20,8 @@ class FlashToast extends HTMLElement {
             return;
         const d = e.detail;
         if (background(d)) {
-            if (d.xhr.status !== 401 && d.xhr.status !== 403)
+            const page = d.elt?.getAttribute("hx-target") === "#banners";
+            if (![401, 403].includes(d.xhr.status) && !(page && d.xhr.status === 404))
                 return this.backgroundFailed();
             this.reconnecting = false;
             return this.show("error", "Access ended. Reload the page.");
@@ -31,8 +35,11 @@ class FlashToast extends HTMLElement {
     };
     onConfigRequest = (e) => {
         const d = e.detail;
-        if (background(d))
+        if (background(d)) {
             d.timeout = POLL_TIMEOUT_MS;
+            if (d.elt)
+                polls.add(d.elt);
+        }
     };
     onTimeout = (e) => {
         if (background(e.detail))

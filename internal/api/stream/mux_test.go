@@ -460,7 +460,7 @@ func TestFits(t *testing.T) {
 	type points struct{ N int }
 	c := wire.Contract{Events: []wire.Event{
 		{Name: "footer:*", Body: wire.HTML},
-		{Name: "points", Body: wire.JSON, Types: []reflect.Type{reflect.TypeFor[points]()}},
+		{Name: "points", Body: wire.JSON},
 		{Name: "moved", Body: wire.Trigger},
 		{Name: "end", Body: wire.End},
 	}}
@@ -473,7 +473,6 @@ func TestFits(t *testing.T) {
 		{"footer:1", "x", false},
 		{"footer:", HTML("x"), false},
 		{"points", points{}, true},
-		{"points", &points{}, false},
 		{"points", HTML("x"), false},
 		{"points", nil, false},
 		{"moved", 3, true},

@@ -37,7 +37,10 @@ func (d *Client) logs(ctx context.Context, id string, tail int, follow bool) (io
 		Tail:       strconv.Itoa(tail),
 	}
 	if t, ok := LogsSinceFrom(ctx); ok {
-		opts.Since, opts.Tail = t.UTC().Format(time.RFC3339Nano), "all"
+		opts.Since = t.UTC().Format(time.RFC3339Nano)
+		if tail < 0 {
+			opts.Tail = "all"
+		}
 	}
 	rc, err := d.cli.ContainerLogs(ctx, id, opts)
 	return rc, wrap(err)
@@ -63,15 +66,14 @@ func (d *Client) StreamLogs(ctx context.Context, id string, tail int) (<-chan st
 	done := make(chan struct{})
 	scan := func(r io.Reader, mark string) {
 		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64<<10), 1<<20) // one long JSON line blows the default
-		for sc.Scan() {
+		scanLines(r, func(l string) bool {
 			select {
-			case ch <- mark + sc.Text():
+			case ch <- mark + l:
+				return true
 			case <-done:
-				return
+				return false
 			}
-		}
+		})
 	}
 	wg.Add(2)
 	go scan(outR, "O ")
@@ -92,6 +94,31 @@ func (d *Client) StreamLogs(ctx context.Context, id string, tail int) (<-chan st
 		})
 	}
 	return ch, stop, nil
+}
+
+// maxLine is what is kept of one log line.
+const maxLine = 1 << 20
+
+// scanLines hands emit each line of r, without its line end, until r ends or
+// emit says no. A longer line is cut and its rest skipped: giving up on it, as
+// bufio.Scanner does, would leave the pipe undrained and freeze both streams.
+func scanLines(r io.Reader, emit func(string) bool) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		line = append(line, part[:min(len(part), maxLine-len(line))]...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(line) > 0 && !emit(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")) {
+			return
+		}
+		if err != nil {
+			return
+		}
+		line = line[:0]
+	}
 }
 
 // Exec runs cmd and returns stdout+stderr interleaved; a non-zero exit is an

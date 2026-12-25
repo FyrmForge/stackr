@@ -697,7 +697,8 @@ func (o *Orchestrator) ConnectorLogs(
 	if pick < 0 {
 		return nil, nil, errs.Conflictf("%s has no container.", in.Label)
 	}
-	return o.docker.StreamLogs(logsSince(WithNode(ctx, in.NodeID), cs[pick].ID, since), cs[pick].ID, tail)
+	ctx, tail = logsSince(WithNode(ctx, in.NodeID), cs[pick].ID, tail, since)
+	return o.docker.StreamLogs(ctx, cs[pick].ID, tail)
 }
 
 // removeStrayConnectors removes the containers of install id (every id when

@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -485,15 +486,28 @@ func (o *Orchestrator) memberDiskDown(ctx context.Context, m InstanceMember) boo
 	return err == nil && slices.ContainsFunc(fs, func(f store.DiskFolder) bool { return f.Name == m.Volume })
 }
 
+// meshGate refuses to start anything of a forced env on a node where its
+// rules never landed: it would use the node's own line.
+func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID string) error {
+	if o.mesh == nil || !o.mesh.Unruled(nodeID, e.Subnet) {
+		return nil
+	}
+	return errs.Refusedf("%s must use another server's internet, but its network rules could not be set on %s. Nothing was started. Try again when the server is healthy.", e.Slug, o.nodeName(ctx, nodeID))
+}
+
 // runGateTile is the storage gate for anything that starts the tile's
 // containers (start, restart, a manual run, and a job that was queued before
-// the disk failed): it refuses a tile whose env has data on a failed disk.
+// the disk failed): it refuses a tile whose env has data on a failed disk,
+// or one that mounts a volume a restore is in the way of.
 func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 	t, err := o.store.Tiles.Get(ctx, tileID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil // gone: the job's own lookup says so
 	}
 	if err != nil {
+		return err
+	}
+	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID); err != nil {
 		return err
 	}
 	// an operated primary that failed over runs on its member's node, on the
@@ -520,10 +534,14 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 			if bad {
 				return errs.Refusedf("The disk on %s has failed and this database keeps data on it. Check the disk first.", o.nodeName(ctx, node))
 			}
-			return nil
+			e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
+			if err != nil {
+				return err
+			}
+			return o.meshGate(ctx, e, node)
 		}
 	}
-	return o.runGateEnv(ctx, t.EnvironmentID)
+	return o.envGate(ctx, t.EnvironmentID)
 }
 
 // gatedSwap is a job's swap marker with the storage gate in front of it: the
@@ -541,7 +559,71 @@ func gatedSwap(swap func() error, gate func() error) func() error {
 	}
 }
 
+// runGateEnv is runGateTile for every tile of the env at once.
 func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
+	if err := o.restoreGate(ctx, envID, ""); err != nil {
+		return err
+	}
+	return o.envGate(ctx, envID)
+}
+
+// restoreGate refuses to start tileID ("" = any tile of the env) on a volume
+// restoreRefusal refuses. Only env volumes: a tile mounts no other kind.
+func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string) error {
+	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
+	if err != nil {
+		return err
+	}
+	for _, v := range vs {
+		refusal := o.restoreRefusal(ctx, v)
+		if refusal == nil {
+			continue
+		}
+		if !errors.Is(refusal, errs.ErrRefused) {
+			return refusal
+		}
+		ts, err := o.holderRows(ctx, v)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue // its instance is gone
+		}
+		if err != nil {
+			return err
+		}
+		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
+			return refusal
+		}
+	}
+	return nil
+}
+
+// restoreRefusal: a restore of v is running, or the newest one that ended did
+// not end done, and ended after the calling job was queued. A job queued later
+// is a person's decision. The job row does not say whether a failed restore
+// got as far as the volume, so every one that started counts.
+func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
+	js, err := o.jobRows.Restores(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	var since time.Time // zero: no job calls
+	if rf := ranFirstOf(ctx); rf != nil {
+		since = rf.since
+	}
+	for _, j := range js {
+		switch {
+		case j.State == job.Running:
+			return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
+		case job.Live(j.State):
+			continue // queued: nothing is written yet
+		case j.State != job.Done && !since.IsZero() && j.FinishedAt != nil && !j.FinishedAt.Before(since):
+			return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (o *Orchestrator) envGate(ctx context.Context, envID string) error {
 	if err := o.guardBackupMove(ctx, envID); err != nil {
 		return err
 	}
@@ -554,6 +636,9 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 	}
 	if e.NodeID == "" {
 		return nil
+	}
+	if err := o.meshGate(ctx, e, e.NodeID); err != nil {
+		return err
 	}
 	return o.failedDiskGate(ctx, e)
 }

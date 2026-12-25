@@ -1,10 +1,9 @@
 package web_test
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,64 +18,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web"
+	envh "github.com/FyrmForge/stackr/internal/web/handler/env"
 	"github.com/FyrmForge/stackr/internal/web/handler/tile"
-	"github.com/FyrmForge/stackr/internal/web/render"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
-
-// The points a metrics stream sends are the service's JSON, and the body the
-// socket checks is the wire's type: both must be the same bytes and the same
-// shape.
-func TestPointsMatchWireShape(t *testing.T) {
-	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	series := service.Series{"cpu": {{T: at, V: 0.5}}, "mem": nil}
-	for _, body := range []any{
-		series,
-		service.Series{},
-		service.TileMetricsOut{Tile: series, Replicas: map[string]service.Series{"r1": series}},
-		service.TileMetricsOut{},
-	} {
-		want, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		converted := render.WirePoints(body)
-		ev, ok := mustContract(t).Event("points")
-		if !ok || !slicesHas(ev.Types, reflect.TypeOf(converted)) {
-			t.Fatalf("%T is not a declared points body", converted)
-		}
-		got, err := json.Marshal(converted)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("points JSON\n%s\nwant\n%s", got, want)
-		}
-		dec := json.NewDecoder(bytes.NewReader(want))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(reflect.New(reflect.TypeOf(converted)).Interface()); err != nil {
-			t.Errorf("%s does not decode as the wire shape: %v", want, err)
-		}
-	}
-}
-
-func mustContract(t *testing.T) wire.Contract {
-	t.Helper()
-	c, ok := wire.For(wire.Metrics)
-	if !ok {
-		t.Fatal("no contract for metrics")
-	}
-	return c
-}
-
-func slicesHas(ts []reflect.Type, t reflect.Type) bool {
-	for _, x := range ts {
-		if x == t {
-			return true
-		}
-	}
-	return false
-}
 
 // Every events, live or log route of the web server is a stream, so a socket can
 // subscribe to it and the browser's contract covers it.
@@ -88,8 +33,8 @@ func TestEveryLiveRouteIsMarked(t *testing.T) {
 	}
 	web.RegisterRoutes(srv, &web.Deps{Orch: env.Orch, Access: middleware.NewAccess(env.Orch), DevMode: true})
 	for _, r := range srv.Echo().Router().Routes() {
-		if r.Method != http.MethodGet || !(strings.HasSuffix(r.Path, "/events") || strings.HasSuffix(r.Path, "/live") ||
-			strings.HasSuffix(r.Path, "/logs/stream")) {
+		if r.Method != http.MethodGet || (!strings.HasSuffix(r.Path, "/events") && !strings.HasSuffix(r.Path, "/live") &&
+			!strings.HasSuffix(r.Path, "/logs/stream")) {
 			continue
 		}
 		if _, ok := stream.Recorded(r.Path); !ok {
@@ -139,40 +84,77 @@ func checkKind(t *testing.T, kind wire.Kind, frames []string, want ...string) {
 	}
 }
 
-// TestLiveKinds runs the real handler of each kind through a socket.
-// Not driven here: metrics (points only come after a sampler round), the
-// instance, slice and outside connector drawers (each needs a Postgres or
-// connector install fixture), the node address block and the tunnel.
+// TestLiveKinds runs the real handler of each kind through a socket: its first
+// events, and for the rows with a change, the event that change sends.
+// Not driven here: metrics and the tunnel, whose points come from a sampler
+// round that reads worker metrics, caddy and Postgres (none in the test
+// world), and the slice drawer, whose extensions need a slice provisioned from
+// an operated Postgres that lists them.
+func countOf(xs []string, v string) int {
+	n := 0
+	for _, x := range xs {
+		if x == v {
+			n++
+		}
+	}
+	return n
+}
+
 func TestLiveKinds(t *testing.T) {
-	stream.PollEvery = 10 * time.Millisecond
+	restorePace(t, &stream.PollEvery, &envh.LiveEvery)
+	stream.PollEvery, envh.LiveEvery = 10*time.Millisecond, 0
 	prev := tile.LiveEvery
 	tile.LiveEvery = 0
 	defer func() { tile.LiveEvery = prev }()
+	var pgID, connID, nodeID string // made by a row's url, changed by its act
 	for _, tc := range []struct {
 		name  string
 		kind  wire.Kind
 		admin bool
 		url   func(s *webtest.Site, t *testing.T) string
 		want  []string
+		act   func(s *webtest.Site, t *testing.T) // the change, once the first events are in
+		after string                              // the event the change sends
 	}{
-		{"canvas", wire.Canvas, false, func(*webtest.Site, *testing.T) string { return "/acme/shop/dev/-/events" }, nil},
+		{"canvas", wire.Canvas, false, func(*webtest.Site, *testing.T) string { return "/acme/shop/dev/-/events" }, nil, nil, ""},
 		{"connectors", wire.Flip, true, func(*webtest.Site, *testing.T) string {
 			return "/-/admin/connectors/live?was=" + stream.Mark("old")
-		}, []string{"connectors"}},
+		}, []string{"connectors"}, nil, ""},
 		{"tsheld", wire.Flip, true, func(*webtest.Site, *testing.T) string {
 			return "/-/admin/domains/live?was=" + stream.Mark("old")
-		}, []string{"tsheld"}},
-		{"cluster", wire.Cluster, true, func(*webtest.Site, *testing.T) string { return "/-/cluster/events?n=x" }, []string{"graph"}},
-		{"problems", wire.Problems, true, func(*webtest.Site, *testing.T) string { return "/-/admin/problems/events" }, []string{"problems"}},
-		{"overview", wire.Overview, true, func(*webtest.Site, *testing.T) string { return "/-/admin/overview/events" }, []string{"overview"}},
-		{"address", wire.Address, true, func(*webtest.Site, *testing.T) string { return "/-/admin/address/events?n=x" }, []string{"changes"}},
+		}, []string{"tsheld"}, nil, ""},
+		{"cluster", wire.Cluster, true, func(*webtest.Site, *testing.T) string { return "/-/cluster/events?n=x" }, []string{"graph"}, nil, ""},
+		{"problems", wire.Problems, true, func(*webtest.Site, *testing.T) string { return "/-/admin/problems/events" }, []string{"problems"}, nil, ""},
+		{"overview", wire.Overview, true, func(*webtest.Site, *testing.T) string { return "/-/admin/overview/events" }, []string{"overview"}, nil, ""},
+		{"address", wire.Address, true, func(*webtest.Site, *testing.T) string { return "/-/admin/address/events?n=x" }, []string{"changes"}, nil, ""},
 		{"drawer", wire.Drawer, false, func(*webtest.Site, *testing.T) string {
 			return "/acme/shop/dev/-/tiles/api/live?tab=status"
-		}, []string{"actions", "status"}},
+		}, []string{"actions", "status"}, nil, ""},
 		{"job", wire.Job, false, func(s *webtest.Site, t *testing.T) string {
 			return "/acme/-/jobs/" + s.QueuedJob(t, s.Org, s.Tile.ID) + "/events"
-		}, []string{"update"}},
-		{"move", wire.Move, false, func(*webtest.Site, *testing.T) string { return "/acme/-/placement/move/events?seen=x" }, []string{"placement"}},
+		}, []string{"update"}, nil, ""},
+		{"move", wire.Move, false, func(*webtest.Site, *testing.T) string { return "/acme/-/placement/move/events?seen=x" }, []string{"placement"}, nil, ""},
+		{"instance", wire.Drawer, false, func(s *webtest.Site, t *testing.T) string {
+			pg, err := s.Orch.CreateOperatedTile(context.Background(), service.Tile{EnvironmentID: s.Tile.Env, Name: "pg"}, "postgres", 0)
+			must(t, err)
+			pgID = pg.ID
+			return "/acme/shop/dev/-/instances/" + pg.Slug + "/live?tab=status"
+		}, []string{"actions", "overview"}, func(s *webtest.Site, _ *testing.T) { s.TileState(pgID, "exited") }, "word"},
+		{"connector", wire.Drawer, false, func(s *webtest.Site, t *testing.T) string {
+			connID = s.Install(t, servicetest.InstallSpec{Org: &s.Org})
+			return "/acme/-/xconnectors/" + connID + "/live?tab=status"
+		}, []string{"status"}, func(s *webtest.Site, t *testing.T) {
+			s.InstallProblem(t, connID, "quota", "Quota is low.", time.Now())
+		}, "word"},
+		{"node address", wire.Address, true, func(s *webtest.Site, t *testing.T) string {
+			nodeID = s.Worker(t, "h4", "fp")
+			return "/-/admin/nodes/" + nodeID + "/address/events?n=x"
+		}, []string{"address"}, func(s *webtest.Site, t *testing.T) {
+			n, err := s.Store.Nodes.Get(context.Background(), nodeID)
+			must(t, err)
+			n.PublicIP = "198.51.100.8"
+			must(t, s.Store.Nodes.Update(context.Background(), n))
+		}, "address"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -191,6 +173,16 @@ func TestLiveKinds(t *testing.T) {
 				synctest.Wait()
 				time.Sleep(50 * time.Millisecond)
 				checkKind(t, tc.kind, k.Frames(), tc.want...)
+				if tc.act == nil {
+					return
+				}
+				before := countOf(lsEvents(t, k.Frames(), 1), tc.after)
+				tc.act(s, t)
+				synctest.Wait()
+				time.Sleep(4 * time.Second) // a connector drawer polls every 3 s
+				if n := countOf(lsEvents(t, k.Frames(), 1), tc.after) - before; n != 1 {
+					t.Errorf("%s: the change sent %q %d times, want once: %q", tc.name, tc.after, n, k.Frames())
+				}
 			})
 		})
 	}

@@ -132,6 +132,9 @@ func (p *pump) abandon(refused error) {
 		return
 	}
 	reason := "client gone"
+	if stopped() {
+		reason = "panel restart"
+	}
 	var he *echo.HTTPError
 	if errors.As(refused, &he) && he.Code == http.StatusForbidden {
 		reason = "revoked"

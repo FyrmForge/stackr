@@ -1,6 +1,7 @@
-function good(f) {
-    return globalThis.stackrWire.ok(f.kind, f.event, f.data);
-}
+const WS_PATHS = ["/events", "/live", "/logs/stream"];
+const IDLE_MS = 40000;
+const TOO_MANY = 4429;
+const TOO_MANY_MS = 30000;
 function backoff(o, env) {
     const ms = o.wait * (1 - 0.25 * env.random());
     o.wait = Math.min(o.wait * 2, 4000);
@@ -36,7 +37,7 @@ export class Live {
     }
     create(url) {
         const path = new URL(url, "http://local").pathname;
-        const rides = this.env.liveWs().split(/\s+/).some((p) => p !== "" && path.endsWith(p));
+        const rides = this.env.liveWs() && WS_PATHS.some((p) => path.endsWith(p));
         const logs = path.endsWith(LOGS_PATH);
         if (!rides || this.native || (logs && this.logsNative))
             return this.env.native(url);
@@ -61,6 +62,10 @@ export class Live {
         this.env.bar(false);
         if (this.conn?.stopped || (this.logs?.stopped && !this.logsNative))
             this.askReload();
+    }
+    check() {
+        this.conn?.check();
+        this.logs?.check();
     }
     login() {
         this.conn?.stop();
@@ -101,9 +106,11 @@ export class Conn {
     fails = 0;
     wait = 500;
     heard = false;
+    lastHeard = 0;
     probing = false;
     yes = false;
     timer = null;
+    watch = null;
     constructor(live, url, isLogs = false) {
         this.live = live;
         this.url = url;
@@ -150,6 +157,8 @@ export class Conn {
         this.open = true;
         this.fails = 0;
         this.yes = false;
+        this.lastHeard = this.live.env.now();
+        this.arm(IDLE_MS);
         for (const s of this.sources.slice())
             if (!s.done)
                 s.subscribe();
@@ -160,6 +169,7 @@ export class Conn {
             this.linger();
     }
     onMessage(raw) {
+        this.lastHeard = this.live.env.now();
         if (!this.heard) {
             this.heard = true;
             this.wait = 500;
@@ -187,39 +197,66 @@ export class Conn {
         const wasOpen = this.open;
         this.sock = null;
         this.open = false;
+        this.unwatch();
         if (code === 4401)
             return this.live.login();
         if (code === 1008 || code === 4400) {
             this.stop();
             return this.live.askReload();
         }
-        if (!wasOpen)
+        const busy = code === TOO_MANY;
+        if (!wasOpen && !busy)
             this.fails++;
         for (const s of this.sources.slice())
             s.lostSocket();
-        if (!wasOpen && this.fails >= 5 && !this.probing)
+        if (!wasOpen && !busy && this.fails >= 5 && !this.probing)
             this.probe();
         if (!this.sources.some((s) => !s.done))
             return;
-        this.timer = this.live.env.setTimeout(() => this.connect(), backoff(this, this.live.env));
+        this.timer = this.live.env.setTimeout(() => this.connect(), busy ? TOO_MANY_MS : backoff(this, this.live.env));
+    }
+    watchdog() {
+        this.unwatch();
+        if (!this.open || !this.sock)
+            return;
+        const idle = this.live.env.now() - this.lastHeard;
+        if (idle < IDLE_MS)
+            return this.arm(IDLE_MS - idle);
+        this.sock.close();
+        this.lost(this.gen, 0);
+        if (this.timer !== null) {
+            this.clear();
+            this.connect();
+        }
+    }
+    check() {
+        if (this.open)
+            this.watchdog();
+    }
+    arm(ms) {
+        this.unwatch();
+        this.watch = this.live.env.setTimeout(() => {
+            this.watch = null;
+            this.watchdog();
+        }, ms);
+    }
+    unwatch() {
+        if (this.watch !== null)
+            this.live.env.clearTimeout(this.watch);
+        this.watch = null;
     }
     probe() {
         this.probing = true;
-        const g = this.gen;
         const answer = (ok) => {
             this.probing = false;
-            if (g === this.gen && !this.open && !this.stopped) {
-                if (!ok)
-                    this.yes = false;
-                else if (this.yes)
-                    this.live.fallback(this);
-                else
-                    this.yes = true;
+            if (this.open || this.stopped)
                 return;
-            }
-            this.yes = false;
-            if (this.fails >= 5 && this.sock === null && !this.stopped)
-                this.probe();
+            if (!ok)
+                this.yes = false;
+            else if (this.yes)
+                this.live.fallback(this);
+            else
+                this.yes = true;
         };
         this.live.env.alive().then(answer, () => answer(false));
     }
@@ -244,6 +281,7 @@ export class Conn {
     park() {
         this.clear();
         this.clearIdle();
+        this.unwatch();
         const s = this.sock;
         this.sock = null;
         this.open = false;
@@ -254,6 +292,7 @@ export class Conn {
         this.stopped = true;
         this.clear();
         this.clearIdle();
+        this.unwatch();
         const s = this.sock;
         this.sock = null;
         this.open = false;
@@ -298,7 +337,6 @@ export class LiveSource {
     last = undefined;
     wasOpen = false;
     done = false;
-    bad = 0;
     wait = 500;
     timer = null;
     healthy = null;
@@ -401,18 +439,6 @@ export class LiveSource {
         this.onopen?.({ type: "open" });
     }
     event(f) {
-        const env = this.conn.live.env;
-        if (!good(f)) {
-            this.bad++;
-            this.unsubscribe();
-            this.fail();
-            if (this.bad === 1)
-                this.subscribe();
-            else
-                this.schedule(backoff(this, env));
-            return;
-        }
-        this.bad = 0;
         if (typeof f.last === "string")
             this.last = f.last;
         const e = { type: f.event, data: f.data, lastEventId: this.last ?? "" };
@@ -471,7 +497,7 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
         },
         busy: () => !!document.querySelector("term-pane") || !!window.pollDirty?.(document.body),
         native: (url) => new EventSource(url, { withCredentials: true }),
-        liveWs: () => document.body?.dataset.liveWs ?? "",
+        liveWs: () => document.body?.hasAttribute("data-live-ws") ?? false,
         alive: () => fetch(HEALTH_URL, { cache: "no-store" }).then((r) => r.ok, () => false),
     };
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -479,6 +505,11 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
     htmx.createEventSource = (url) => live.create(url);
     for (const e of ["htmx:afterSettle", "htmx:historyRestore"])
         document.addEventListener(e, () => live.moved());
+    window.addEventListener("online", () => live.check());
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden)
+            live.check();
+    });
     window.addEventListener("pageshow", (e) => {
         if (e.persisted)
             live.resume();

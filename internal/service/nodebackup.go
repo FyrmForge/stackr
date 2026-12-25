@@ -203,7 +203,7 @@ func (o *Orchestrator) runNodeBackup(ctx context.Context, r *jobs.Run, p nodeJob
 	var failed []error
 	for _, e := range es {
 		_, _ = fmt.Fprintf(r.Log, "backing up env %s\n", e.Slug)
-		if err := o.backupEnvInto(ctx, r.Log, e, sp); err != nil {
+		if err := o.backupEnvInto(ctx, r.Log, e, sp, r.Job.LockSet...); err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", e.Slug, err))
 		}
 	}
@@ -215,8 +215,15 @@ func (o *Orchestrator) runNodeBackup(ctx context.Context, r *jobs.Run, p nodeJob
 	return o.closeGroup(ctx, g, errors.Join(failed...))
 }
 
-// backupEnvInto backs up one env's volumes into the group.
-func (o *Orchestrator) backupEnvInto(ctx context.Context, log io.Writer, e store.Environment, sp fbackup.Spec) (err error) {
+// backupEnvInto backs up one env's volumes into the group. locked, when
+// given, is the job's lock set: no tile outside it is stopped.
+func (o *Orchestrator) backupEnvInto(
+	ctx context.Context,
+	log io.Writer,
+	e store.Environment,
+	sp fbackup.Spec,
+	locked ...string,
+) (err error) {
 	vs, err := o.volumes.List(ctx, VolumeScope{Kind: "env", ID: e.ID})
 	if err != nil {
 		return err
@@ -246,6 +253,13 @@ func (o *Orchestrator) backupEnvInto(ctx context.Context, log io.Writer, e store
 	ts, err := o.tiles.List(ctx, e.ID)
 	if err != nil {
 		return errors.Join(append(failed, err)...)
+	}
+	// Read after the dumps: a tile added while this job waited or ran has its
+	// own jobs going, which the resume below would undo.
+	if len(locked) > 0 && slices.ContainsFunc(ts, func(t Tile) bool { return !slices.Contains(locked, t.ID) }) {
+		return errors.Join(append(failed, errs.Conflictf(
+			"The apps on %s changed while this waited, so none in %s were stopped. Run it again.",
+			o.nodeName(ctx, e.NodeID), e.Slug))...)
 	}
 	_, _ = fmt.Fprintf(log, "stopping the tiles of %s\n", e.Slug)
 	resume, err := o.tiles.QuiesceChecked(ctx, ts)

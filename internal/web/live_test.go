@@ -174,6 +174,7 @@ func closedStatus(t *testing.T, frames []string, id uint64) int {
 }
 
 func TestLiveSocketCanvasMatchesStream(t *testing.T) {
+	restorePace(t, &stream.PollEvery, &canvas.Every)
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -192,6 +193,7 @@ func TestLiveSocketCanvasMatchesStream(t *testing.T) {
 }
 
 func TestLiveSocketConnectorsTrigger(t *testing.T) {
+	restorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -560,4 +562,13 @@ func TestLiveSocketHeldMainConnection(t *testing.T) {
 			t.Fatalf("closed %d, want 0", status)
 		}
 	})
+}
+
+// restorePace puts back each pace variable the test changes, when it ends.
+func restorePace(t *testing.T, ps ...*time.Duration) {
+	t.Helper()
+	for _, p := range ps {
+		old := *p
+		t.Cleanup(func() { *p = old })
+	}
 }

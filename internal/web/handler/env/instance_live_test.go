@@ -20,18 +20,19 @@ func sseAddr(t *testing.T, page string) string {
 	if i < 0 {
 		t.Fatalf("the drawer has no stream:\n%s", page)
 	}
-	rest := page[i+len(attr):]
-	return html.UnescapeString(rest[:strings.Index(rest, `"`)])
+	addr, _, _ := strings.Cut(page[i+len(attr):], `"`)
+	return html.UnescapeString(addr)
 }
 
 // An unchanged status sends no word: the stream starts from the word drawn.
 func TestInstanceLiveNoWordWhenUnchanged(t *testing.T) {
+	restorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		for _, state := range []string{"running", "exited"} {
 			s := webtest.New(t)
 			pg := operated(t, s)
-			s.Env.TileState(pg.ID, state)
+			s.TileState(pg.ID, state)
 			addr := sseAddr(t, s.Do(t, "GET", "/acme/shop/dev/-/instances/"+pg.Slug, nil).Body.String())
 			if body := s.Stream(t, addr, nil); strings.Contains(body, "event: word") {
 				t.Errorf("%s: unchanged status sent word:\n%s", state, body)
@@ -42,13 +43,14 @@ func TestInstanceLiveNoWordWhenUnchanged(t *testing.T) {
 
 // A change between the draw and the stream's first read is sent once.
 func TestInstanceLiveWordChangedSinceDraw(t *testing.T) {
+	restorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
 		pg := operated(t, s)
-		s.Env.TileState(pg.ID, "running")
+		s.TileState(pg.ID, "running")
 		addr := sseAddr(t, s.Do(t, "GET", "/acme/shop/dev/-/instances/"+pg.Slug, nil).Body.String())
-		s.Env.TileState(pg.ID, "exited")
+		s.TileState(pg.ID, "exited")
 		if body := s.Stream(t, addr, nil); strings.Count(body, "event: word\n") != 1 {
 			t.Errorf("word sent %d times, want once:\n%s", strings.Count(body, "event: word\n"), body)
 		}
@@ -57,11 +59,12 @@ func TestInstanceLiveWordChangedSinceDraw(t *testing.T) {
 
 // The header's Stop dialog names the database in the stream as it does in the drawn drawer.
 func TestInstanceLiveStopTitle(t *testing.T) {
+	restorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
 		pg := operated(t, s)
-		s.Env.TileState(pg.ID, "running")
+		s.TileState(pg.ID, "running")
 		page := s.Do(t, "GET", "/acme/shop/dev/-/instances/"+pg.Slug, nil).Body.String()
 		const title = "Stop pg?"
 		if !strings.Contains(page, title) {
@@ -72,4 +75,13 @@ func TestInstanceLiveStopTitle(t *testing.T) {
 			t.Errorf("the actions event lacks %q:\n%s", title, body)
 		}
 	})
+}
+
+// restorePace puts back each pace variable the test changes, when it ends.
+func restorePace(t *testing.T, ps ...*time.Duration) {
+	t.Helper()
+	for _, p := range ps {
+		old := *p
+		t.Cleanup(func() { *p = old })
+	}
 }

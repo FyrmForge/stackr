@@ -17,6 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
@@ -370,5 +371,42 @@ func TestRestoreNotQueuedQueuesNoDeploy(t *testing.T) {
 	}
 	if ds := queuedOf(t, w, kindDeploy, app.ID); len(ds) != 0 {
 		t.Errorf("deploys queued next to a failed restore: %d", len(ds))
+	}
+}
+
+// A legacy move the upgrade closed in this boot leaves where the env's data
+// is uncertain: the automatic pass leaves that env alone. One closed before
+// the restore does not count.
+func TestRestoreSkipsAnEnvWhoseLegacyMoveThisBootClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, closedBefore := range map[string]bool{"closed at this boot": false, "closed long ago": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			old := time.Now().Add(-time.Hour)
+			app := w.tile(t, "app", false)
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Done, LockSet: store.StringList{app.ID},
+				Payload: "{}", CreatedAt: old,
+			}))
+			m := store.EnvMove{ID: "legacy", EnvID: w.env, Phase: move.Copying, StartedAt: old, Format: store.EnvMoveLegacy}
+			if closedBefore {
+				at := old.UTC()
+				m.FinishedAt = &at
+			}
+			must(t, w.st.Moves.Create(ctx, m))
+			must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+			must(t, w.orch.resumeMoves(ctx))
+			w.orch.redeployRestored(ctx)
+			js, err := w.orch.TileJobs(ctx, []string{app.ID}, 10)
+			must(t, err)
+			want := 1
+			if closedBefore {
+				want = 2
+			}
+			if len(js) != want {
+				t.Errorf("%d jobs of the tile, want %d", len(js), want)
+			}
+		})
 	}
 }

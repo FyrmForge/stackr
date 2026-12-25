@@ -47,7 +47,9 @@ func (o *Orchestrator) startMesh(ctlID string) {
 		local.ReplayDisks() // the registry the panel last pushed, before the first poll
 		// A reboot drops the kernel interface; bring it up now so the boot's
 		// node dials do not wait on a mesh that only starts later.
-		if ns, err := o.store.Nodes.List(context.Background()); err == nil && len(ns) >= 2 {
+		// A lone controller with a saved mesh replays too; a failed read is a yes.
+		saved, serr := worker.HasSavedMesh(filepath.Join(o.cfg.DataDir, "keys"))
+		if ns, err := o.store.Nodes.List(context.Background()); err != nil || serr != nil || saved || len(ns) >= 2 {
 			if err := local.ReplayMesh(); err != nil {
 				slog.Warn("mesh: boot replay failed", "err", err)
 			}
@@ -138,8 +140,8 @@ func (o *Orchestrator) kickMesh() {
 
 // ensureMesh pushes the mesh to the node in ctx before containers start on
 // it, so their traffic never leaves by the wrong uplink. meshNodes decides
-// whether a lone controller takes a push. A failure is logged: a node that
-// cannot be reached fails the deploy on its own.
+// whether a lone controller takes a push. A failure is logged here; runGateEnv
+// then refuses a forced env whose rules never landed (meshSvc.Unruled).
 func (o *Orchestrator) ensureMesh(ctx context.Context) {
 	if o.mesh == nil {
 		return

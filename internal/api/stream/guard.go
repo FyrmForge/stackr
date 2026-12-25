@@ -3,7 +3,10 @@ package stream
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -14,13 +17,16 @@ import (
 // the request, and one watcher per stream runs it again while the stream is
 // open. A stream never runs longer than maxAge on access not checked again.
 const (
-	checkEvery   = 10 * time.Second
 	checkTimeout = 5 * time.Second
 	retryAfter   = 2 * time.Second
 	maxAge       = 20 * time.Second // from the start of the last good check
 	signalWithin = 5 * time.Second  // a good check after an access change, or cut
 	cleanupWait  = 5 * time.Second
 )
+
+// CheckEvery is how often an open stream asks again whether its access still
+// holds, without any signal. Tests make it short.
+var CheckEvery = 10 * time.Second
 
 // closeWait is how long a last message may take before the pipe is cut.
 const closeWait = time.Second
@@ -94,10 +100,10 @@ type Guard struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	rights   Rights
-	demand   chan struct{}
 	quit     chan struct{}
 	exited   chan struct{}
 	cleanups sync.WaitGroup
+	hooking  sync.WaitGroup // hooks running now
 
 	mu       sync.Mutex
 	cause    error
@@ -121,10 +127,10 @@ func Open(c *echo.Context) (g *Guard, release func(), err error) {
 		return nil, nil, refusal(err)
 	}
 	c.Set(guardKey, g)
-	return g, func() {
+	return g, sync.OnceFunc(func() {
 		c.Set(guardKey, nil)
 		g.release()
-	}, nil
+	}), nil
 }
 
 func refusal(cause error) error {
@@ -141,9 +147,7 @@ func watch(parent context.Context, r Rights) (*Guard, error) {
 	if r.Changes != nil {
 		next, unsubscribe = r.Changes()
 	}
-	g := &Guard{
-		rights: r, demand: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
-	}
+	g := &Guard{rights: r, quit: make(chan struct{}), exited: make(chan struct{})}
 	g.ctx, g.cancel = context.WithCancelCause(parent)
 	deadline, stop := context.WithTimeout(g.ctx, signalWithin)
 	defer stop()
@@ -180,17 +184,17 @@ func (g *Guard) run(next func() <-chan struct{}, changed <-chan struct{}, good t
 		results       = make(chan result)
 		seq           int
 		running       bool
-		again         bool
+		lastErr                          = context.DeadlineExceeded // why the last check did not answer
 		stopCheck     context.CancelFunc = func() {}
 		retry, urgent <-chan time.Time
 	)
-	tick := time.NewTicker(checkEvery)
+	tick := time.NewTicker(CheckEvery)
 	hard := time.NewTimer(maxAge - time.Since(good))
 	defer func() { stopCheck(); tick.Stop(); hard.Stop() }()
 	check := func() {
 		stopCheck()
 		seq++
-		running, again, retry = true, false, nil
+		running, retry = true, nil
 		ctx, cancel := context.WithTimeout(g.ctx, checkTimeout)
 		stopCheck = cancel
 		go func(n int, changed <-chan struct{}) {
@@ -209,9 +213,9 @@ func (g *Guard) run(next func() <-chan struct{}, changed <-chan struct{}, good t
 		case <-g.ctx.Done():
 			return
 		case <-hard.C:
-			g.cut(ErrUnverified)
+			g.cut(ErrUnverified, lastErr)
 		case <-urgent:
-			g.cut(ErrUnverified)
+			g.cut(ErrUnverified, lastErr)
 		case <-changed:
 			// what was running read the old world: drop it
 			changed = next()
@@ -225,12 +229,6 @@ func (g *Guard) run(next func() <-chan struct{}, changed <-chan struct{}, good t
 			}
 		case <-retry:
 			check()
-		case <-g.demand:
-			if running {
-				again = true
-			} else {
-				check()
-			}
 		case res := <-results:
 			if res.seq != seq {
 				continue
@@ -238,15 +236,13 @@ func (g *Guard) run(next func() <-chan struct{}, changed <-chan struct{}, good t
 			running = false
 			switch {
 			case errors.Is(res.err, ErrRevoked):
-				g.cut(ErrRevoked)
+				g.cut(ErrRevoked, res.err)
 			case res.err != nil:
+				lastErr = res.err
 				retry = time.After(retryAfter)
 			case time.Since(res.started) < maxAge:
 				hard.Reset(maxAge - time.Since(res.started))
-				urgent = nil
-				if again {
-					check()
-				}
+				urgent, lastErr = nil, context.DeadlineExceeded
 			}
 		}
 	}
@@ -274,7 +270,7 @@ func (g *Guard) check(ctx context.Context, key string, changed <-chan struct{}) 
 			if err != nil {
 				break
 			}
-			err = may(ctx, f.who)
+			err = caught(func() error { return may(ctx, f.who) })
 		}
 		done <- answer{f.started, err}
 	}()
@@ -333,7 +329,10 @@ func (g *Guard) read(ctx context.Context, k flightKey) *flight {
 	f.cancel = cancel
 	go func() {
 		defer cancel()
-		f.who, f.err = read(own)
+		f.err = caught(func() (err error) {
+			f.who, err = read(own)
+			return err
+		})
 		flights.Lock()
 		if flights.m[k] == f {
 			delete(flights.m, k)
@@ -342,6 +341,18 @@ func (g *Guard) read(ctx context.Context, k flightKey) *flight {
 		close(f.done)
 	}()
 	return f
+}
+
+// caught runs f, one part of a check. A panic in it is a failed check like
+// any other, so the stream is cut and the panel lives.
+func caught(f func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("stream access check panicked", "panic", p, "stack", string(debug.Stack()))
+			err = fmt.Errorf("access check panicked: %v", p)
+		}
+	}()
+	return f()
 }
 
 // Context ends, with the cause, when access ends.
@@ -381,46 +392,51 @@ func (g *Guard) Recheck() error {
 	if errors.Is(err, ErrRevoked) {
 		cause = ErrRevoked
 	}
-	g.cut(cause)
+	g.cut(cause, err)
 	if c := g.Cause(); c != nil {
 		return c
 	}
 	return cause // released: nothing left to cut
 }
 
-// Ask asks the watcher for a check now, without waiting for it.
-func (g *Guard) Ask() {
-	select {
-	case g.demand <- struct{}{}:
-	default:
-	}
-}
-
 // OnCut runs f when the stream is cut, at once if it already was. f must not
 // block; slow work goes through Go.
 func (g *Guard) OnCut(f func(cause error)) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.cause != nil {
-		f(g.cause)
+	cause, open := g.cause, !g.released
+	if cause == nil {
+		g.hooks = append(g.hooks, f)
+		g.mu.Unlock()
 		return
 	}
-	g.hooks = append(g.hooks, f)
+	if open { // release waits for this one too
+		g.hooking.Add(1)
+		defer g.hooking.Done()
+	}
+	g.mu.Unlock()
+	f(cause) // unlocked: f may ask the guard
 }
 
 // Go runs cleanup that release waits for, up to cleanupWait. Call it from an
 // OnCut hook only.
 func (g *Guard) Go(f func()) { g.cleanups.Go(f) }
 
-func (g *Guard) cut(cause error) {
+func (g *Guard) cut(cause, last error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if g.cause != nil || g.released {
+		g.mu.Unlock()
 		return
 	}
 	g.cause = cause // before the cancel: whoever it wakes sees why
 	g.cancel(cause)
-	for _, f := range g.hooks {
+	hooks := g.hooks
+	g.hooking.Add(1) // release waits for the hooks
+	defer g.hooking.Done()
+	g.mu.Unlock()
+	if errors.Is(cause, ErrUnverified) {
+		slog.Warn("stream cut: access could not be checked", "err", last)
+	}
+	for _, f := range hooks {
 		f(cause)
 	}
 }
@@ -431,6 +447,7 @@ func (g *Guard) release() {
 	g.mu.Unlock()
 	close(g.quit)
 	<-g.exited
+	g.hooking.Wait()
 	g.cancel(context.Canceled)
 	done := make(chan struct{})
 	go func() { g.cleanups.Wait(); close(done) }()

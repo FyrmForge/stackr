@@ -19,7 +19,7 @@ var elements = map[string]int{
 	"graph-canvas":    480, // the world layer, its dot grid, the label backings and touch pan over cards
 	"graph-node":      170, // touch: hold to pick up
 	"local-time":      150,
-	"log-pane":        150,
+	"log-pane":        160,
 	"metric-chart":    275, // its own 24-hour time format (local-time.ts cannot be imported) and round value axes
 	"password-toggle": 150,
 	"settings-find":   170, // opens nested details on a hit, redraws row heads after an in-row save
@@ -35,7 +35,7 @@ var elements = map[string]int{
 }
 
 // Page scripts without a tag of their own (plan C of work pack 25-12).
-var pageScripts = []string{"live-socket", "wire.gen"}
+var pageScripts = []string{"live-socket"}
 
 // The contract each element keeps with its templ wrapper: the attribute,
 // event and selector names the source must carry. Session C's templ

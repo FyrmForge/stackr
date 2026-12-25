@@ -20,7 +20,7 @@ func TestLayoutLiveSocketAndStaleBar(t *testing.T) {
 		return b.String()
 	}
 
-	got := render(Shell{User: "me@x", LiveWS: "/-/events /connectors/live"})
+	got := render(Shell{User: "me@x", LiveWS: true})
 	// the URLs carry a content hash, so match the name's prefix
 	sse := strings.Index(got, "js/vendor/sse.min.")
 	live := strings.Index(got, "js/elements/live-socket.")
@@ -28,11 +28,11 @@ func TestLayoutLiveSocketAndStaleBar(t *testing.T) {
 	if sse < 0 || live < sse || mainJS < live {
 		t.Errorf("script order: sse.min.js %d, live-socket.js %d, main.js %d", sse, live, mainJS)
 	}
-	if !strings.Contains(got, `data-live-ws="/-/events /connectors/live"`) {
-		t.Error("body lacks the live socket paths")
+	if !strings.Contains(got, ` data-live-ws>`) {
+		t.Error("body lacks data-live-ws")
 	}
-	if off := render(Shell{User: "me@x"}); !strings.Contains(off, `data-live-ws=""`) {
-		t.Error("switch off: body must carry an empty data-live-ws")
+	if off := render(Shell{User: "me@x"}); strings.Contains(off, "data-live-ws") {
+		t.Error("switch off: body must not carry data-live-ws")
 	}
 
 	bar := strings.Index(got, `id="stale-page"`)

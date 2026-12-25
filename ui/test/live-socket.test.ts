@@ -2,7 +2,6 @@
 // fake WebSocket and a fake clock. Every page object of one test shares the store and clock.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import "../ts/wire.gen.ts";
 import { Live } from "../ts/live-socket.ts";
 
 class FakeWS {
@@ -74,7 +73,7 @@ function world() {
     bars: 0,
     unbars: 0,
     busy: false,
-    liveWs: "/-/events /connectors/live /logs/stream",
+    liveWs: true,
     answer: true as true | false | "hold" | "reject", // what the panel check says
     asks: 0,
     holds: [] as Array<(v: boolean) => void>,
@@ -237,31 +236,20 @@ test("closed 429 before any open: backs off 0.5, 1, 2, 4, 4 s, for ever", () => 
     s.frame(closed(i + 1, 429));
     run(w, 4000);
   }
-  assert.deepEqual(w.delays, [500, 1000, 2000, 4000, 4000]);
+  assert.deepEqual(w.delays.slice(1), [500, 1000, 2000, 4000, 4000], "the first delay is the idle check the open armed");
   assert.equal(w.reloads, 0);
 });
 
-test("a frame that fails its guard: subscribes again at once; a second in a row backs off", () => {
+test("unknown events are ignored: 1000 of them give no resubscribe, a known event after them arrives", () => {
   const w = world();
   const { src, s } = opened(w);
-  const states: number[] = [];
-  src.onerror = () => states.push(src.readyState);
-  s.frame(ev(1, "nope", "x"));
-  assert.deepEqual(states, [0]);
-  assert.deepEqual(s.sent.map((m) => m.op), ["sub", "unsub", "sub"]);
-  s.frame(ev(2, "nope", "x"));
-  assert.equal(subs(s).length, 2, "second failure waits");
-  run(w, 500);
-  assert.equal(subs(s).length, 3);
-});
-
-test("a good frame resets the guard count", () => {
-  const w = world();
-  const { s } = opened(w);
-  s.frame(ev(1, "nope", "x")); // subscribes again as id 2
-  s.frame(ev(2, "graph", "<p>ok</p>"));
-  s.frame(ev(2, "nope", "x")); // count was reset: subscribes again as id 3
-  assert.deepEqual(subs(s).map((m) => m.id), [1, 2, 3]);
+  const got: string[] = [];
+  src.addEventListener("graph", (e: any) => got.push(e.data));
+  for (let i = 0; i < 1000; i++) s.frame(ev(1, "nope" + i, "x"));
+  assert.equal(subs(s).length, 1, "no resubscribe");
+  assert.equal(src.readyState, 1);
+  s.frame(ev(1, "graph", "<p>ok</p>"));
+  assert.deepEqual(got, ["<p>ok</p>"]);
 });
 
 test("closed 401: login reload at once, also when busy", () => {
@@ -372,7 +360,7 @@ test("onerror never reports state 2, whatever the cause", () => {
   src.onerror = () => states.push(src.readyState);
   s.frame(closed(1, 503));
   run(w, 500);
-  s.frame(ev(2, "nope", "x"));
+  s.frame(closed(2, 500));
   s.drop();
   assert.deepEqual(states, [0, 0, 0]);
 });
@@ -635,27 +623,6 @@ test("browser fires error then close: the close code is kept", () => {
   assert.equal(w.reloads, 1, "1008 from the close event, not swallowed by the error");
 });
 
-test("guards: flip has no trigger, a bare footer: is no event, an unknown kind fails, a number is no data", () => {
-  const cases: Array<[string, string, unknown, boolean]> = [
-    ["flip", "trigger", "x", false],
-    ["flip", "connectors", "x", true],
-    ["canvas", "footer:", "x", false],
-    ["canvas", "footer:a", "x", true],
-    ["mystery", "graph", "x", false],
-    ["canvas", "graph", 5, false],
-  ];
-  for (const [kind, event, data, accepted] of cases) {
-    const w = world();
-    const { src, s } = opened(w);
-    const got: unknown[] = [];
-    let errors = 0;
-    src.addEventListener(event, (e: any) => got.push(e.data));
-    src.onerror = () => errors++;
-    s.frame({ op: "event", id: 1, kind, event, data });
-    assert.deepEqual([kind, event, got.length === 1, errors], [kind, event, accepted, accepted ? 0 : 1]);
-  }
-});
-
 test("a closed stream leaves the socket's list", () => {
   const w = world();
   const live = new Live(page(w), URL);
@@ -747,14 +714,14 @@ test("the path decides the transport: the query is ignored, an unlisted path is 
   const live = new Live(page(w), URL);
   live.create("/acme/-/events?n=3");
   assert.equal(w.sockets.length, 1);
-  live.create("/acme/events?/-/events");
+  live.create("/acme/feed?/events");
   assert.equal(w.natives.length, 1);
   assert.equal(w.sockets.length, 1);
 });
 
 test("an empty or missing list never opens a socket", () => {
   const w = world();
-  w.liveWs = "";
+  w.liveWs = false;
   const live = new Live(page(w), URL);
   live.create(SRC);
   assert.equal(w.sockets.length, 0);
@@ -978,4 +945,95 @@ test("bfcache restore: both sockets are connected again", () => {
   w.sockets[1].up();
   live.resume();
   assert.deepEqual(w.sockets.map((s) => s.closed), [true, true, false, false]);
+});
+
+// the sockets are refused as they appear, the clock moving on in steps
+async function refuse(w: World, ms: number) {
+  const seen = new Set<FakeWS>();
+  for (let t = 0; t < ms; t += 100) {
+    run(w, 100);
+    for (const s of w.sockets) if (!seen.has(s)) (seen.add(s), s.drop());
+    await tick();
+  }
+}
+
+test("a health check slower than 4 s still falls back: sockets refused the whole time", async () => {
+  const w = world();
+  w.answer = "hold";
+  w.busy = true;
+  const src: any = new Live(page(w), URL).create(SRC);
+  await refuse(w, 8000);
+  assert.equal(w.holds.length, 1, "five refusals start a check");
+  await refuse(w, 5000);
+  w.holds[0](true); // answered late; a connect was refused meanwhile
+  await tick();
+  await refuse(w, 4000);
+  assert.equal(w.holds.length, 2, "the next refusal asks again");
+  w.holds[1](true);
+  await tick();
+  assert.deepEqual([w.reloads, w.natives.length, src.readyState], [0, 1, 0]);
+});
+
+test("close 4429 (too many live sockets): no reload, no fallback, retries every 30 s, recovers when a socket opens", async () => {
+  const w = world();
+  const src: any = new Live(page(w), URL).create(SRC);
+  for (let i = 0; i < 8; i++) {
+    last(w).drop(4429);
+    await tick();
+    run(w, 30000);
+  }
+  assert.deepEqual([w.reloads, w.natives.length, w.asks], [0, 0, 0]);
+  assert.deepEqual(w.delays, Array(8).fill(30000));
+  last(w).up();
+  last(w).frame(open(1));
+  assert.equal(src.readyState, 1);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
+});
+
+test("an open socket that hears nothing for 40 s is lost and reconnects at once", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  const states: number[] = [];
+  src.onerror = () => states.push(src.readyState);
+  run(w, 39000);
+  assert.equal(w.sockets.length, 1, "not yet");
+  run(w, 1000);
+  assert.equal(w.sockets.length, 2, "reconnects at once");
+  assert.equal(s.closed, true);
+  assert.deepEqual(states, [0]);
+});
+
+test("a beat every 15 s keeps a quiet socket open", () => {
+  const w = world();
+  const { s } = opened(w);
+  for (let i = 0; i < 6; i++) {
+    run(w, 15000);
+    s.frame({ op: "beat" });
+  }
+  assert.equal(w.sockets.length, 1);
+});
+
+test("a late close of the abandoned socket changes nothing", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  run(w, 40000);
+  const fresh = last(w);
+  s.drop();
+  assert.equal(w.sockets.length, 2, "no third socket");
+  assert.equal(fresh.closed, false);
+  fresh.up();
+  fresh.frame(open(2));
+  assert.equal(src.readyState, 1);
+  assert.equal(w.reloads, 0);
+});
+
+test("online or a visible tab after a sleep: a socket quiet for 40 s is reconnected at once", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  last(w).up();
+  last(w).frame(open(1));
+  w.now += 60000; // the timers did not run while the laptop slept
+  live.check();
+  assert.equal(w.sockets.length, 2);
 });

@@ -1,12 +1,10 @@
 // Package wire declares what each stream kind sends over a socket: its
-// events, the body class of each, and the frames the socket speaks. The
-// browser's guards are generated from these (see TS).
+// events, the body class of each, and the frames the socket speaks.
 package wire
 
 import (
 	"bytes"
 	"encoding/json"
-	"reflect"
 	"strings"
 )
 
@@ -34,16 +32,14 @@ type Body int
 const (
 	HTML    Body = iota // ready markup for htmx to swap
 	Trigger             // "something moved, fetch again"; the body is ignored
-	JSON                // structured data of one of Types
+	JSON                // structured data: any value that is not HTML
 	End                 // the stream is over
 )
 
 // Event is one named event a kind may send. Name ending in "*" is a prefix.
-// Types is set only for JSON bodies.
 type Event struct {
-	Name  string
-	Body  Body
-	Types []reflect.Type
+	Name string
+	Body Body
 }
 
 // Contract lists the events of one kind.
@@ -129,4 +125,119 @@ func Encode(v any) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+// address is a node's address block and the domains page's address changes.
+var address = Contract{
+	Kind: Address,
+	Events: []Event{
+		{Name: "address", Body: HTML},
+		{Name: "changes", Body: HTML},
+	},
+}
+
+// canvas is the home canvas: footer strips, the graph and the traffic panel.
+var canvas = Contract{
+	Kind: Canvas,
+	Events: []Event{
+		{Name: "footer:*", Body: HTML},
+		{Name: "graph", Body: HTML},
+		{Name: "releases", Body: HTML},
+		{Name: "traffic", Body: HTML},
+	},
+}
+
+// cluster is the cluster map: the graph and the window's release rows.
+var cluster = Contract{
+	Kind: Cluster,
+	Events: []Event{
+		{Name: "graph", Body: HTML},
+		{Name: "releases", Body: HTML},
+	},
+}
+
+// drawer is the one stream of an open drawer (tile, instance, slice and
+// outside connector). Regions are swapped by name; word, extbusy and domains
+// only say that something moved, so the page fetches again.
+var drawer = Contract{
+	Kind: Drawer,
+	Events: []Event{
+		{Name: "actions", Body: HTML},
+		{Name: "held", Body: HTML},
+		{Name: "status", Body: HTML},
+		{Name: "lastjob", Body: HTML},
+		{Name: "urls", Body: HTML},
+		{Name: "access", Body: HTML},
+		{Name: "overview", Body: HTML},
+		{Name: "pooler", Body: HTML},
+		{Name: "members", Body: HTML},
+		{Name: "failover", Body: HTML},
+		{Name: "sync", Body: HTML},
+		{Name: "job", Body: HTML},
+		{Name: "slices", Body: HTML},
+		{Name: "extensions", Body: HTML},
+		{Name: "extplan", Body: HTML},
+		{Name: "extupd", Body: HTML},
+		{Name: "gone", Body: HTML},
+		{Name: "word", Body: Trigger},
+		{Name: "extbusy", Body: Trigger},
+		{Name: "domains", Body: Trigger},
+		{Name: "end", Body: End},
+	},
+}
+
+// flip tells the page that a list moved and should be fetched again.
+var flip = Contract{
+	Kind: Flip,
+	Events: []Event{
+		{Name: "connectors", Body: Trigger},
+		{Name: "tsheld", Body: Trigger},
+		{Name: "tsmodal", Body: Trigger},
+	},
+}
+
+// job follows a job's status body until the job ends.
+var job = Contract{
+	Kind: Job,
+	Events: []Event{
+		{Name: "update", Body: HTML},
+		{Name: "end", Body: End},
+	},
+}
+
+// logs follows one log. "line" is a batch of rows, "reset" says to empty the
+// pane because what follows does not continue it.
+var logs = Contract{
+	Kind: Logs,
+	Events: []Event{
+		{Name: "line", Body: HTML},
+		{Name: "reset", Body: Trigger},
+		{Name: "end", Body: End},
+	},
+}
+
+// move follows an environment's placement and move progress.
+var move = Contract{
+	Kind: Move,
+	Events: []Event{
+		{Name: "move", Body: HTML},
+		{Name: "placement", Body: Trigger},
+		{Name: "promotion", Body: Trigger},
+	},
+}
+
+// overview is the Overview tab of the admin pages.
+var overview = Contract{
+	Kind: Overview,
+	Events: []Event{
+		{Name: "overview", Body: HTML},
+	},
+}
+
+// problems is the header's problem banner.
+var problems = Contract{
+	Kind: Problems,
+	Events: []Event{
+		{Name: "problems", Body: HTML},
+	},
 }

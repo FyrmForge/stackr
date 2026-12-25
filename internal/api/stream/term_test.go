@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -73,12 +74,70 @@ func (m *memShell) resized() [][2]uint {
 type termRig struct {
 	cred     *cred
 	url      string
+	client   *http.Client // nil: the default client
 	guards   chan *Guard
 	returned chan error
 }
 
 func newTermRig(t *testing.T, opts func() TermOptions) *termRig {
 	t.Helper()
+	r, h := termHandler(opts)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	r.url = "ws" + strings.TrimPrefix(srv.URL, "http") + "/web/term"
+	return r
+}
+
+// pipeTermRig is newTermRig over in-memory pipes. A synctest bubble moves its
+// clock only once every goroutine in it waits, and a real socket never counts
+// as waiting, so the bubble's tests dial pipes.
+func pipeTermRig(t *testing.T, opts func() TermOptions) *termRig {
+	t.Helper()
+	r, h := termHandler(opts)
+	ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	srv := &http.Server{Handler: h}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	r.client = &http.Client{Transport: &http.Transport{DialContext: ln.dial}}
+	r.url = "ws://pipe/web/term"
+	return r
+}
+
+// pipeListener hands the server the far end of each pipe a client dials.
+type pipeListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error   { close(l.done); return nil }
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	c, s := net.Pipe()
+	select {
+	case l.conns <- s:
+		return c, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+// termHandler is the route the rigs serve: one terminal on /web/term.
+func termHandler(opts func() TermOptions) (*termRig, http.Handler) {
 	r := &termRig{cred: newCred(), guards: make(chan *Guard, 256), returned: make(chan error, 256)}
 	e := echo.New()
 	e.Group("/web").GET("/term", func(c *echo.Context) error {
@@ -93,10 +152,7 @@ func newTermRig(t *testing.T, opts func() TermOptions) *termRig {
 		r.returned <- err
 		return err
 	})
-	srv := httptest.NewServer(e)
-	t.Cleanup(srv.Close)
-	r.url = "ws" + strings.TrimPrefix(srv.URL, "http") + "/web/term"
-	return r
+	return r, e
 }
 
 // sessionRig is a rig over one shell opened before the upgrade.
@@ -110,7 +166,7 @@ func (r *termRig) dial(t *testing.T) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, r.url, nil)
+	ws, _, err := websocket.Dial(ctx, r.url, &websocket.DialOptions{HTTPClient: r.client})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +177,8 @@ func (r *termRig) dial(t *testing.T) *websocket.Conn {
 func (r *termRig) done(t *testing.T) {
 	t.Helper()
 	select {
-	case <-r.returned:
+	case err := <-r.returned:
+		_ = err // only that it returned
 	case <-time.After(bound):
 		t.Fatal("the handler did not return")
 	}
@@ -231,7 +288,7 @@ func TestTerminalEnds(t *testing.T) {
 			"revoked", "revoked", websocket.StatusPolicyViolation,
 		},
 		{
-			"unverified", 0, func(_ *termRig, _ *memShell, g *Guard) { g.cut(ErrUnverified) },
+			"unverified", 0, func(_ *termRig, _ *memShell, g *Guard) { g.cut(ErrUnverified, nil) },
 			"unverified", "access could not be checked", websocket.StatusTryAgainLater,
 		},
 		{
@@ -376,47 +433,50 @@ func TestTerminalIdle(t *testing.T) {
 		{"output", func(_ *websocket.Conn, m *memShell) { _, _ = m.far.Write([]byte("o")) }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, m := sessionRig(t, idle)
-			ws := r.dial(t)
-			ready(t, ws, m)
-			go func() { _, _ = io.Copy(io.Discard, m.far) }()
-			ctx, cancel := context.WithTimeout(context.Background(), bound)
-			defer cancel()
-			ended := make(chan struct{})
-			go func() { // a reader, so pings are answered
-				defer close(ended)
-				for {
-					if _, _, err := ws.Read(ctx); err != nil {
-						return
+			synctest.Test(t, func(t *testing.T) {
+				m := newMemShell()
+				r := pipeTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession, Idle: idle} })
+				ws := r.dial(t)
+				ready(t, ws, m)
+				go func() { _, _ = io.Copy(io.Discard, m.far) }()
+				ctx, cancel := context.WithTimeout(context.Background(), bound)
+				defer cancel()
+				ended := make(chan struct{})
+				go func() { // a reader, so pings are answered
+					defer close(ended)
+					for {
+						if _, _, err := ws.Read(ctx); err != nil {
+							return
+						}
+					}
+				}()
+				over := time.After(5 * idle)
+				for open := true; open; {
+					select {
+					case <-ended:
+						if tc.keeps {
+							t.Fatalf("closed while busy, Finish = %q", m.finished())
+						}
+						open = false
+					case <-over:
+						if !tc.keeps {
+							t.Fatal("still open: something that is not a terminal byte kept it")
+						}
+						open = false
+					case <-time.After(step):
+						tc.tick(ws, m)
 					}
 				}
-			}()
-			over := time.After(5 * idle)
-			for open := true; open; {
-				select {
-				case <-ended:
-					if tc.keeps {
-						t.Fatalf("closed while busy, Finish = %q", m.finished())
+				if tc.keeps { // and quiet ends it
+					select {
+					case <-ended:
+					case <-time.After(bound):
+						t.Fatal("never idle")
 					}
-					open = false
-				case <-over:
-					if !tc.keeps {
-						t.Fatal("still open: something that is not a terminal byte kept it")
-					}
-					open = false
-				case <-time.After(step):
-					tc.tick(ws, m)
 				}
-			}
-			if tc.keeps { // and quiet ends it
-				select {
-				case <-ended:
-				case <-time.After(bound):
-					t.Fatal("never idle")
-				}
-			}
-			r.done(t)
-			wantFinish(t, m, "idle")
+				r.done(t)
+				wantFinish(t, m, "idle")
+			})
 		})
 	}
 }
@@ -609,7 +669,7 @@ func TestTerminalNoSocket(t *testing.T) {
 				return err
 			}
 			defer release()
-			g.cut(ErrRevoked)
+			g.cut(ErrRevoked, nil)
 			err = Terminal(c, TermOptions{Session: &m.TermSession})
 			var he *echo.HTTPError
 			if errors.As(err, &he) {
@@ -632,7 +692,8 @@ func TestTerminalHungCallbacks(t *testing.T) {
 	returns := func(t *testing.T, r *termRig) {
 		t.Helper()
 		select {
-		case <-r.returned:
+		case err := <-r.returned:
+			_ = err // only that it returned
 		case <-time.After(limit):
 			t.Fatal("the handler is held")
 		}
