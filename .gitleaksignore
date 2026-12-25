@@ -8,3 +8,5 @@ e6dda54ca95da8595a40dfb65e6982b6b07a429f:internal/api/stream/ws_test.go:generic-
 1aef3b22f420eded8e74cb663b49617506c379db:internal/service/internal/leaf/domain/authguard_test.go:generic-api-key:40
 763b71a8a613a19a3c6f0f2fde5dbbc7ce51db74:internal/service/internal/flow/promote/health_test.go:curl-auth-user:142
 763b71a8a613a19a3c6f0f2fde5dbbc7ce51db74:internal/service/internal/flow/promote/health_test.go:curl-auth-user:145
+# websocket handshake sample value in a test, not a credential
+01c1458a31b0556364cd042c5c8206fb3239b321:internal/api/revokesetup_test.go:generic-api-key:14

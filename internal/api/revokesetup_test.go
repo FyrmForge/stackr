@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/base64"
 	"testing"
 	"time"
 )
@@ -11,7 +12,7 @@ func TestTerminalRevokedDuringSetup(t *testing.T) {
 	r := newRevoked(t)
 	r.env.Docker.TTYHang = true
 	h := r.request(t, "GET", tilePath+"api/terminal", nil, "Connection", "Upgrade", "Upgrade", "websocket",
-		"Sec-WebSocket-Version", "13", "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		"Sec-WebSocket-Version", "13", "Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(make([]byte, 16)))
 	time.Sleep(200 * time.Millisecond)
 	at := r.disable(t)
 	r.cleaned(t, at)
