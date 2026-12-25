@@ -317,6 +317,9 @@ func (r *Runner) Start(ctx context.Context) error {
 			continue
 		}
 		state, reason := job.Failed, "stackrd restarted while this job ran; run it again"
+		if j.Kind == store.JobKindRestore {
+			reason = "stackrd restarted during this restore. The volume may be half restored and its apps stopped. Restore again."
+		}
 		if r.opt.Survived != nil && r.opt.Survived(j) {
 			state, reason = job.Done, ""
 		}
