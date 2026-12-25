@@ -395,3 +395,36 @@ func TestGuardRecheckWaitsForAFreshRead(t *testing.T) {
 		}
 	})
 }
+
+// The guard's own Recheck needs no request: it answers after the request's
+// context ended, and a released guard never says yes.
+func TestGuardRecheckWithoutTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCred()
+		rctx, end := context.WithCancel(context.Background())
+		c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil).WithContext(rctx), httptest.NewRecorder())
+		SetRights(c, f.rights("a"))
+		g, done, err := Open(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end()
+		if err := g.Recheck(); err != nil {
+			t.Fatalf("good credential, request over: %v", err)
+		}
+		f.set(ErrRevoked, nil)
+		if err := g.Recheck(); !errors.Is(err, ErrRevoked) || g.Live() {
+			t.Fatalf("recheck = %v, live %v; want ErrRevoked and cut", err, g.Live())
+		}
+		done()
+
+		g, err = watch(context.Background(), newCred().rights("b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.release()
+		if err := g.Recheck(); err == nil {
+			t.Fatal("a released guard said yes")
+		}
+	})
+}

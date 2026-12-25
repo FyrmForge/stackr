@@ -76,25 +76,17 @@ func Also(c *echo.Context, check func(ctx context.Context, who any) error) {
 // the viewer may no longer see.
 func OnRevoked(c *echo.Context, last func() []Msg) { c.Set(lastWordKey, last) }
 
-// Recheck runs a check that starts now and waits for it: nil means the user
-// still has access. Anything else cuts the stream and is the answer for a
-// request with no byte sent yet. Call it with the guard already open.
+// Recheck is the open guard's Recheck, as the answer for a request with no
+// byte sent yet.
 func Recheck(c *echo.Context) error {
 	g, ok := c.Get(guardKey).(*Guard)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "this stream has no access check")
 	}
-	ctx, cancel := context.WithTimeout(g.ctx, checkTimeout)
-	defer cancel()
-	// no key: never an answer from a read that began before this call
-	if _, err := g.check(ctx, "", nil); err != nil {
-		cause := ErrUnverified
-		if errors.Is(err, ErrRevoked) {
-			cause = ErrRevoked
-		}
-		g.cut(cause)
+	if err := g.Recheck(); err != nil {
+		return refusal(err)
 	}
-	return g.Refused()
+	return nil
 }
 
 // Guard is one stream's watcher.
@@ -374,8 +366,30 @@ func (g *Guard) Refused() error {
 	return nil
 }
 
-// Recheck asks the watcher for a check now, without waiting for it.
-func (g *Guard) Recheck() {
+// Recheck runs a check that starts now and waits for it: nil means the user
+// still has access. Anything else cuts the stream and is its cause. It never
+// touches the request.
+func (g *Guard) Recheck() error {
+	ctx, cancel := context.WithTimeout(g.ctx, checkTimeout)
+	defer cancel()
+	// no key: never an answer from a read that began before this call
+	_, err := g.check(ctx, "", nil)
+	if err == nil {
+		return g.Cause()
+	}
+	cause := ErrUnverified
+	if errors.Is(err, ErrRevoked) {
+		cause = ErrRevoked
+	}
+	g.cut(cause)
+	if c := g.Cause(); c != nil {
+		return c
+	}
+	return cause // released: nothing left to cut
+}
+
+// Ask asks the watcher for a check now, without waiting for it.
+func (g *Guard) Ask() {
 	select {
 	case g.demand <- struct{}{}:
 	default:

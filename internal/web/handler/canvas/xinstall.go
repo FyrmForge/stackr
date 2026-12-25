@@ -417,7 +417,7 @@ func (h *handler) xLogStream(c *echo.Context) error {
 				}
 			case <-tick.C:
 				// on the heartbeat the right is read again: the log ends with it
-				g.Recheck()
+				g.Ask()
 			case <-done:
 				return
 			}
@@ -489,7 +489,7 @@ func (h *handler) xLive(c *echo.Context) error {
 		last = time.Now()
 		// so a change nobody signalled shows at this pace too
 		if g, _, err := stream.Open(c); err == nil {
-			g.Recheck()
+			g.Ask()
 		}
 		x.p = latest.Load()
 		cur, err := h.orch.ConnectorInstallOf(ctx, x.p, x.org, x.id)
