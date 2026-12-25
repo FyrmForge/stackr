@@ -376,6 +376,7 @@ func TestNodeShellHeartbeatStopsAtFinish(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	sess.Finish("test")
+	time.Sleep(50 * time.Millisecond) // one touch may already be on its way
 	after := touches()
 	time.Sleep(50 * time.Millisecond)
 	if touches() != after {
@@ -649,5 +650,39 @@ func TestNodeShellHeldAfterTheTicket(t *testing.T) {
 	}
 	if n := len(events(t, w, securitylog.NodeShellOpen)); n != 0 {
 		t.Errorf("%d open rows, want none", n)
+	}
+}
+
+// The pump closes the socket before Finish, and a hang up that stalls on the
+// Docker line must not hold the helper's removal: Close returns at once and
+// Finish removes the helper.
+// Fails first: Close waits on the hang up (the socket is not wrapped yet).
+func TestNodeShellHangUpDoesNotHoldTheRemoval(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t)
+	f := steer(w)
+	conn := &blockingConn{onClose: func() {}, entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(conn.release) })
+	f.tty = func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+		return conn, func(uint, uint) error { return nil }, func() (int, error) { return 0, nil }, nil
+	}
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	closed := make(chan struct{})
+	go func() { _ = sess.Conn.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close waited on the hang up")
+	}
+	finished := make(chan struct{})
+	go func() { sess.Finish("revoked"); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Finish waited on the hang up")
+	}
+	if n := callCount(w, "StopRemove", "stackr-shell-"); n != 1 {
+		t.Errorf("StopRemove = %d, want 1", n)
 	}
 }

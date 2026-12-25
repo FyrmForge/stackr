@@ -44,7 +44,7 @@ const (
 	ShellStartFailed  = "start failed"
 	ShellImageFailed  = "image failed"
 	ShellLogFailed    = "log failed"
-	ShellClientLeft   = "client left"
+	ShellClientLeft   = "client gone"
 	ShellAccessEnded  = "access refused"
 	ShellPanelRestart = "panel restart"
 	ShellMaxTime      = "max time"
@@ -237,10 +237,23 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 		}
 		return abort(ShellStartFailed, rerr)
 	}
-	s.conn, s.exit = conn, exit
+	s.conn, s.exit = &hangUp{ReadWriteCloser: conn}, exit
 	handed = true
 	o.detach(ctx, func(c context.Context) { s.watch(c, p) })
-	return &NodeShellSession{Conn: conn, Resize: resize, Finish: s.Finish, Closed: s.closed}, nil
+	return &NodeShellSession{Conn: s.conn, Resize: resize, Finish: s.Finish, Closed: s.closed}, nil
+}
+
+// hangUp is the shell's socket. The pump closes it before Finish, and a Docker
+// line slow to hang up must not hold the helper's removal: Close starts the
+// hang up and returns, and the hang up runs once however often Close is called.
+type hangUp struct {
+	io.ReadWriteCloser
+	once sync.Once
+}
+
+func (h *hangUp) Close() error {
+	h.once.Do(func() { go func() { _ = h.ReadWriteCloser.Close() }() })
+	return nil
 }
 
 // attachShell is ExecTTY held to ctx even when the line ignores it; a shell

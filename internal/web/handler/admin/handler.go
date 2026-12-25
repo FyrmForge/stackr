@@ -33,9 +33,14 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-type handler struct{ orch *service.Orchestrator }
+type handler struct {
+	orch         *service.Orchestrator
+	cookieSecure bool // the panel's cookie scheme, for the node shell's socket
+}
 
-func NewHandler(orch *service.Orchestrator) *handler { return &handler{orch: orch} }
+func NewHandler(orch *service.Orchestrator, cookieSecure bool) *handler {
+	return &handler{orch: orch, cookieSecure: cookieSecure}
+}
 
 func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	b := ui.Base
