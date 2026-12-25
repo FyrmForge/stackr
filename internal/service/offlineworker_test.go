@@ -63,15 +63,16 @@ func TestUpdateTileWithAWorkerOffline(t *testing.T) {
 // still queued, and the push error is still the one returned.
 func TestUpdateTileRunsEveryEffect(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.sync = &domain.Syncer{
+			BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+				return nil, &NodeDownError{Name: "w1"}
+			},
+			PushNode: func(context.Context, string, json.RawMessage) error { return nil },
+		}
+	}))
 	ctx := context.Background()
 	web := w.tile(t, "web", true)
-	w.orch.sync = &domain.Syncer{
-		BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
-			return nil, &NodeDownError{Name: "w1"}
-		},
-		PushNode: func(context.Context, string, json.RawMessage) error { return nil },
-	}
 	_, j, err := w.orch.UpdateTile(ctx, web.ID, func(tl *Tile) error { tl.Command = "one"; return nil })
 	got, gerr := w.st.Tiles.Get(ctx, web.ID)
 	must(t, gerr)
@@ -86,28 +87,36 @@ func TestUpdateTileRunsEveryEffect(t *testing.T) {
 // held from before.
 func TestSyncWorkerBackGetsAFreshBuild(t *testing.T) {
 	t.Parallel()
-	o := newClusterPanel(t)
 	var mu sync.Mutex
-	cfg, away := `"old"`, true
+	cfg, away := "", true // "" = no node yet: the boot's own sync makes no lane
 	var sent []string
-	o.sync = &domain.Syncer{
-		BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			return map[string]json.RawMessage{"w1": json.RawMessage(cfg)}, nil
-		},
-		PushNode: func(_ context.Context, _ string, c json.RawMessage) error {
-			mu.Lock()
-			defer mu.Unlock()
-			if away {
-				return errors.New("away")
-			}
-			sent = append(sent, string(c))
-			return nil
-		},
-		Soft: func(string) bool { return true },
-	}
+	o := newClusterPanel(t, withSetup(func(o *Orchestrator) {
+		o.sync = &domain.Syncer{
+			BuildAll: func(context.Context) (map[string]json.RawMessage, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if cfg == "" {
+					return nil, nil
+				}
+				return map[string]json.RawMessage{"w1": json.RawMessage(cfg)}, nil
+			},
+			PushNode: func(_ context.Context, _ string, c json.RawMessage) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if away {
+					return errors.New("away")
+				}
+				sent = append(sent, string(c))
+				return nil
+			},
+			Soft: func(string) bool { return true },
+		}
+	}))
 	ctx := context.Background()
+	must(t, o.sync.Sync(ctx)) // waits for a boot sync under way
+	mu.Lock()
+	cfg = `"old"`
+	mu.Unlock()
 	must(t, o.sync.Sync(ctx))
 	for o.sync.Nodes()[0].Err == nil { // the lane holds "old" and is retrying it
 		time.Sleep(time.Millisecond)
