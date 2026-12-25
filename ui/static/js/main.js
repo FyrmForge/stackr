@@ -637,11 +637,19 @@ document.addEventListener('input', function (evt) {
 })();
 
 // A canvas dropped a stream update while a note had focus: fetch the page's graph now.
+// Once the fetch has landed, the canvas stream opens again, so its footers and graph come after the fetched
+// markup and an old answer cannot land on a newer frame. A failed fetch leaves the stream alone.
 document.addEventListener('graph-stale', function () {
     // The stream swaps the canvas inside #graph (which owns the SSE connection): do the same, and leave ?drawer= out so no drawer is touched.
     var u = new URL(location.href);
     u.searchParams.delete('drawer');
-    htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' });
+    htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' }).then(function () {
+        var g = document.getElementById('graph');
+        if (!g) return;
+        var d = g['htmx-internal-data'];
+        if (d) d.initHash = null; // same sse-connect as before: htmx would skip the element
+        htmx.process(g); // the sse extension closes the old stream and opens a new one
+    }, function () {});
 });
 
 // Idiomorph keeps element instances, so custom elements that draw themselves in

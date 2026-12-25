@@ -1,6 +1,7 @@
 package tile_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -98,4 +99,33 @@ func TestTilePolls(t *testing.T) {
 			t.Errorf("%s tab lacks the self-polling domains list", tab)
 		}
 	}
+}
+
+// A drawer whose tile is deleted while it is open ends its stream, so the
+// page is told (the socket re-subscribes and gets the route's 404) instead of
+// staying silent.
+func TestTileLiveEndsWhenDeleted(t *testing.T) {
+	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.DoCtx(ctx, t, "GET", drawer+"/live?tab=jobs", nil)
+		}()
+		synctest.Wait()
+		if err := s.Store.Tiles.Delete(ctx, s.Tile.ID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond) // the fake clock runs the stream's next read
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the stream of a deleted tile is still open")
+		}
+		cancel()
+		<-done
+	})
 }

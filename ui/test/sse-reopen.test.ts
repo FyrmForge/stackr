@@ -7,16 +7,46 @@ const handlers: Record<string, Fn[]> = {};
 const g = globalThis as Record<string, unknown>;
 const triggered: Array<[unknown, string]> = [];
 const dispatched: string[] = [];
+// the canvas: htmx.process re-reads its sse-connect the way the sse extension does
+const graph = {
+  id: "graph",
+  attrs: { "sse-connect": "/acme/-/events?n=1" } as Record<string, string>,
+  hasAttribute: (n: string) => n in graph.attrs,
+  getAttribute: (n: string) => graph.attrs[n] ?? null,
+  "htmx-internal-data": { initHash: "x" },
+};
+const fetches: unknown[][] = [];
+const opened: string[] = [];
+const processed: unknown[] = [];
+let settle: () => void = () => {};
+let fail: () => void = () => {};
 g.document = {
   addEventListener: (n: string, f: Fn) => (handlers[n] ??= []).push(f),
   dispatchEvent: (e: { type: string }) => dispatched.push(e.type),
   querySelector: () => null,
   querySelectorAll: () => [],
-  getElementById: () => null,
+  getElementById: (id: string) => (id === "graph" ? graph : null),
   body: {},
 };
 g.window = g;
-g.htmx = { trigger: (el: unknown, n: string) => triggered.push([el, n]), defineExtension: () => {} };
+g.CSS = { escape: (s: string) => s };
+g.location = new URL("http://local/acme/shop/dev");
+g.htmx = {
+  trigger: (el: unknown, n: string) => triggered.push([el, n]),
+  defineExtension: () => {},
+  ajax: (...args: unknown[]) => {
+    fetches.push(args);
+    return new Promise<void>((ok, bad) => ((settle = ok), (fail = bad)));
+  },
+  process: (el: { attrs?: Record<string, string> }) => {
+    processed.push(el);
+    if (el.attrs?.["sse-connect"]) (g.htmx as { createEventSource: (u: string) => unknown }).createEventSource(el.attrs["sse-connect"]);
+  },
+  createEventSource: (u: string) => {
+    opened.push(u);
+    return { readyState: 1, close() {}, addEventListener() {} };
+  },
+};
 await import("../static/js/main.js");
 
 const fire = (name: string, target: unknown) => handlers[name].forEach((f) => f({ target }));
@@ -52,4 +82,29 @@ test("the element's own data-poll-retry is the refresh, a job stream and a canva
   fire("htmx:sseOpen", graph);
   assert.deepEqual(dispatched, ["graph-stale"]);
   assert.equal(triggered.length, 0);
+});
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("a settled graph fetch reopens the canvas stream once, and that open does not fetch again", async () => {
+  fire("graph-stale", null);
+  assert.equal(fetches.length, 1);
+  assert.deepEqual(opened, [], "no new stream before the fetched page is in");
+  settle();
+  await tick();
+  assert.deepEqual(opened, ["/acme/-/events?n=1"], "one new source for #graph");
+  assert.deepEqual(processed, [graph]);
+  assert.equal(graph["htmx-internal-data"].initHash, null, "htmx must not skip the element");
+  fire("htmx:sseOpen", graph);
+  assert.equal(fetches.length, 1, "the new stream's open does not ask for the page again");
+});
+
+test("a failed graph fetch leaves the canvas stream as it was", async () => {
+  opened.length = 0;
+  processed.length = 0;
+  fire("graph-stale", null);
+  fail();
+  await tick();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(processed, []);
 });

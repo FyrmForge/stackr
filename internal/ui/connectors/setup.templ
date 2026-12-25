@@ -355,7 +355,7 @@ templ Setup(v SetupView) {
 			@out(v.Total, *v.Out)
 		} else if v.Joining {
 			if v.JoiningLive.Stream != "" {
-				<span hidden hx-ext="sse" sse-connect={ v.JoiningLive.Stream } hx-get={ v.JoiningLive.Reload } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
+				<span hidden hx-ext="sse" sse-connect={ v.JoiningLive.Stream } data-poll-retry="sse:connectors" hx-get={ v.JoiningLive.Reload } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
 			}
 			<div class="modal-body" role="status">
 				<p class="flex items-center text-sm text-rw-muted">Joining your tailnet. This can take a minute. The list shows the result.</p>

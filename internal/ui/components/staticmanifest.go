@@ -31,7 +31,7 @@ var StaticManifest = map[string]string{
 	"js/elements/theme-toggle.js": "js/elements/theme-toggle.2b6c88b4c400.js",
 	"js/elements/waiting-select.js": "js/elements/waiting-select.39880bfd345f.js",
 	"js/elements/wire.gen.js": "js/elements/wire.gen.89bcbf749b65.js",
-	"js/main.js": "js/main.50734c9609f8.js",
+	"js/main.js": "js/main.d6ff8c2a3d3d.js",
 	"js/vendor/htmx.min.js": "js/vendor/htmx.min.e209dda5c823.js",
 	"js/vendor/idiomorph.min.js": "js/vendor/idiomorph.min.4cbd535caf76.js",
 	"js/vendor/sse.min.js": "js/vendor/sse.min.c7f4ceb4d6c6.js",

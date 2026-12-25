@@ -50,7 +50,8 @@ func TestSetupJoiningHasNoForm(t *testing.T) {
 // The Joining dialog redraws itself when the list stream says something changed.
 func TestSetupJoiningLive(t *testing.T) {
 	out := renderSetup(t, SetupView{Total: 1, Joining: true, JoiningLive: Live{Stream: "/s/live", Reload: "/s/tailscale"}})
-	for _, want := range []string{`sse-connect="/s/live"`, `hx-get="/s/tailscale"`, `hx-trigger="sse:connectors"`} {
+	// data-poll-retry asks again after a dropped connection, else the dialog stays on Joining
+	for _, want := range []string{`sse-connect="/s/live"`, `hx-get="/s/tailscale"`, `hx-trigger="sse:connectors"`, `data-poll-retry="sse:connectors"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}

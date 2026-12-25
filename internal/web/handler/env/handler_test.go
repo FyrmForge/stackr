@@ -753,3 +753,60 @@ func TestCreateTileStepsDoNotCreate(t *testing.T) {
 		t.Fatalf("the review's post did not create: %d", rec.Code)
 	}
 }
+
+// An instance drawer whose database is deleted while it is open ends its
+// stream instead of staying silent.
+func TestInstanceLiveEndsWhenDeleted(t *testing.T) {
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	for _, tab := range []string{"overview", "settings"} {
+		t.Run(tab, func(t *testing.T) {
+			s := webtest.New(t)
+			pg := operated(t, s)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.DoCtx(ctx, t, "GET", "/acme/shop/dev/-/instances/"+pg.Slug+"/live?tab="+tab, nil)
+			}()
+			time.Sleep(100 * time.Millisecond)
+			if err := s.Store.Tiles.Delete(context.Background(), pg.ID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Error("the stream of a deleted instance is still open")
+			}
+		})
+	}
+}
+
+// A slice drawer whose slice is deleted while it is open ends its stream
+// instead of showing a stale read for ever.
+func TestSliceLiveEndsWhenDeleted(t *testing.T) {
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	s := webtest.New(t)
+	ctx := context.Background()
+	operated(t, s)
+	main, err := s.Orch.CreateSliceTile(ctx, s.Tile.Env, "main", "shop:dev:pg", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/slices/main/live?tab=slices", nil)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := s.Store.Tiles.Delete(ctx, main.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("the stream of a deleted slice is still open")
+	}
+}

@@ -2,6 +2,7 @@ package tile
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"strconv"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	ui "github.com/FyrmForge/stackr/internal/ui/drawer/tile"
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
@@ -45,6 +47,9 @@ func (h *handler) Live(c *echo.Context) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, err
+			}
+			if errors.Is(err, errs.ErrNotFound) { // deleted: the page asks again and gets the 404
+				return nil, stream.ErrEnd
 			}
 			return nil, nil // a failed read (a switchover, a node away) keeps the last view; the next poll tries again
 		}
