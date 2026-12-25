@@ -318,6 +318,21 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
+	case "exitgone": // exitgone.<env id>, exitgone.default: the env has no exit left, or the default exit is gone
+		if rest == "default" {
+			return "/-/admin/traffic", "Open traffic", true
+		}
+		return o.envLink(ctx, rest)
+	case "exitstale": // the default exit is stale: fixed on the traffic screen
+		return "/-/admin/traffic", "Open traffic", true
+	case "legacymove": // legacymove.<move id>
+		m, err := o.store.Moves.Get(ctx, rest)
+		if err != nil {
+			return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+		}
+		return o.envLink(ctx, m.EnvID)
+	case "rebuildfailed": // rebuildfailed.<env id>
+		return o.envLink(ctx, rest)
 	case "ingress": // ingress.blocked.<host>
 		// a host closed because Tailscale has no connection: connecting it fixes that
 		if b, bound, err := o.tsBindingOf(ctx); err == nil && (!bound || b.State == tsActive && b.ConnectorID == "") {
@@ -355,6 +370,15 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + rest + "&tab=status", "Open app", true
 	}
 	return "/-/admin/alerts", "Open alerts", true
+}
+
+// envLink is an env's problem link: the env page. ok is false once the env
+// is gone; a failed read keeps the row, since some are raised only once.
+func (o *Orchestrator) envLink(ctx context.Context, envID string) (href, text string, ok bool) {
+	if _, err := o.store.Environments.Get(ctx, envID); err != nil {
+		return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+	}
+	return "/" + o.scopePath(ctx, ScopeEnv, envID), "Open env", true
 }
 
 // scheduleLink is a volume schedule's problem link: the Storage row of the
