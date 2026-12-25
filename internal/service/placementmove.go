@@ -989,7 +989,8 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 	}
 	note := strings.Join(notes, "\n")
 	var first Job
-	for _, t := range deployOrder(ts) {
+	order := deployOrder(ts)
+	for i, t := range order {
 		j, err := o.deployAfter(ctx, t.ID, note, slices.Clone(queued))
 		var down *NodeDownError
 		switch {
@@ -1000,15 +1001,22 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		case first.ID == "":
 			first = j
 		}
+		lost := false
 		for _, d := range dumps[t.ID] {
 			dj, err := o.queueRestore(ctx, d.run, d.v, d.v, hold...)
 			if err != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", d.v.Slug, err))
+				lost = true
 				continue
 			}
 			queued = append(queued, dj.ID)
 		}
 		delete(dumps, t.ID)
+		if lost {
+			// a later deploy would not know to wait for this dump
+			o.rebuildProblem(ctx, envID, order[i+1:], nil, true)
+			break
+		}
 	}
 	for _, ds := range dumps {
 		for _, d := range ds {
@@ -1032,8 +1040,11 @@ func (o *Orchestrator) rebuildProblem(ctx context.Context, envID string, ts []st
 	if queueFailed {
 		why = append(why, "A restore could not be queued.")
 	}
-	o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning,
-		fmt.Sprintf("Not started: %s. %s Restore the volumes, then deploy.", strings.Join(apps, ", "), strings.Join(why, " ")))
+	msg := strings.Join(why, " ") + " Restore the volumes, then deploy."
+	if len(apps) > 0 {
+		msg = "Not started: " + strings.Join(apps, ", ") + ". " + msg
+	}
+	o.openProblem(ctx, "alert.rebuildfailed."+envID, SevWarning, msg)
 }
 
 // auditEnvRestoreFailed is the row a refused deploy leaves when its restore failed.
