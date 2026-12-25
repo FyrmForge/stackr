@@ -19,15 +19,18 @@ let Toast: new () => { textContent: string; connectedCallback(): void };
 Object.assign(globalThis, { customElements: { define: (_: string, c: typeof Toast) => (Toast = c) } });
 await import("../static/js/elements/flash-toast.js");
 
-const poll = { closest: () => ({ getAttribute: () => "every 3s" }) };
-const fail = (status: number): void =>
-  on["htmx:responseError"]({ detail: { elt: poll, xhr: { status, statusText: "" } } });
+const poll = (target: string) => ({ closest: () => ({ getAttribute: () => "every 3s" }), getAttribute: () => target });
+const fail = (status: number, target = "#drawer"): void =>
+  on["htmx:responseError"]({ detail: { elt: poll(target), xhr: { status, statusText: "" } } });
 
 test("a refused poll says access ended, a restart does not", () => {
   const t = new Toast();
   t.connectedCallback();
-  fail(502);
+  fail(502, "#banners");
+  fail(404); // a drawer of something deleted
   assert.equal(t.textContent, "");
+  fail(404, "#banners");
+  assert.equal(t.textContent, "Access ended. Reload the page.");
   for (const s of [401, 403]) {
     t.textContent = "";
     fail(s);

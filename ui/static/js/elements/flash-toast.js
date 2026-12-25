@@ -17,7 +17,8 @@ class FlashToast extends HTMLElement {
             return;
         const d = e.detail;
         if (background(d)) {
-            if (d.xhr.status !== 401 && d.xhr.status !== 403)
+            const page = d.elt?.getAttribute("hx-target") === "#banners";
+            if (![401, 403].includes(d.xhr.status) && !(page && d.xhr.status === 404))
                 return this.backgroundFailed();
             this.reconnecting = false;
             return this.show("error", "Access ended. Reload the page.");

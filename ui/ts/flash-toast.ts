@@ -38,7 +38,9 @@ class FlashToast extends HTMLElement {
     if (e.defaultPrevented) return;
     const d = (e as CustomEvent<ReqDetail & { xhr: { status: number; statusText: string } }>).detail;
     if (background(d)) {
-      if (d.xhr.status !== 401 && d.xhr.status !== 403) return this.backgroundFailed();
+      // the page's own poll: a 404 is a page this user can no longer see
+      const page = d.elt?.getAttribute("hx-target") === "#banners";
+      if (![401, 403].includes(d.xhr.status) && !(page && d.xhr.status === 404)) return this.backgroundFailed();
       this.reconnecting = false; // signed out or removed: no retry helps
       return this.show("error", "Access ended. Reload the page.");
     }
