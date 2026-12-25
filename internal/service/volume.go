@@ -11,6 +11,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -159,7 +160,12 @@ func (o *Orchestrator) deleteVolumeNow(ctx context.Context, v Volume, by []strin
 	if rowOnly {
 		del = o.volumes.DeleteRow
 	}
-	if err := del(ctx, v, by); err != nil {
+	switch err := del(ctx, v, by); {
+	case docker.InUse(err):
+		return errs.Conflictf("A container still uses %s. Stop it, then delete the volume again.", v.Slug)
+	case docker.Unreachable(err):
+		return errs.Refusedf("The server of %s does not answer. Try again when it is back.", v.Slug)
+	case err != nil:
 		return err
 	}
 	if o.sched != nil {

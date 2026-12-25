@@ -164,7 +164,7 @@ func (h *handler) accessTab(c *echo.Context) (templ.Component, error) {
 			}
 			warn := "The running container keeps going; the next deploy waits again."
 			if slices.ContainsFunc(t.Perms, func(p access.Perm) bool { return p.Kind == access.KindLAN }) {
-				warn = "Open connections to it are cut now. The next deploy waits again."
+				warn = "Open LAN connections are cut now. " + warn
 			}
 			if slices.ContainsFunc(t.Perms, func(p access.Perm) bool { return p.Kind == access.KindFwdAuth }) {
 				warn += " Its sites behind the approved forward auth go offline at once."

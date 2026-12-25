@@ -314,6 +314,20 @@ func TestRestoreFailedKeepsAppStopped(t *testing.T) {
 	if err := w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: ds[0], Log: io.Discard}); err == nil {
 		t.Error("run again: the refused deploy ran")
 	}
+	// a dismissed problem does not hide the next failure
+	failed := func() bool {
+		ps, err := w.orch.Problems(ctx)
+		must(t, err)
+		return slices.ContainsFunc(ps, func(p Problem) bool { return p.Key == "rebuildfailed."+w.env })
+	}
+	must(t, w.orch.DismissProblem(ctx, "rebuildfailed."+w.env))
+	if failed() {
+		t.Fatal("the dismissed problem still shows")
+	}
+	_ = w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: ds[0], Log: io.Discard})
+	if !failed() {
+		t.Error("the next failure is hidden by the dismiss")
+	}
 	byHand, err := w.orch.Deploy(ctx, app.ID)
 	must(t, err)
 	if err := w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: byHand, Log: io.Discard}); err != nil && strings.Contains(err.Error(), "restore") {

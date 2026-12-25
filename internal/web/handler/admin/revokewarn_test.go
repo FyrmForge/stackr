@@ -35,7 +35,7 @@ func TestAdminRevokeWarnByKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := s.As(t, root, "GET", "/-/admin/host-access", nil).Body.String()
-	for _, w := range []string{"Open connections to it are cut now. The next deploy waits again.", "The running container keeps going; the next deploy waits again."} {
+	for _, w := range []string{"Open LAN connections are cut now. The running container keeps going; the next deploy waits again.", ">The running container keeps going; the next deploy waits again."} {
 		if !strings.Contains(body, w) {
 			t.Errorf("no %q in\n%s", w, body)
 		}
