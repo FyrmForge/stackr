@@ -130,6 +130,11 @@ type meshSvc struct {
 	up     map[[2]string]bool             // per pair (PairKey): its own tunnel carries traffic, from the last sync
 	rx     map[string]map[string]rxSample // per node, per peer key
 	specs  map[string]worker.MeshSpec
+
+	// ruled is per node the forced env subnets (no own rung) of its last good
+	// apply; unruled the ones a failed apply left without rules.
+	ruled   map[string]map[string]bool
+	unruled map[string]map[string]bool
 	// heard is the last rotated key and heardBy when the rotation gate stops
 	// waiting to hear it (rotate.go).
 	heard   string
@@ -148,7 +153,29 @@ func (m *meshSvc) Spec(nodeID string) (worker.MeshSpec, bool) {
 
 func newMeshSvc(st *store.Store, nodes MeshNodes) *meshSvc {
 	return &meshSvc{st: st, nodes: nodes, kick: make(chan struct{}, 1),
-		facts: map[string]worker.Facts{}, at: map[string]time.Time{}, down: map[[2]string]time.Time{}, rx: map[string]map[string]rxSample{}, exitPK: map[string]string{}, wgPK: map[string]string{}, pushed: map[string][32]byte{}}
+		facts: map[string]worker.Facts{}, at: map[string]time.Time{}, down: map[[2]string]time.Time{}, rx: map[string]map[string]rxSample{}, exitPK: map[string]string{}, wgPK: map[string]string{}, pushed: map[string][32]byte{}, ruled: map[string]map[string]bool{}, unruled: map[string]map[string]bool{}}
+}
+
+// Unruled reports whether an env on nodeID must not start: it is forced
+// through another server and its rules did not land there, and no apply
+// since then has set them.
+func (m *meshSvc) Unruled(nodeID, subnet string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.unruled[nodeID][subnet]
+}
+
+// forcedSubnets are the env subnets of spec that may not use the own line.
+func forcedSubnets(spec worker.MeshSpec) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range spec.Ladders {
+		if !slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
+			for _, s := range l.Subject.Sources {
+				out[s] = true
+			}
+		}
+	}
+	return out
 }
 
 // Via is a's first hop towards b, "" when they connect directly.
@@ -336,6 +363,7 @@ func (m *meshSvc) applySaved(ctx context.Context) error {
 	b, _ := json.Marshal(*spec)
 	m.mu.Lock()
 	m.pushed[m.ctlID] = sha256.Sum256(b)
+	m.ruled[m.ctlID] = forcedSubnets(*spec)
 	m.mu.Unlock()
 	return nil
 }
@@ -361,12 +389,15 @@ func (m *meshSvc) push(ctx context.Context, in meshIn, specs map[string]worker.M
 		if err := cl.ApplyMesh(ctx, spec); err != nil {
 			m.mu.Lock()
 			delete(m.pushed, id)
+			m.unruled[id] = forcedSubnets(spec)
+			maps.DeleteFunc(m.unruled[id], func(sub string, _ bool) bool { return m.ruled[id][sub] })
 			m.mu.Unlock()
 			errs = append(errs, fmt.Errorf("node %s: %w", in.nameOf(id), err))
 			continue
 		}
 		m.mu.Lock()
 		m.pushed[id] = sum
+		m.ruled[id], m.unruled[id] = forcedSubnets(spec), nil
 		m.mu.Unlock()
 	}
 	return errors.Join(errs...)
@@ -405,6 +436,8 @@ func (m *meshSvc) RemoveNode(ctx context.Context, nodeID string) error {
 	}
 	m.mu.Lock()
 	delete(m.pushed, nodeID)
+	delete(m.ruled, nodeID)
+	delete(m.unruled, nodeID)
 	delete(m.facts, nodeID)
 	delete(m.exitPK, nodeID)
 	delete(m.wgPK, nodeID)
