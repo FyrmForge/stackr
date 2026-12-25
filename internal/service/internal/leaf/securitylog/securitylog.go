@@ -25,6 +25,7 @@ const (
 	PasswordSet          = "password.set"       // an admin set a user's password (target: the user)
 	PasswordResetAsk     = "password.reset_ask" // a reset link was asked for (target: email; detail "limited" when the limit held it back)
 	PasswordReset        = "password.reset"     // a user set a new password through a reset link
+	PasswordRefused      = "password.refused"   // a password prompt was answered wrong or limited (detail: the prompt)
 	JobQueue             = "job.queue"          // a deploy, promote, rollback, restart, delete ... was queued (detail: kind)
 	OrgDelete            = "org.delete"
 	StackDelete          = "stack.delete"

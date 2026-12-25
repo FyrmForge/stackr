@@ -73,6 +73,7 @@ func (h *handler) Password(c *echo.Context) error {
 		me(c).ID,
 		c.FormValue("current_password"),
 		c.FormValue("password"),
+		service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()},
 	)
 	if err == nil {
 		return respond.HTML(c, http.StatusOK, password(PasswordView{Done: true}))

@@ -32,6 +32,7 @@ var securityActions = []struct{ Key, Label string }{
 	{"password.set", "password set by an admin"},
 	{"password.reset_ask", "password reset asked for"},
 	{"password.reset", "password reset"},
+	{"password.refused", "password refused"},
 	{"grant.approve", "host access approved"},
 	{"grant.revoke", "host access revoked"},
 	{"grant.fwd_cut", "forward auth approvals cut"},
@@ -220,7 +221,7 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 			Actor:   actor,
 			Action:  actionWord(label, e.Action),
 			Target:  target(e),
-			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject" || e.Action == "connector.refused",
+			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "password.refused" || e.Action == "node.reject" || e.Action == "connector.refused",
 		}
 		if e.Action == "connector.refused" {
 			r.Note = e.Detail // why, never the token
@@ -255,7 +256,7 @@ func (h *handler) masterKeyView() ui.MasterKeyView {
 // with a note that the panel is restarting.
 func (h *handler) RotateMasterKey(c *echo.Context) error {
 	v, status := h.masterKeyView(), http.StatusOK
-	if err := h.orch.RotateMasterKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password")); err != nil {
+	if err := h.orch.RotateMasterKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password"), service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()}); err != nil {
 		msg, ok := render.Refused(err)
 		if !ok {
 			return middleware.HTTPError(err)

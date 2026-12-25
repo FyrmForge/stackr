@@ -43,16 +43,28 @@ type (
 
 func (o *Orchestrator) Users(ctx context.Context) ([]User, error) { return o.users.List(ctx) }
 
-func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string) error {
-	old, hash, err := o.users.HashChange(ctx, userID, current, next)
+// ChangePassword is the user's own change. The current password goes through
+// the shared limit; the row commits with the change or the change does not happen.
+func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string, meta RequestMeta) error {
+	var old, hash string
+	err := o.guardPassword(ctx, userID, "change password", "current_password", meta, func() (err error) {
+		old, hash, err = o.users.HashChange(ctx, userID, current, next)
+		return err
+	})
 	if err != nil {
 		return err
 	}
+	by, key := store.ActorFrom(ctx)
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).ReplaceHash(ctx, userID, old, hash); err != nil {
 			return err
 		}
-		return o.resets(tx).EndAllFor(ctx, userID)
+		if err := o.resets(tx).EndAllFor(ctx, userID); err != nil {
+			return err
+		}
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.PasswordChange, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+		})
 	})
 	if err != nil {
 		return err
@@ -61,13 +73,7 @@ func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next
 	if u, uerr := o.users.Get(ctx, userID); uerr == nil {
 		o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByYouMail(ctx, time.Now()))
 	}
-	return o.noted(ctx, nil, securitylog.PasswordChange, "user", userID, "")
-}
-
-// VerifyPassword re-checks a user's password before a sensitive act and
-// changes nothing; a wrong one is a refusal on the password field.
-func (o *Orchestrator) VerifyPassword(ctx context.Context, userID, password string) error {
-	return o.users.VerifyPassword(ctx, userID, password)
+	return nil
 }
 
 // SetTheme is the user's own look: system, light or dark.
@@ -81,24 +87,32 @@ func (o *Orchestrator) SetTimeZone(ctx context.Context, userID, zone string) err
 }
 
 // SetPassword is the admin reset. The user is told by mail which admin did
-// it; with no actor in ctx (an internal caller; the API and CLI carry one)
-// nothing is mailed or logged.
+// it. With no actor in ctx (an internal caller; the API and CLI carry one)
+// nothing is mailed or logged. With an actor, the row commits with the reset.
 func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) error {
 	hash, err := user.HashPassword(next)
 	if err != nil {
 		return err
 	}
+	by, key := store.ActorFrom(ctx)
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, userID, hash); err != nil {
 			return err
 		}
-		return o.resets(tx).EndAllFor(ctx, userID)
+		if err := o.resets(tx).EndAllFor(ctx, userID); err != nil {
+			return err
+		}
+		if by == "" {
+			return nil
+		}
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.PasswordSet, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+		})
 	})
 	if err != nil {
 		return err
 	}
 	o.accessChanged(userID)
-	by, _ := store.ActorFrom(ctx)
 	if by == "" {
 		return nil
 	}
@@ -107,7 +121,7 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 			o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByAdminMail(ctx, whoName(admin), time.Now()))
 		}
 	}
-	return o.noted(ctx, nil, securitylog.PasswordSet, "user", userID, "")
+	return nil
 }
 
 // MintKey makes an API key bound to orgID with the minter's live role

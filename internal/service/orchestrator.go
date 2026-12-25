@@ -333,6 +333,8 @@ type Orchestrator struct {
 	inviteMails map[string][]time.Time
 	// recoverSeen are the nonces of recent recovery calls (RecoverNode).
 	recoverSeen recoverNonces
+	// passwords is the limit on every password prompt (password.go).
+	passwords pwTries
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).
 	restartPending sync.Map
 	db             *sqlx.DB

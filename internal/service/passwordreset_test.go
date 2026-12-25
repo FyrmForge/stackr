@@ -235,7 +235,7 @@ func TestPasswordChangedMails(t *testing.T) {
 
 	// the user's own change
 	uctx := service.WithActor(ctx, id, "")
-	if err := env.Orch.ChangePassword(uctx, id, "old password 1", "new password 2"); err != nil {
+	if err := env.Orch.ChangePassword(uctx, id, "old password 1", "new password 2", service.RequestMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	m := box.next(t, env)
@@ -245,7 +245,7 @@ func TestPasswordChangedMails(t *testing.T) {
 	if es := rows(t, env, securitylog.PasswordChange); len(es) != 1 || es[0].TargetID != id || es[0].ActorID != id {
 		t.Errorf("change rows = %+v", es)
 	}
-	if err := env.Orch.ChangePassword(uctx, id, "wrong", "new password 3"); err == nil {
+	if err := env.Orch.ChangePassword(uctx, id, "wrong", "new password 3", service.RequestMeta{}); err == nil {
 		t.Fatal("wrong current password accepted")
 	}
 	if len(rows(t, env, securitylog.PasswordChange)) != 1 || box.count() != 1 {

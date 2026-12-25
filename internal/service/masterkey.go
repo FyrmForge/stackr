@@ -181,8 +181,8 @@ func (o *Orchestrator) MasterKeyStatus() MasterKeyStatus {
 // RotateMasterKey writes a new key next to the current one and restarts the
 // panel behind the admin's password. The next boot re-seals every secret
 // (LoadMasterKey) before serving.
-func (o *Orchestrator) RotateMasterKey(ctx context.Context, userID, password string) error {
-	if err := o.users.VerifyPassword(ctx, userID, password); err != nil {
+func (o *Orchestrator) RotateMasterKey(ctx context.Context, userID, password string, meta RequestMeta) error {
+	if err := o.checkPassword(ctx, userID, password, "rotate master key", meta); err != nil {
 		return err
 	}
 	if o.cfg.KeyFromEnv {
