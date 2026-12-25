@@ -690,6 +690,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	} else if n > 0 {
 		slog.Info("nodes: envs placed on the controller", "count", n)
 	}
+	// Once, and before the first mesh plan, so the upgrade changes nobody's
+	// internet.
+	if err := upgradeExits(ctx, st); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("exit settings upgrade: %w", err)
+	}
 	if created {
 		if err := st.Tx(ctx, func(tx store.Tx) error {
 			return audit(tx).Append(ctx, securitylog.Event{

@@ -27,8 +27,9 @@ const (
 func hasEgress(n store.Node) bool { return slices.Contains(node.Tags(n), node.TagEgress) }
 
 // scopeLadder is the stored ladder of one scope, node ids in order. Rungs of
-// org, stack, env and tile scopes name placements: each is its node, and a
-// placement with no node is dropped.
+// org, stack, env and tile scopes name placements: each is its node. A
+// placement with no node stays as its own id, which no node answers to: a
+// dead rung, so the ladder never reads as unset.
 func scopeLadder(ctx context.Context, st *store.Store, kind, id string) ([]string, error) {
 	rs, err := st.ExitLadders.List(ctx, kind, id)
 	if err != nil {
@@ -41,7 +42,7 @@ func scopeLadder(ctx context.Context, st *store.Store, kind, id string) ([]strin
 			if t, err = placementNode(ctx, st.Placements, t); err != nil {
 				return nil, err
 			} else if t == "" {
-				continue
+				t = r.TargetID
 			}
 		}
 		out = append(out, t)
@@ -63,7 +64,12 @@ func resolveExits(ctx context.Context, st *store.Store, lv exits.Levels, n store
 			return exits.Resolution{}, false, err
 		}
 	}
-	res := exits.Resolve(lv, defaultExitIDs(ctx, st))
+	// A dead default is kept, so nothing is left; "" (none set) drops out.
+	def, _, err := defaultExit(ctx, st)
+	if err != nil {
+		return exits.Resolution{}, false, err
+	}
+	res := exits.Resolve(lv, []string{def})
 	raw := len(res.Nodes)
 	var kept []string
 	for _, id := range res.Nodes {
@@ -99,18 +105,23 @@ func resolveExits(ctx context.Context, st *store.Store, lv exits.Levels, n store
 // A node without egress never lists itself; nothing left = no internet. Nil
 // ladder with own=true = the node's own uplink.
 func envExits(ctx context.Context, st *store.Store, e store.Environment, orgID string, n store.Node) (ladder []string, own bool, err error) {
+	res, own, err := envResolution(ctx, st, e, orgID, n)
+	return res.Nodes, own, err
+}
+
+// envResolution is envExits with the level the ladder came from.
+func envResolution(ctx context.Context, st *store.Store, e store.Environment, orgID string, n store.Node) (res exits.Resolution, own bool, err error) {
 	var lv exits.Levels
 	if lv.Env, err = scopeLadder(ctx, st, "env", e.ID); err != nil {
-		return nil, false, err
+		return res, false, err
 	}
 	if lv.Stack, err = scopeLadder(ctx, st, "stack", e.StackID); err != nil {
-		return nil, false, err
+		return res, false, err
 	}
 	if lv.Org, err = scopeLadder(ctx, st, "org", orgID); err != nil {
-		return nil, false, err
+		return res, false, err
 	}
-	res, own, err := resolveExits(ctx, st, lv, n)
-	return res.Nodes, own, err
+	return resolveExits(ctx, st, lv, n)
 }
 
 // SetNodeExit (server admin) sets the node's default exit ladder, names in
