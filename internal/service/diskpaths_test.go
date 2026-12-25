@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/hostdisk"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
@@ -18,7 +17,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -498,16 +496,13 @@ func TestEnvMoveTargetOnDisk(t *testing.T) {
 	ctx := context.Background()
 	d := newDiskTest(t)
 	row := d.addDisk(t)
-	admin := &Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
 	v, _, err := d.orch.volumes.Declare(ctx, volume.Scope{Kind: "env", ID: d.dev.ID}, "data", nil)
 	must(t, err)
 	d.ctlFake.TarOut = []byte("tar")
 	d.wFake.RunID = "new"
 	d.wFake.Details = map[string]docker.Detail{"new": {Running: true, Networks: map[string]string{d.dev.Network: "10.209.0.2"}}}
-	j, err := d.startMove(admin, d.dev.ID, "w1", false)
-	must(t, err)
-	if j = d.wait(t, j); j.State != job.Done {
-		t.Fatalf("move = %s %q\nw: %v", j.State, j.Error, callNames(d.wFake))
+	if _, err := runMoveFlow(ctx, d.orch, d.dev.ID, d.ctl.ID, "w1"); err != nil {
+		t.Fatalf("move = %v\nw: %v", err, callNames(d.wFake))
 	}
 	d.bound(t, d.wFake, row, v.Name)
 	if ok, dev, _ := d.ctlFake.VolumeDevice(ctx, v.Name); !ok || dev != "" {

@@ -221,8 +221,8 @@ func TestLegacyPlacementMoveFailureNeedsNewReview(t *testing.T) {
 	must(t, n.st.Moves.Update(ctx, m))
 	j, err := n.orch.enqueueMove(ctx, m, n.admin.User.ID, n.admin.KeyID)
 	must(t, err)
-	if j = n.wait(t, j); j.State != job.Failed {
-		t.Fatalf("legacy move job = %s", j.State)
+	if j = n.wait(t, j); j.State != job.Done {
+		t.Fatalf("legacy move job = %s %q", j.State, j.Error)
 	}
 	p, _ := n.st.Placements.GetByName(ctx, "eu")
 	e, _ := n.st.Environments.Get(ctx, n.dev.ID)

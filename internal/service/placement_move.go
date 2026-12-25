@@ -143,7 +143,8 @@ func (o *Orchestrator) envMoveStatus(ctx context.Context, m EnvMove) (*MoveStatu
 	if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil {
 		s.Path, _ = o.pmEnvPath(ctx, e)
 	}
-	s.Active = m.Phase != move.Done && m.Phase != move.RolledBack
+	// an old move closed at the upgrade keeps its phase, its finish time ends it
+	s.Active = m.FinishedAt == nil && m.Phase != move.Done && m.Phase != move.RolledBack
 	if m.Format == store.EnvMoveBackup {
 		var state backupMoveOperation
 		if err := json.Unmarshal([]byte(m.Operation), &state); err != nil {
@@ -192,6 +193,8 @@ func (o *Orchestrator) envMoveStatus(ctx context.Context, m EnvMove) (*MoveStatu
 		switch {
 		case m.Phase == move.Done || cur >= 0 && i < cur:
 			st.State = "done"
+		case i == cur && m.FinishedAt != nil:
+			st.State, st.Detail = "failed", m.Error
 		case i == cur:
 			st.State = "running"
 			if m.Bytes > 0 && (d.phase == move.Syncing || d.phase == move.Copying || d.phase == move.Final) {

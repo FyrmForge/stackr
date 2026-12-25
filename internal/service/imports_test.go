@@ -16,7 +16,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/uuid"
 
-	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -149,10 +148,8 @@ func TestMovePullsImports(t *testing.T) {
 	n.wFake.RunID = "new"
 	n.wFake.Details = map[string]docker.Detail{"new": {Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.2"}}}
 
-	j, err := n.startMove(&Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}, n.dev.ID, "w1", false)
-	must(t, err)
-	if j = n.wait(t, j); j.State != job.Done {
-		t.Fatalf("move job = %s %q\nw: %v", j.State, j.Error, callNames(n.wFake))
+	if _, err := runMoveFlow(ctx, n.orch, n.dev.ID, n.ctl.ID, "w1"); err != nil {
+		t.Fatalf("move = %v\nw: %v", err, callNames(n.wFake))
 	}
 	if len(calls) == 0 || calls[0].src != "nginx:1" || !slices.Equal(calls[0].platforms, []string{"amd64", "arm64"}) {
 		t.Fatalf("copies = %+v", calls)

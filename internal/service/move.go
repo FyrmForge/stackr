@@ -220,20 +220,85 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 	return errors.Join(o.resumeLegacyMoves(ctx), o.resumeReviewedRepoints(ctx))
 }
 
+// resumeLegacyMoves closes every unfinished format 1 row at boot. Old rows
+// are never resumed; one that fails to close does not stop the others.
 func (o *Orchestrator) resumeLegacyMoves(ctx context.Context) error {
 	ms, err := o.moveFlow().Unfinished(ctx)
 	if err != nil {
 		return err
 	}
+	var failed []error
 	for _, m := range ms {
 		if m.Format != store.EnvMoveLegacy {
 			continue
 		}
-		if _, err := o.enqueueMove(ctx, m, "", ""); err != nil {
-			return fmt.Errorf("resume move %s: %w", m.ID, err)
+		if err := o.closeLegacyMove(ctx, m.ID); err != nil {
+			failed = append(failed, fmt.Errorf("close move %s: %w", m.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
+}
+
+// legacyMoveMu keeps a boot pass and a queued job from closing one row twice.
+var legacyMoveMu sync.Mutex
+
+// legacyMoveText is a closed row's error. The phase is the one the row kept.
+const legacyMoveText = "Left unfinished by an older version at phase %s. Not resumed."
+
+// closeLegacyMove ends an old format 1 row without running it. A finished row
+// is left alone. Order: problem, parent, then the row. A crash before the row
+// is written leaves it open, so the next boot repeats every step.
+func (o *Orchestrator) closeLegacyMove(ctx context.Context, id string) error {
+	legacyMoveMu.Lock()
+	defer legacyMoveMu.Unlock()
+	m, err := o.store.Moves.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if m.Format != store.EnvMoveLegacy || m.FinishedAt != nil || m.Phase == move.Done || m.Phase == move.RolledBack {
+		return nil
+	}
+	text := fmt.Sprintf(legacyMoveText, m.Phase)
+	o.openProblem(ctx, "legacymove."+m.ID, SevWarning, o.legacyMoveProblem(ctx, m))
+	if m.PlacementMoveID != nil {
+		// The stored row keeps its phase; the copy only tells the placement why it failed.
+		failed := m
+		failed.Phase, failed.Error = move.RolledBack, text
+		if err := o.placementMoveSettle(ctx, *m.PlacementMoveID, &failed); err != nil {
+			return err
+		}
+	}
+	now := time.Now().UTC()
+	m.FinishedAt, m.Error = &now, text
+	return o.store.Moves.Update(ctx, m)
+}
+
+// legacyMoveProblem words an old row for the admin: the env, the server it is
+// on now and the phase. The stop is named only when the phase shows it.
+func (o *Orchestrator) legacyMoveProblem(ctx context.Context, m EnvMove) string {
+	label := o.envLabel(ctx, m.EnvID)
+	if label == "" {
+		label = m.EnvID
+	}
+	nodeID := m.FromNode
+	if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil {
+		nodeID = e.NodeID
+	}
+	msg := fmt.Sprintf("A move of %s on %s was left at phase %s by an older version and was not resumed.", label, o.nodeName(ctx, nodeID), m.Phase)
+	switch {
+	case stoppedByMove(m):
+		msg += " The app was stopped by the move. Start it from its page."
+	case m.Phase == move.Stopping || m.Phase == move.Starting:
+		msg += " Check that the app is running."
+	}
+	return msg
+}
+
+// stoppedByMove is true only where the phase shows the app stopped on its
+// source and not yet started on the target: cold after the copy starts,
+// live after the final pass. Stopping and Starting leave the state open.
+func stoppedByMove(m EnvMove) bool {
+	return m.Phase == move.Copying && !m.Live || m.Phase == move.Final && m.Live
 }
 
 // runMove is the "move-env" job. A live move admits the source node to the
@@ -247,6 +312,10 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
 	if err != nil {
 		return err
+	}
+	if m.Format == store.EnvMoveLegacy {
+		// A job queued before the upgrade ends here, before any work.
+		return o.closeLegacyMove(ctx, p.MoveID)
 	}
 	if m.Format == store.EnvMoveBackup {
 		return o.runBackupMoveStep(ctx, r, m)
