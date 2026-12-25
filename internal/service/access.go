@@ -133,6 +133,7 @@ func (o *Orchestrator) Resolve(ctx context.Context, org, stack, env, tile string
 
 // DisableUser turns the account off and closes all its access (B16).
 func (o *Orchestrator) DisableUser(ctx context.Context, userID string) error {
+	defer o.accessChanged(userID) // also on an error: the row may have changed
 	return o.users.SetActive(ctx, userID, false)
 }
 
@@ -145,6 +146,7 @@ func (o *Orchestrator) EnableUser(ctx context.Context, userID string) error {
 // SetAdmin grants or takes the stackr admin role. Taking it closes the
 // user's sessions and keys (B16).
 func (o *Orchestrator) SetAdmin(ctx context.Context, userID string, admin bool) error {
+	defer o.accessChanged(userID)
 	return o.users.SetAdmin(ctx, userID, admin)
 }
 
@@ -160,5 +162,6 @@ func (o *Orchestrator) RemoveMember(ctx context.Context, orgID, userID string) e
 	if closeIt, scope := authz.StandingChanged(orgID, role, ""); closeIt {
 		err = o.users.CloseAccess(ctx, userID, scope)
 	}
+	o.accessChanged(userID)
 	return o.noted(ctx, err, securitylog.MemberRemove, "user", userID, "org="+orgID+" role="+role)
 }

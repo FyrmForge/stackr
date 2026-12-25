@@ -345,6 +345,13 @@ type Orchestrator struct {
 	dnsSync        dnsState
 	dnsBanner      sync.Mutex // one refreshDNSProblem at a time
 
+	// the open streams' re-check, on its own read only connection
+	// (accesschange.go)
+	reads        *Orchestrator
+	readDB       *sqlx.DB
+	readSessions store.SessionStore
+	access       accessSignals
+
 	users       *user.Leaf
 	orgs        *org.Leaf
 	orgPlans    *orgplan.Leaf
@@ -1306,7 +1313,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("fence interrupted environment moves: %w", err)
 	}
+	if err := orch.openReads(cfg.DBPath, box); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open the access reader: %w", err)
+	}
 	if err := orch.jobs.Start(ctx); err != nil {
+		_ = orch.readDB.Close()
 		_ = db.Close()
 		return nil, fmt.Errorf("start job runner: %w", err)
 	}
@@ -1465,7 +1477,7 @@ func (o *Orchestrator) Close() error {
 	o.alertsDone.Wait()
 	o.sched.Stop()
 	o.jobs.Close()
-	return o.db.Close()
+	return errors.Join(o.readDB.Close(), o.db.Close())
 }
 
 // Ping reports whether the service can answer: the database is reachable.

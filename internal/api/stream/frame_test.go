@@ -13,6 +13,7 @@ import (
 func TestHTMLBodyCannotSplitTheFrame(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), rec)
+	allow(c)
 	if err := event(c, "line", HTML("a\revent: error\rdata: x\r\nb\nc")); err != nil {
 		t.Fatal(err)
 	}

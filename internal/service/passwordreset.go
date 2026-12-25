@@ -130,6 +130,7 @@ func (o *Orchestrator) ResetPassword(ctx context.Context, token, next string, me
 	if err != nil {
 		return err
 	}
+	o.accessChanged(u.ID)
 	o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.afterResetMail(ctx, now))
 	return nil
 }

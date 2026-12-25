@@ -1,8 +1,11 @@
 package stream
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,14 +71,75 @@ func hasToken(h http.Header, key, token string) bool {
 // the caller returns nil.
 // Origin: coder/websocket's default refuses a cross-origin upgrade, which
 // keeps another site from opening a shell with the user's cookie.
+//
+// When access ends the guard itself closes the socket, with the cause as the
+// reason. ctx stays alive until that close is sent: cancelling it first drops
+// the connection without a word. Callers stop their bytes on the guard.
 func Socket(c *echo.Context) (ws *websocket.Conn, ctx context.Context, done func(), err error) {
-	ws, err = websocket.Accept(c.Response(), c.Request(), nil)
+	g, release, err := Open(c)
 	if err != nil {
+		var he *echo.HTTPError
+		if errors.As(err, &he) {
+			http.Error(c.Response(), he.Message, he.Code)
+		}
+		return nil, nil, nil, err
+	}
+	w := &hijacked{ResponseWriter: c.Response()}
+	ws, err = websocket.Accept(w, c.Request(), nil)
+	if err != nil {
+		release()
 		return nil, nil, nil, err
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(c.Request().Context()))
+	closed := make(chan struct{}) // the guard's own close is over
+	g.OnCut(func(cause error) {
+		g.Go(func() {
+			defer close(closed)
+			defer cancel()
+			code := websocket.StatusPolicyViolation
+			if errors.Is(cause, ErrUnverified) {
+				code = websocket.StatusTryAgainLater
+			}
+			sent := make(chan struct{})
+			go func() { _ = ws.Close(code, cause.Error()); close(sent) }()
+			select {
+			case <-sent:
+			case <-time.After(closeWait):
+				// a stuck writer holds the write lock: drop the connection
+				if w.conn != nil {
+					_ = w.conn.Close()
+				}
+				<-sent
+			}
+		})
+	})
 	go keepalive(ctx, cancel, ws)
-	return ws, ctx, func() { cancel(); _ = ws.CloseNow() }, nil
+	done = func() {
+		release()
+		// a cancel now would drop the connection under the guard's close
+		if !g.Live() {
+			select {
+			case <-closed:
+			case <-time.After(cleanupWait):
+			}
+		}
+		cancel()
+		_ = ws.CloseNow()
+	}
+	return ws, ctx, done, nil
+}
+
+// hijacked keeps the raw connection Accept takes over, the one thing that
+// can still be closed under a stuck write.
+type hijacked struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (h *hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(h.ResponseWriter).Hijack()
+	h.conn = conn
+	return conn, rw, err
 }
 
 func keepalive(ctx context.Context, cancel func(), ws *websocket.Conn) {

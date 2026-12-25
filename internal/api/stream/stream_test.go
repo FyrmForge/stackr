@@ -19,10 +19,12 @@ func TestStopEndsStreams(t *testing.T) {
 	done := make(chan error, 2)
 	go func() {
 		c := e.NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+		allow(c)
 		done <- Watch(c, func(context.Context) ([]Msg, error) { return nil, nil })
 	}()
 	go func() {
 		c := e.NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+		allow(c)
 		done <- Lines(c, make(chan string), func() {})
 	}()
 	time.Sleep(50 * time.Millisecond)
@@ -42,6 +44,7 @@ func TestPollResumesFromLastEventID(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Header.Set("Last-Event-ID", "7")
 	c := echo.New().NewContext(r, httptest.NewRecorder())
+	allow(c)
 	got := int64(-1)
 	_ = Poll(c, func(_ context.Context, off int64) (any, int64, bool, error) {
 		got = off
@@ -62,6 +65,7 @@ func TestPollEmitsStateChangeAtSameOffset(t *testing.T) {
 	t.Cleanup(func() { PollEvery = old })
 	rec := httptest.NewRecorder()
 	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), rec)
+	allow(c)
 	states := []pollStateValue{"", "", "move paused", "move paused", ""}
 	calls := 0
 	err := Poll(c, func(_ context.Context, offset int64) (any, int64, bool, error) {

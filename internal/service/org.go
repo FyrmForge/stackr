@@ -377,6 +377,7 @@ func (o *Orchestrator) SetRole(ctx context.Context, orgID, userID, role string) 
 	if closeIt, scope := authz.StandingChanged(orgID, from, role); closeIt {
 		err = o.users.CloseAccess(ctx, userID, scope)
 	}
+	o.accessChanged(userID)
 	return o.noted(ctx, err, securitylog.MemberRole, "user", userID, "org="+orgID+" "+from+" -> "+role)
 }
 

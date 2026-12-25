@@ -49,6 +49,7 @@ func TestStreamsOutliveRequestDeadline(t *testing.T) {
 			ctx, cancel := context.WithTimeout(c.Request().Context(), 50*time.Millisecond)
 			defer cancel()
 			c.SetRequest(c.Request().WithContext(ctx))
+			allow(c)
 			err := next(c)
 			done <- c.Request().URL.Path
 			return err

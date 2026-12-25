@@ -213,5 +213,6 @@ func (o *Orchestrator) Logout(ctx context.Context, token string) error {
 	if err != nil || s == nil {
 		return err
 	}
+	defer o.accessChanged(s.SubjectID)
 	return o.sessions.DeleteSession(ctx, s.ID)
 }

@@ -1,11 +1,14 @@
 package canvas
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
@@ -42,33 +45,25 @@ type xinst struct {
 	panel string
 	list  string // the connectors list of the install's level
 	v     service.ConnectorInstallView
-	// session is the cookie the request came with: a stream asks the session
-	// store about it on each look, so a logout or an expired session in
-	// another tab ends the stream
-	session string
 }
 
-// recheck is the install as the viewer sees it now: the session and the
-// principal are checked again, the way the request middleware does, so a
-// logout, an expired session, a role taken away or a user switched off while
-// a stream is open ends it. Errors that mean "no longer yours" are
-// errs.ErrNotFound and errs.Refused.
-func (h *handler) recheck(ctx context.Context, x *xinst) (service.ConnectorInstallView, error) {
-	if x.session != "" {
-		sess, err := h.orch.Sessions().ValidateSession(ctx, x.session)
-		if err != nil {
-			return service.ConnectorInstallView{}, err
+// follow adds to the stream's check that the viewer may still see this
+// install, and returns who the viewer is at the last check. The session and
+// the principal are the shared check's.
+func (h *handler) follow(c *echo.Context, x xinst) *atomic.Pointer[service.Principal] {
+	latest := &atomic.Pointer[service.Principal]{}
+	latest.Store(x.p)
+	org, id := x.org, x.id
+	stream.Also(c, func(ctx context.Context, who any) error {
+		p, _ := who.(*service.Principal)
+		latest.Store(p)
+		err := h.orch.ConnectorInstallAllowed(ctx, p, org, id)
+		if lostAccess(err) {
+			return fmt.Errorf("%w: %w", stream.ErrRevoked, err)
 		}
-		if sess == nil {
-			return service.ConnectorInstallView{}, errs.ErrNotFound
-		}
-	}
-	p, err := h.orch.SessionPrincipal(ctx, x.p.User.ID)
-	if err != nil {
-		return service.ConnectorInstallView{}, err
-	}
-	x.p = p
-	return h.orch.ConnectorInstallOf(ctx, p, x.org, x.id)
+		return err
+	})
+	return latest
 }
 
 // lostAccess says err is the viewer losing the install, not a failed read.
@@ -82,9 +77,6 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 		return xinst{}, echo.NewHTTPError(http.StatusUnauthorized, "")
 	}
 	x := xinst{p: p, id: c.Param("install")}
-	if ck, err := c.Cookie(h.orch.Sessions().CookieName()); err == nil {
-		x.session = ck.Value
-	}
 	if s := middleware.ScopeOf(c); s.Org != nil {
 		id := s.Org.ID
 		x.org, x.base, x.panel = &id, "/"+s.Org.Slug+"/-/xconnectors/"+x.id, connBase(c)
@@ -392,10 +384,16 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	ctx := context.WithoutCancel(c.Request().Context())
+	h.follow(c, x)
+	g, release, err := stream.Open(c)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx := g.Context()
 	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200)
 	if err != nil {
-		return middleware.HTTPError(err)
+		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
 	out, done := make(chan stream.HTML), make(chan struct{})
 	go func() {
@@ -419,12 +417,7 @@ func (h *handler) xLogStream(c *echo.Context) error {
 				}
 			case <-tick.C:
 				// on the heartbeat the right is read again: the log ends with it
-				rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				_, err := h.recheck(rctx, &x)
-				cancel()
-				if lostAccess(err) {
-					return
-				}
+				g.Recheck()
 			case <-done:
 				return
 			}
@@ -467,6 +460,25 @@ func (h *handler) xLive(c *echo.Context) error {
 	var last time.Time
 	var word, sent string
 	var over bool
+	latest := h.follow(c, x)
+	// gone replaces the drawer of an install the viewer no longer has
+	gone := func(ctx context.Context) ([]stream.Msg, error) {
+		over = true
+		terminal := comp.DrawerView{Title: x.v.Label, Icon: "connector"}
+		body, err := render.Event(ctx, comp.Drawer(terminal, xui.Gone(x.list)))
+		if err != nil {
+			return nil, err
+		}
+		return []stream.Msg{{Name: "gone", Body: body}, {Name: "end", Body: ""}}, nil
+	}
+	after := context.WithoutCancel(c.Request().Context())
+	stream.OnRevoked(c, func() []stream.Msg {
+		if over {
+			return nil
+		}
+		ms, _ := gone(after)
+		return ms
+	})
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
 		if over { // the Gone line went out with the last poll: the stream ends
 			return nil, stream.ErrEnd
@@ -475,16 +487,15 @@ func (h *handler) xLive(c *echo.Context) error {
 			return nil, nil
 		}
 		last = time.Now()
-		cur, err := h.recheck(ctx, &x)
+		// so a change nobody signalled shows at this pace too
+		if g, _, err := stream.Open(c); err == nil {
+			g.Recheck()
+		}
+		x.p = latest.Load()
+		cur, err := h.orch.ConnectorInstallOf(ctx, x.p, x.org, x.id)
 		switch {
 		case lostAccess(err):
-			over = true
-			terminal := comp.DrawerView{Title: x.v.Label, Icon: "connector"}
-			body, rerr := render.Event(ctx, comp.Drawer(terminal, xui.Gone(x.list)))
-			if rerr != nil {
-				return nil, rerr
-			}
-			return []stream.Msg{{Name: "gone", Body: body}, {Name: "end", Body: ""}}, nil
+			return gone(ctx)
 		case err != nil:
 			if ctx.Err() != nil {
 				return nil, err
