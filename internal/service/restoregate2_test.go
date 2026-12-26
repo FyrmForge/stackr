@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,7 +19,9 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -811,5 +815,73 @@ func TestPruneDeletesNoJobsWhenItCannotReadThem(t *testing.T) {
 	w.orch.pruneOld(ctx)
 	if _, err := w.st.Jobs.Get(ctx, old); err != nil {
 		t.Errorf("job pruned: %v", err)
+	}
+}
+
+// Backups of a half restored volume push no good one out.
+func TestBackupOfAHalfRestoredVolumePrunesNothing(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	local, err := w.orch.localDest(ctx)
+	must(t, err)
+	prefix := backup.Prefix(w.org, a.ID, "") + "/old"
+	old := filepath.Join(local.Endpoint, prefix, "20200101-000000-a.tar.gz.age")
+	must(t, os.MkdirAll(filepath.Dir(old), 0o755))
+	must(t, os.WriteFile(old, nil, 0o600))
+	w.restored(t, a, job.Failed, time.Now())
+	sub, err := w.orch.subject(ctx, a, "")
+	must(t, err)
+	_, err = w.orch.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: prefix, Trigger: "manual", Keep: 1}, io.Discard)
+	must(t, err)
+	if _, err := os.Stat(old); err != nil {
+		t.Errorf("the good archive: %v", err)
+	}
+}
+
+// A rebuild takes the newest backup from before the volume was half restored,
+// and with none of those it starts nothing and says why.
+func TestRebuildSkipsBackupsOfAHalfRestoredVolume(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		brokenAgo time.Duration // lostVolume's good run is an hour old
+		want      string        // the run restored, "" for none
+	}{
+		"an older good one": {30 * time.Minute, "r-data"},
+		"only bad ones":     {2 * time.Hour, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			app := w.tile(t, "app", false)
+			v := lostVolume(t, w)
+			w.restored(t, v, job.Failed, time.Now().Add(-c.brokenAgo))
+			must(t, w.st.BackupRuns.Create(ctx, store.BackupRun{
+				ID: "r-bad", Kind: "volume", VolumeID: &v.ID, DestID: "d", Status: backup.Done,
+				ObjectKey: "bad.tar.gz.age", CreatedAt: time.Now().Add(-10 * time.Minute),
+			}))
+			w.orch.SetUpgradeHeld(true)
+			_, _, err := w.orch.restoreThenDeploy(ctx, w.env, []Tile{app})
+			rs := queuedOf(t, w, kindRestore, `"run_id"`)
+			deploys := len(queuedOf(t, w, kindDeploy, app.ID))
+			if c.want != "" {
+				must(t, err)
+				if len(rs) != 1 || !strings.Contains(rs[0].Payload, c.want) {
+					t.Errorf("restores = %+v, want one of %s", rs, c.want)
+				}
+				return
+			}
+			if len(rs) != 0 || deploys != 0 || err == nil {
+				t.Errorf("restores %d, deploys %d, err %v; want none and an error", len(rs), deploys, err)
+			}
+			ps, err := w.orch.Problems(ctx)
+			must(t, err)
+			if !slices.ContainsFunc(ps, func(p Problem) bool {
+				return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "half restored")
+			}) {
+				t.Errorf("problems = %+v", ps)
+			}
+		})
 	}
 }
