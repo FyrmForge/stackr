@@ -33,7 +33,9 @@ type TermOptions struct {
 // TermSession is one open shell.
 type TermSession struct {
 	// Conn is the pty. The pump closes it ahead of Finish, so input stuck in a
-	// write stops at once: a second Close must be harmless.
+	// write stops at once: a second Close must be harmless. Read gives io.EOF
+	// when the shell ends; any other error, and a write that fails, is a lost
+	// line.
 	Conn   io.ReadWriteCloser
 	Resize func(cols, rows uint) error
 	// Finish closes the pty, writes the audit line and gives the exit code.
@@ -58,6 +60,10 @@ type termExit struct {
 
 var openWait = 5 * time.Second // for the open frame; tests shorten it
 
+// lostWait is what the read side gets to report a shell's exit once a write
+// to it has failed.
+const lostWait = time.Second
+
 // termEnd is why a terminal ends and what goes out last.
 type termEnd struct {
 	finish string // Finish's reason
@@ -69,16 +75,20 @@ type termEnd struct {
 }
 
 type pump struct {
-	g      *Guard
-	ws     *websocket.Conn
-	io     context.Context // every read and write; ends when the client goes, and ending it drops the connection
-	hangup context.CancelFunc
-	writes sync.Mutex    // held over each write of terminal bytes
-	over   atomic.Bool   // no more terminal bytes, either way
-	exited chan struct{} // the pty read ended
-	sent   chan struct{} // the last frames are out
-	active atomic.Int64  // when a terminal byte last moved
-	idle   time.Duration
+	g       *Guard
+	ws      *websocket.Conn
+	io      context.Context // every read and write; ends when the client goes, and ending it drops the connection
+	hangup  context.CancelFunc
+	writes  sync.Mutex    // held over each write of terminal bytes
+	over    atomic.Bool   // no more terminal bytes, either way
+	exited  chan struct{} // the pty read ended
+	lost    chan struct{} // the pty is gone without its shell's exit
+	lose    func()        // closes lost, once
+	sized   chan struct{} // a new size is in cols, rows
+	sending atomic.Bool   // output is on its way to the client
+	sent    chan struct{} // the last frames are out
+	active  atomic.Int64  // when a terminal byte last moved
+	idle    time.Duration
 
 	mu         sync.Mutex
 	s          *TermSession
@@ -92,12 +102,15 @@ type pump struct {
 
 // Terminal runs a shell over a websocket: binary frames are the terminal's
 // bytes both ways, a text {"type":"resize","cols":n,"rows":n} in resizes it,
-// and the last frame out is text {"type":"exit","code":n,"reason":".."}. The
-// caller has run its origin check.
+// a text {"type":"ready"} goes out once the shell is attached, ahead of its
+// output (input sent before it may be dropped), and the last frame out is text
+// {"type":"exit","code":n,"reason":".."}. The caller has run its origin check.
 func Terminal(c *echo.Context, o TermOptions) error {
 	p := &pump{
 		exited: make(chan struct{}), sent: make(chan struct{}), idle: o.Idle, s: o.Session, cancelOpen: func() {},
+		lost: make(chan struct{}), sized: make(chan struct{}, 1),
 	}
+	p.lose = sync.OnceFunc(func() { close(p.lost) })
 	g, release, err := Open(c)
 	if err != nil {
 		p.abandon(err)
@@ -190,14 +203,13 @@ func (p *pump) run(o TermOptions) {
 		p.touch()
 		p.mu.Lock()
 		p.s = s
-		cols, rows := p.cols, p.rows
 		p.mu.Unlock()
 		closed = s.Closed
 		if p.idle > 0 {
 			clock = time.NewTimer(p.idle)
 			idle = clock.C
 		}
-		go p.output(s, cols, rows)
+		go p.output(s)
 	}
 	if o.Session != nil {
 		start(o.Session)
@@ -212,6 +224,7 @@ func (p *pump) run(o TermOptions) {
 		case <-stop.Done():
 		case <-p.io.Done():
 		case <-p.exited:
+		case <-p.lost:
 		case <-idle:
 			clock.Reset(max(p.idle-p.quiet(), time.Millisecond))
 		case reason := <-closed:
@@ -279,6 +292,8 @@ func (p *pump) why(stop context.Context) *termEnd {
 		return &termEnd{finish: "unverified", reason: ErrUnverified.Error(), guard: true}
 	case isDone(p.exited):
 		return &termEnd{finish: "exit", status: websocket.StatusNormalClosure}
+	case isDone(p.lost):
+		return &termEnd{finish: "line lost", reason: "line lost", status: websocket.StatusInternalError, close: "line lost"}
 	// a shell that came with an error never started: it has no idle time
 	case p.failed == "" && p.s != nil && p.idle > 0 && p.quiet() >= p.idle:
 		return &termEnd{finish: "idle", reason: "idle", status: websocket.StatusNormalClosure, close: "idle"}
@@ -373,44 +388,111 @@ func (p *pump) quiet() time.Duration { return time.Since(time.Unix(0, p.active.L
 // Write writes terminal bytes, unless the terminal is over or access ended.
 // It is also the terminal as Open writes to it.
 func (p *pump) Write(b []byte) (int, error) {
-	p.writes.Lock()
-	defer p.writes.Unlock()
-	if p.over.Load() || !p.g.Live() {
-		return 0, io.ErrClosedPipe
-	}
-	if len(b) > 0 {
-		p.touch()
-	}
-	if err := p.ws.Write(p.io, websocket.MessageBinary, b); err != nil {
-		p.hangup()
+	if err := p.send(websocket.MessageBinary, b); err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 
-// output carries the shell's bytes to the client.
-func (p *pump) output(s *TermSession, cols, rows uint) {
-	if cols > 0 {
-		_ = s.Resize(cols, rows)
+// send writes one frame ahead of the exit frame.
+func (p *pump) send(typ websocket.MessageType, b []byte) error {
+	p.writes.Lock()
+	defer p.writes.Unlock()
+	if p.over.Load() || !p.g.Live() {
+		return io.ErrClosedPipe
 	}
+	if typ == websocket.MessageBinary && len(b) > 0 {
+		p.touch()
+	}
+	if err := p.ws.Write(p.io, typ, b); err != nil {
+		p.hangup()
+		return err
+	}
+	return nil
+}
+
+// output says the shell is ready and carries its bytes to the client.
+func (p *pump) output(s *TermSession) {
+	select { // a size asked for so far is applied right here
+	case <-p.sized:
+	default:
+	}
+	p.resize(s)
+	if p.send(websocket.MessageText, []byte(`{"type":"ready"}`)) != nil {
+		return
+	}
+	go p.resizes(s) // from here on the only caller of Resize
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := s.Conn.Read(buf)
 		if n > 0 {
-			if _, err := p.Write(buf[:n]); err != nil {
+			p.sending.Store(true)
+			_, werr := p.Write(buf[:n])
+			p.sending.Store(false)
+			if werr != nil {
 				return
 			}
 		}
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			close(p.exited)
+			return
+		}
+		if err != nil {
+			p.lose()
 			return
 		}
 	}
 }
 
+func (p *pump) resizes(s *TermSession) {
+	for {
+		select {
+		case <-p.sent:
+			return
+		case <-p.sized:
+			p.resize(s)
+		}
+	}
+}
+
+// resize applies the newest size asked for.
+func (p *pump) resize(s *TermSession) {
+	p.mu.Lock()
+	cols, rows := p.cols, p.rows
+	p.mu.Unlock()
+	if cols > 0 {
+		_ = s.Resize(cols, rows)
+	}
+}
+
+// unheard gives up on a shell that takes no input. A shell that just exited
+// fails the write too, so the read side first gets lostWait to say so. Time
+// spent sending to a slow client does not count: it has not read that far. Up
+// to cleanupWait, or output that never lets up would keep a deaf shell open.
+func (p *pump) unheard() {
+	give := time.After(cleanupWait)
+	for waited := 0; waited < 10; {
+		select {
+		case <-p.exited:
+			return
+		case <-p.sent:
+			return
+		case <-give:
+			p.lose()
+			return
+		case <-time.After(lostWait / 10):
+		}
+		if !p.sending.Load() {
+			waited++
+		}
+	}
+	p.lose()
+}
+
 // input carries the client's keys and resizes to the shell. It reads until
 // the connection ends, so the close handshake is answered.
 func (p *pump) input(first chan<- *TermOpen) {
+	deaf := false // a write failed: more keys would run a broken command
 	for {
 		typ, b, err := p.ws.Read(p.io)
 		if err != nil {
@@ -434,9 +516,12 @@ func (p *pump) input(first chan<- *TermOpen) {
 			p.mu.Lock()
 			s := p.s
 			p.mu.Unlock()
-			if s != nil && len(b) > 0 { // keys typed before the shell are dropped
+			if s != nil && len(b) > 0 && !deaf { // keys typed before the shell are dropped
 				p.touch()
-				_, _ = s.Conn.Write(b) // a shell that ended shows up in output
+				if n, err := s.Conn.Write(b); err != nil || n < len(b) {
+					deaf = true
+					go p.unheard()
+				}
 			}
 			continue
 		}
@@ -448,11 +533,11 @@ func (p *pump) input(first chan<- *TermOpen) {
 			continue
 		}
 		p.mu.Lock()
-		s := p.s
 		p.cols, p.rows = m.Cols, m.Rows
 		p.mu.Unlock()
-		if s != nil {
-			_ = s.Resize(m.Cols, m.Rows)
+		select {
+		case p.sized <- struct{}{}:
+		default:
 		}
 	}
 }

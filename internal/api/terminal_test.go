@@ -48,6 +48,9 @@ func TestTerminal(t *testing.T) {
 	}
 	defer func() { _ = ws.CloseNow() }()
 	shell := fake.TTYServer
+	if _, b, err := ws.Read(ctx); err != nil || string(b) != `{"type":"ready"}` {
+		t.Fatalf("first frame = %q, %v; want ready", b, err)
+	}
 
 	if err := ws.Write(ctx, websocket.MessageBinary, []byte("ls\r")); err != nil {
 		t.Fatal(err)
@@ -140,6 +143,9 @@ func TestTerminalRevokedOnDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ws.CloseNow() }()
+	if _, b, err := ws.Read(ctx); err != nil || string(b) != `{"type":"ready"}` {
+		t.Fatalf("first frame = %q, %v; want ready", b, err)
+	}
 	shell := w.env.Docker.TTYServer
 
 	if err := w.env.Orch.DisableUser(ctx, user); err != nil {

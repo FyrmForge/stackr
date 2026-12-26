@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -324,7 +325,11 @@ func (d *Client) ExecTTY(
 		return nil, nil, nil, err
 	}
 	resize = func(cols, rows uint) error {
-		return d.cli.ContainerExecResize(context.WithoutCancel(ctx), execID.ID,
+		// WithoutCancel keeps the resize alive past a cancelled setup; the limit
+		// stops a daemon that never answers from holding the pump.
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		return d.cli.ContainerExecResize(rctx, execID.ID,
 			container.ResizeOptions{Width: cols, Height: rows})
 	}
 	exit = func() (int, error) {
@@ -345,22 +350,53 @@ func (d *Client) ExecTTY(
 			_, _ = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
 		}
 	}
-	return &ttyConn{Reader: att.Reader, conn: att.Conn, hup: hup}, resize, exit, nil
+	// shorter than the pump's wait after a failed write
+	ended := func() bool {
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+		defer stop()
+		for {
+			insp, err := d.cli.ContainerExecInspect(ctx, execID.ID)
+			if err != nil || !insp.Running {
+				return err == nil
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return &ttyConn{Reader: att.Reader, conn: att.Conn, hup: hup, ended: ended}, resize, exit, nil
 }
 
 // ttyConn reads through the attach's buffered reader (the pid line came off
-// it) and hangs the shell up on Close.
+// it) and hangs the shell up on Close, once: the pump and finish both close.
 type ttyConn struct {
 	io.Reader
-	conn io.WriteCloser
-	hup  func()
+	conn  io.WriteCloser
+	hup   func()
+	ended func() bool // the exec is over
+	once  sync.Once
+	err   error // Close's
+}
+
+// Read gives io.EOF for a shell that has ended however the line said so (the
+// daemon resets one it closes with keys unread): any other error is a lost line.
+func (t *ttyConn) Read(b []byte) (int, error) {
+	n, err := t.Reader.Read(b)
+	if err != nil && err != io.EOF && !errors.Is(err, net.ErrClosed) && t.ended() {
+		err = io.EOF
+	}
+	return n, err
 }
 
 func (t *ttyConn) Write(b []byte) (int, error) { return t.conn.Write(b) }
 func (t *ttyConn) Close() error {
-	err := t.conn.Close()
-	t.hup()
-	return err
+	t.once.Do(func() {
+		t.err = t.conn.Close()
+		t.hup()
+	})
+	return t.err
 }
 
 // readPid takes the wrapper's first line, the shell's pid in the container.
