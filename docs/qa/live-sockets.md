@@ -56,9 +56,8 @@ Each step says what to do, then what you should see.
 
 10. **STACKR_LIVE=sse.** Open a tab, then restart the panel with
     `STACKR_LIVE=sse` in its environment.
-    See: the tab reloads once after a few failed reconnects. After the
-    reload there are no `/-/live` sockets in the Network tab; streams use
-    plain EventSource. A new tab has no `/-/live` socket at all.
+    See: after a few failed reconnects the tab goes on with plain
+    EventSource, without a reload. A new tab has no `/-/live` socket at all.
 
 11. **Laptop sleep.** Suspend the laptop for a few minutes with a canvas
     open, then wake it.
