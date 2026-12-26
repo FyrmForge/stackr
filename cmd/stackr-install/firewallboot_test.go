@@ -203,6 +203,7 @@ func TestFirewallUnit(t *testing.T) {
 func TestFirewallUnitDropsOldRoutesOnWorkersOnly(t *testing.T) {
 	lines := []string{
 		"PartOf=docker.service\n",
+		"Wants=stackr-worker.service\n", // "stop docker" stops the worker too, "start docker" alone would not bring it back
 		"ExecStartPre=-/bin/sh -c 'iptables -w 5 -t nat -F STACKR-VIP'\n",
 		"WantedBy=multi-user.target docker.service\n",
 	}
