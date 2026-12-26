@@ -424,9 +424,18 @@ func TestSettleRestoredCancelsOnlyWhatStartsThings(t *testing.T) {
 		kindPGUpgrade, kindPGRollback, kindPGExt, kindUpgrade, kindRestoreInstance, kindPromoteRestore,
 		kindFailover, kindImageWatch, kindOrgApply, kindServerApply, kindVolumeToDisk, kindDiskCheck,
 		kindObserveMove, kindMovePanelDB, kindWorkerRollout, kindBackup, kindNodeBackup,
-		kindVolumeWipe, kindRestore, kindBucketRestore, kindBucketSync,
+		kindVolumeWipe, kindRestore, kindBucketRestore, kindBucketSync, kindDiskAdopt, kindDiskForget,
 	} {
 		cancelled[k] = true
+	}
+	kept := map[jobs.Kind]bool{}
+	for _, k := range []jobs.Kind{
+		kindStop, kindDelete, kindStackTeardown, kindVolumeDelete, kindRemoveNode, kindForgetNode,
+		kindOrphans, kindCleanup, kindRegistryClean, kindMoveArchiveExpiry, kindShareReconcile,
+		kindDiskAdd, kindDiskAddDevice, kindDiskGrow, kindDiskQuarantine, kindOrgPlan, kindServerPlan,
+		kindPanelBackup, kindMoveEnv, kindConnectorRemoval, kindConnectorInstall, kindConnectorUpgrade,
+	} {
+		kept[k] = true
 	}
 	w.orch.SetUpgradeHeld(true) // the queue stands still
 	queued := map[jobs.Kind]string{}
@@ -437,6 +446,9 @@ func TestSettleRestoredCancelsOnlyWhatStartsThings(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
 	w.orch.settleRestored(ctx)
 	for k, id := range queued {
+		if cancelled[k] == kept[k] {
+			t.Errorf("%s: decide whether the first boot after a restore cancels it, then name it in exactly one list here", k)
+		}
 		j, err := w.st.Jobs.Get(ctx, id)
 		must(t, err)
 		if got := j.State == job.Cancelled; got != cancelled[k] {

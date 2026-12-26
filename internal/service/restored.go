@@ -57,6 +57,7 @@ var cancelledOnRestore = slices.Concat(startKinds, []string{
 	string(kindDiskCheck), string(kindVolumeToDisk), string(kindObserveMove), string(kindMovePanelDB),
 	string(kindUpgrade), string(kindWorkerRollout), string(kindBackup), string(kindNodeBackup),
 	string(kindVolumeWipe), string(kindRestore), string(kindBucketRestore), string(kindBucketSync),
+	string(kindDiskAdopt), string(kindDiskForget), // pressed again they resume
 })
 
 // restoredNote closes the panel backup an archive was taken by.
