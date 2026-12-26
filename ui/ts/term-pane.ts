@@ -27,8 +27,7 @@ class TermPane extends HTMLElement {
   private ticketed = false;
   private ticket: string | null = null;
   private dialed = false;
-  // xterm never loaded: a ticketed pane gives up after 20 s (400 x 50 ms)
-  private loadTicks = 0;
+  private loadTicks = 0; // xterm never loaded: a ticketed pane gives up after 20 s (400 x 50 ms)
   private failed = false;
   private retry: number | undefined;
 
