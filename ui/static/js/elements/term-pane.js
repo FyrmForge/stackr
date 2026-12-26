@@ -57,6 +57,8 @@ class TermPane extends HTMLElement {
                 ws.send(b.subarray(i, i + 32768));
         };
         const flush = () => {
+            if (held && size > 1 << 20)
+                term.write("\r\n[paste too big, nothing was sent]\r\n");
             held?.forEach(send);
             held = null;
         };

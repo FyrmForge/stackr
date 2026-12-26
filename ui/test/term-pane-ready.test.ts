@@ -33,11 +33,14 @@ g.WebSocket = class {
 };
 
 let type: (d: string) => void;
+let shown = "";
 g.Terminal = class {
   cols = 80;
   rows = 24;
   open() {}
-  write() {}
+  write(d: string) {
+    shown += d;
+  }
   loadAddon() {}
   onData(f: (d: string) => void) {
     type = f;
@@ -87,7 +90,8 @@ test("a big paste goes in 32 KiB frames", () => {
   assert.deepEqual(keys().map((s: string) => s.length), [32768, 32768, 4464]);
 });
 
-test("over 1 MiB of held input is dropped whole, not in part", () => {
+test("over 1 MiB of held input is dropped whole, not in part, and the pane says so", () => {
+  shown = "";
   connect();
   up();
   type("echo one\n");
@@ -95,6 +99,7 @@ test("over 1 MiB of held input is dropped whole, not in part", () => {
   type("rm the tail\n");
   ready();
   assert.deepEqual(keys(), []);
+  assert.match(shown, /paste too big, nothing was sent/);
   type("d");
   assert.deepEqual(keys(), ["d"]);
 });
