@@ -43,15 +43,18 @@ func WithPassword(ctx context.Context, pw string) context.Context {
 }
 
 // checkNodeShellOn is the password a save needs to turn the node shell on from
-// off. A server file is approved already, and off or on already needs nothing.
-// An API key cannot switch it on, and a panel save proves the admin's password.
+// off. A server file never turns it on, a panel save proves the admin's
+// password, and an API key cannot turn it on. Off or on already needs nothing.
 func (o *Orchestrator) checkNodeShellOn(ctx context.Context, raw string) error {
-	if !nodeShellOn(raw) || ctx.Value(serverFileKey{}) != nil {
+	if !nodeShellOn(raw) {
 		return nil
 	}
 	was, err := o.settings.Get(ctx, "node_shell")
 	if err != nil || nodeShellOn(was) {
 		return err
+	}
+	if ctx.Value(serverFileKey{}) != nil {
+		return errs.Invalidf("node_shell", "A server file cannot switch node shells on. Do it in the panel.")
 	}
 	user, key := store.ActorFrom(ctx)
 	switch {

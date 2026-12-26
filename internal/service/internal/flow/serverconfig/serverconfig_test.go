@@ -1135,31 +1135,51 @@ func TestTrustedProxiesCloudflareKeyword(t *testing.T) {
 	}
 }
 
-// node_shell from a server file: turning it on is a change with an impact
-// line, so it waits for an approval, whether the value was never set or false.
-// Turning it off applies by itself, and a value already on is no change.
-func TestNodeShellNeedsApproval(t *testing.T) {
-	const impact = "admins can open a root shell on every node"
+// A file never switches the node shell on: the plan is blocked, so it cannot
+// be approved. Off, and true while on, are plain changes or no change.
+func TestNodeShellFileCannotSwitchOn(t *testing.T) {
+	const block = "settings.node_shell: A server file cannot switch node shells on. Do it in the panel."
 	for name, mut := range map[string]func(*serverconfig.Live){
 		"never set":    func(*serverconfig.Live) {},
 		"set to false": func(l *serverconfig.Live) { l.Settings["node_shell"] = "false" },
 	} {
 		p := diff(t, "settings:\n  node_shell: true\n", mut)
-		if len(p.Changes) != 1 || p.Changes[0].Field != "node_shell" || p.Changes[0].Impact != impact {
-			t.Errorf("%s: changes = %+v", name, p.Changes)
-		}
-		if p.AutoOK() {
-			t.Errorf("%s: an on switch applies by itself", name)
+		if len(p.Blockers) != 1 || p.Blockers[0] != block || len(p.Changes) != 0 {
+			t.Errorf("%s: blockers = %q, changes = %+v", name, p.Blockers, p.Changes)
 		}
 	}
 
 	p := diff(t, "settings:\n  node_shell: false\n", func(l *serverconfig.Live) { l.Settings["node_shell"] = "true" })
-	if len(p.Changes) != 1 || p.Changes[0].Impact != "" || !p.AutoOK() {
+	if len(p.Changes) != 1 || len(p.Blockers) != 0 || !p.AutoOK() {
 		t.Errorf("off: plan = %+v", p)
 	}
 
 	p = diff(t, "settings:\n  node_shell: true\n", func(l *serverconfig.Live) { l.Settings["node_shell"] = "true" })
-	if len(p.Changes) != 0 {
+	if len(p.Changes) != 0 || len(p.Blockers) != 0 {
 		t.Errorf("already on: plan = %+v", p)
+	}
+}
+
+// A panel with the node shell on exports it, and that file plans clean where
+// the switch is on and is blocked where it is off.
+func TestNodeShellExportRoundTrip(t *testing.T) {
+	l := live()
+	l.Settings["node_shell"] = "true"
+	out, err := serverconfig.Export(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "node_shell: true") {
+		t.Fatalf("export does not write node_shell: true:\n%s", out)
+	}
+	f, err := serverconfig.Parse(out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if p := serverconfig.Diff(f, l); p.Blocked() || len(p.Changes) != 0 {
+		t.Errorf("on: plan = %+v", p)
+	}
+	if p := serverconfig.Diff(f, live()); len(p.Blockers) != 1 || len(p.Changes) != 0 {
+		t.Errorf("off: plan = %+v", p)
 	}
 }

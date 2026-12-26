@@ -100,3 +100,22 @@ func TestSettingNodeShellOnNeedsThePanel(t *testing.T) {
 		t.Errorf("PUT node_shell false with a key = %d %s", code, out)
 	}
 }
+
+// A server file cannot switch the node shell on, even when an admin key plans
+// and approves it: the plan is blocked, the approve refuses it, and the switch
+// stays off.
+func TestServerFileNodeShellOnRefusedThroughAPI(t *testing.T) {
+	w := newWorld(t)
+	code, out := w.do(t, w.admin, "POST", "/admin/config/plan-file", `{"file":"version: 1\nsettings:\n  node_shell: true\n"}`)
+	var plan struct{ ID string }
+	if err := json.Unmarshal([]byte(out), &plan); code != 200 || err != nil || plan.ID == "" {
+		t.Fatalf("plan-file = %d %s (%v)", code, out, err)
+	}
+	code, out = w.do(t, w.admin, "POST", "/admin/config/plans/"+plan.ID+"/approve", "")
+	if code < 400 || !strings.Contains(out, "A server file cannot switch node shells on. Do it in the panel.") {
+		t.Errorf("approve = %d %s, want the node shell refusal", code, out)
+	}
+	if _, out := w.do(t, w.admin, "GET", "/admin/settings/node_shell", ""); !strings.Contains(out, `"false"`) {
+		t.Errorf("node_shell = %s, want false", out)
+	}
+}

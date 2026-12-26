@@ -206,14 +206,15 @@ func TestNodeShellOffSurvivesFailedRow(t *testing.T) {
 }
 
 // Switching the node shell on from off needs the admin's password from the
-// panel. A server file is trusted, an API key is refused, no actor is refused,
-// and off stays free. A refused save writes nothing, not even its other keys.
+// panel. A server file and an API key are refused, no actor is refused, and
+// off stays free, by key or file. A refused save writes nothing, not even its
+// other keys.
 func TestNodeShellOnNeedsPassword(t *testing.T) {
 	t.Parallel()
 	bg := context.Background()
-	fileOn := func(t *testing.T, w *world, adm *Principal) {
+	panelOn := func(t *testing.T, w *world, adm *Principal) {
 		t.Helper()
-		must(t, w.orch.SetSetting(withServerFile(WithActor(bg, adm.User.ID, "k-1")), "node_shell", "true"))
+		must(t, w.orch.SetSetting(WithPassword(WithActor(bg, adm.User.ID, ""), adminPW), "node_shell", "true"))
 	}
 	cases := []struct {
 		name   string
@@ -243,13 +244,16 @@ func TestNodeShellOnNeedsPassword(t *testing.T) {
 		{name: "right password", ctx: func(adm *Principal) context.Context {
 			return WithPassword(WithActor(bg, adm.User.ID, ""), adminPW)
 		}, value: "true", stored: "true", on: 1},
-		{name: "server file, no password", ctx: func(adm *Principal) context.Context {
+		{name: "server file refused", ctx: func(adm *Principal) context.Context {
 			return withServerFile(WithActor(bg, adm.User.ID, "k-1"))
-		}, value: "true", stored: "true", on: 1},
-		{name: "off stays free", before: fileOn, ctx: func(adm *Principal) context.Context {
+		}, value: "true", field: "node_shell", stored: "false"},
+		{name: "server file off stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
+			return withServerFile(WithActor(bg, adm.User.ID, "k-1"))
+		}, value: "false", stored: "false", on: 2},
+		{name: "off stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
 			return WithActor(bg, adm.User.ID, "")
 		}, value: "false", stored: "false", on: 2},
-		{name: "already on stays free", before: fileOn, ctx: func(adm *Principal) context.Context {
+		{name: "already on stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
 			return WithActor(bg, adm.User.ID, "")
 		}, value: "true", stored: "true", on: 1},
 	}

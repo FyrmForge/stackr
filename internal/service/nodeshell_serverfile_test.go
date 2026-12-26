@@ -8,9 +8,9 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
-// An approved server file switches the node shell on in the approver's name,
-// key included, and the row says it came from the file.
-func TestServerFileSwitchesNodeShellAsTheApprover(t *testing.T) {
+// A server file cannot switch the node shell on, whoever approves it: the plan
+// is blocked at the plan, so the approve refuses it and the switch stays off.
+func TestServerFileCannotSwitchNodeShellOn(t *testing.T) {
 	ctx := context.Background()
 	r := newFileRig(t)
 	uid := r.env.User(t, "adm@x.test", true)
@@ -18,21 +18,44 @@ func TestServerFileSwitchesNodeShellAsTheApprover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := p.KeyID
 	pl, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nsettings:\n  node_shell: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true, ApproverID: uid, ApproverKeyID: key}); err != nil {
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true, ApproverID: uid, ApproverKeyID: p.KeyID}); err == nil ||
+		!strings.Contains(err.Error(), "A server file cannot switch node shells on. Do it in the panel.") {
+		t.Fatalf("approve = %v, want the node shell refusal", err)
+	}
+	if v, _, _ := r.env.Store.Settings.Get(ctx, "node_shell"); v == "true" {
+		t.Errorf("node_shell = %q after a refused file, want off", v)
+	}
+}
+
+// A file may switch the node shell off, and a file that says true while it is
+// on plans no change to it.
+func TestServerFileSwitchesNodeShellOff(t *testing.T) {
+	ctx := context.Background()
+	r := newFileRig(t)
+	if err := r.env.Store.Settings.Set(ctx, "node_shell", "true"); err != nil {
 		t.Fatal(err)
 	}
-	r.applied(t, pl.ID)
-	es, err := r.env.Orch.SecurityLog(ctx, service.SecurityFilter{Action: "node.shell_setting"})
+	keep, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nsettings:\n  node_shell: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(es) != 1 || es[0].Detail != "on, server file" || es[0].ActorID != uid || es[0].KeyID != key {
-		t.Errorf("rows = %+v, want on, server file by %s with key %s", es, uid, key)
+	if keep.Status == "error" || strings.Contains(keep.Plan, "node_shell") {
+		t.Errorf("true while on: status %s, plan %s; want no change", keep.Status, keep.Plan)
+	}
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nsettings:\n  node_shell: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+	if v, _, _ := r.env.Store.Settings.Get(ctx, "node_shell"); v != "false" {
+		t.Errorf("node_shell = %q, want false", v)
 	}
 }
 
