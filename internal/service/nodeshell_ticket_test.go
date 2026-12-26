@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -58,7 +59,6 @@ func shellRefusedRows(t *testing.T, w *world) int {
 
 // Each refusal is its own typed reason and writes one node.shell_refused row
 // that names the reason and the node, and nothing is started.
-// Fails first: NodeShellTicket and ShellRefusal do not exist yet (compile error).
 func TestNodeShellTicketRefusals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,7 +71,6 @@ func TestNodeShellTicketRefusals(t *testing.T) {
 	}{
 		{"setting off", func(t *testing.T, w *world) { must(t, w.orch.settings.Set(ctx, "node_shell", "false")) }, adminPW, ShellOff, "setting off, w1"},
 		{"node offline", func(t *testing.T, w *world) { setStatus(t, w.orch, "w1", node.StatusOffline) }, adminPW, ShellOffline, "node offline, w1"},
-		{"wrong password", func(t *testing.T, w *world) {}, "wrong", ShellPassword, "password, w1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -95,7 +94,8 @@ func TestNodeShellTicketRefusals(t *testing.T) {
 	}
 }
 
-// A wrong password is a field error on the form, and also a refusal row.
+// A wrong password is a field error on the form and one password.refused row,
+// with no second row about the node shell.
 func TestNodeShellTicketWrongPasswordIsAFormError(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
@@ -106,10 +106,12 @@ func TestNodeShellTicketWrongPasswordIsAFormError(t *testing.T) {
 	if n := events(t, w, securitylog.PasswordRefused); len(n) != 1 {
 		t.Errorf("password.refused rows = %d, want 1", len(n))
 	}
+	if n := shellRefusedRows(t, w); n != 0 {
+		t.Errorf("node.shell_refused rows = %d, want 0", n)
+	}
 }
 
 // A key, or no session, is refused before anything is read or written.
-// Fails first: NodeShellTicket does not exist yet (compile error).
 func TestNodeShellTicketNeedsASession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,7 +137,6 @@ func TestNodeShellTicketNeedsASession(t *testing.T) {
 // The admin's own password, admin grant or a reset within 24 hours holds the
 // shell. 25 hours ago, or another user, does not. Real verbs for the "now"
 // rows; hand made rows for the old ones and other users.
-// Fails first: NodeShellTicket does not exist yet (compile error).
 func TestNodeShellCoolingOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -210,7 +211,6 @@ func TestNodeShellCoolingOff(t *testing.T) {
 }
 
 // A failed read of the log refuses: the shell fails closed.
-// Fails first: NodeShellTicket does not exist yet (compile error).
 func TestNodeShellCoolingOffFailedReadRefuses(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
@@ -221,37 +221,32 @@ func TestNodeShellCoolingOffFailedReadRefuses(t *testing.T) {
 	}
 }
 
-// Every wrong try writes one row. A limited window writes one row, at its
-// first refusal, and none for the tries after it.
-// Fails first: ShellLimited and the First flag do not exist yet (compile error).
+// Every wrong try writes one password.refused row, a limited window one more,
+// and neither writes a node.shell_refused row.
 func TestNodeShellWrongPasswordRowsAndLimit(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
 	ctx := context.Background()
 	for i := range 5 {
-		if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", "wrong", pwMeta); !refusedAs(err, ShellPassword) {
-			t.Fatalf("try %d: err = %v, want password", i+1, err)
+		if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", "wrong", pwMeta); err == nil || limited(err) {
+			t.Fatalf("try %d: err = %v, want a wrong password", i+1, err)
 		}
-	}
-	if n := shellRefusedRows(t, w); n != 5 {
-		t.Fatalf("rows after 5 wrong tries = %d, want 5", n)
-	}
-	if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); !refusedAs(err, ShellLimited) {
-		t.Fatalf("right password in a limited window: err = %v, want limited", err)
 	}
 	for range 3 {
-		if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); !refusedAs(err, ShellLimited) {
-			t.Fatalf("err = %v, want limited", err)
+		if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); !limited(err) {
+			t.Fatalf("right password in a limited window: err = %v, want limited", err)
 		}
 	}
-	if n := shellRefusedRows(t, w); n != 6 {
-		t.Errorf("rows = %d, want 6 (five wrong, one for the window)", n)
+	if n := len(events(t, w, securitylog.PasswordRefused)); n != 6 {
+		t.Errorf("password.refused rows = %d, want 6 (five wrong, one for the window)", n)
+	}
+	if n := shellRefusedRows(t, w); n != 0 {
+		t.Errorf("node.shell_refused rows = %d, want 0", n)
 	}
 }
 
 // The ticket is random, opaque in the store, and a session keeps at most
 // three unused tickets: the fourth drops the oldest.
-// Fails first: NodeShellTicket and takeTicket do not exist yet (compile error).
 func TestNodeShellTicketIssue(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
@@ -282,7 +277,6 @@ func TestNodeShellTicketIssue(t *testing.T) {
 
 // A ticket works once, for its own session, user and node. A presented ticket
 // that does not match is refused and burnt.
-// Fails first: takeTicket does not exist yet (compile error).
 func TestNodeShellTicketTake(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -319,7 +313,6 @@ func TestNodeShellTicketTake(t *testing.T) {
 }
 
 // A ticket is good for 30 seconds only.
-// Fails first: issueTicket and takeTicket do not exist yet (compile error).
 func TestNodeShellTicketExpires(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -340,7 +333,6 @@ func TestNodeShellTicketExpires(t *testing.T) {
 }
 
 // Two sockets race for one ticket: exactly one wins.
-// Fails first: takeTicket does not exist yet (compile error).
 func TestNodeShellTicketRace(t *testing.T) {
 	t.Parallel()
 	var o Orchestrator
@@ -403,7 +395,6 @@ func TestNodeShellAdminGrantIsLogged(t *testing.T) {
 
 // NodeShellState and NodeShellTicket refuse for the same reason. The state
 // read writes no row and hands out no ticket.
-// Fails first: NodeShellState does not exist yet (compile error).
 func TestNodeShellTicketStateAgrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -455,7 +446,6 @@ func TestNodeShellTicketStateAgrees(t *testing.T) {
 
 // An admin who was disabled and enabled again is held for a day, with the
 // right password.
-// Fails first: no enable row was written, so the shell was not held.
 func TestNodeShellHeldAfterDisableThenEnable(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
@@ -472,8 +462,6 @@ func TestNodeShellHeldAfterDisableThenEnable(t *testing.T) {
 }
 
 // Enabling an account that is already on writes no row and holds nothing.
-// Fails first: this is the no-op case of the rule, it passes today unless
-// the row is written unconditionally; kept as the guard for that rule.
 func TestEnableOfActiveAdminWritesNoHold(t *testing.T) {
 	t.Parallel()
 	w, by := shellWorld(t)
@@ -484,5 +472,47 @@ func TestEnableOfActiveAdminWritesNoHold(t *testing.T) {
 	}
 	if _, err := w.orch.NodeShellTicket(ctx, by, "sess-1", "w1", adminPW, pwMeta); err != nil {
 		t.Fatalf("ticket after a no-op enable: %v", err)
+	}
+}
+
+// The hold says when it ends, counted from the newest row that holds, as a
+// duration so no time zone is needed.
+func TestNodeShellHoldSaysWhenItEnds(t *testing.T) {
+	t.Parallel()
+	const lead = "Held for 24 hours after a password, admin or account change. Opens "
+	type row struct {
+		action, detail string
+		ago            time.Duration
+	}
+	for _, c := range []struct {
+		name string
+		rows []row
+		want string
+	}{
+		{"hours", []row{{securitylog.PasswordSet, "", 19 * time.Hour}}, "in 5 hours."},
+		{"rounded up to hours", []row{{securitylog.PasswordSet, "", 22*time.Hour + 30*time.Minute}}, "in 2 hours."},
+		{"just under an hour", []row{{securitylog.PasswordSet, "", 23*time.Hour + 30*time.Second}}, "in 1 hour."},
+		{"minutes", []row{{securitylog.PasswordSet, "", 23*time.Hour + 30*time.Minute}}, "in 30 minutes."},
+		{"the last minute", []row{{securitylog.PasswordSet, "", 24*time.Hour - 40*time.Second}}, "in 1 minute."},
+		{"the newest row counts", []row{
+			{securitylog.PasswordSet, "", 20 * time.Hour},
+			{securitylog.UserEnable, "", 2 * time.Hour},
+			{securitylog.UserAdmin, adminRemoved, time.Hour},
+		}, "in 22 hours."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellWorld(t)
+			for i, r := range c.rows { // security_events is append only, so old rows go in by hand
+				_, err := w.orch.db.Exec(`INSERT INTO security_events (id, at, action, target_kind, target_id, detail) VALUES (?, ?, ?, 'user', ?, ?)`,
+					fmt.Sprint("r", i), time.Now().Add(-r.ago), r.action, by.User.ID, r.detail)
+				must(t, err)
+			}
+			st, err := w.orch.NodeShellState(context.Background(), by.User.ID, "w1")
+			must(t, err)
+			if st.Reason != ShellCoolingOff || st.Err.Error() != lead+c.want {
+				t.Errorf("state = %q %v, want %q", st.Reason, st.Err, lead+c.want)
+			}
+		})
 	}
 }

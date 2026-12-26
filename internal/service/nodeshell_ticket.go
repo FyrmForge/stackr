@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -31,8 +32,6 @@ const (
 	ShellCoolingOff = "cooling off"
 	ShellOffline    = "node offline"
 	ShellTooOld     = "node too old"
-	ShellPassword   = "password"
-	ShellLimited    = "too many tries"
 )
 
 // ShellRefusal is a refused node shell. Err is what the user reads.
@@ -125,32 +124,49 @@ func (o *Orchestrator) takeTicket(ticket, sessionID, userID, nodeID string) erro
 	return nil
 }
 
-// shellCoolingOff is true when the user's password was set, changed or reset,
-// the user was made admin, or the account was turned back on, within the last
-// 24 hours. A removed admin and a disable do not hold. An error means the log
-// could not be read; the caller fails closed.
-func (o *Orchestrator) shellCoolingOff(ctx context.Context, userID string) (bool, error) {
+// shellCoolingOff is when the user's hold ends: 24 hours after the newest row
+// saying the password was set, changed or reset, the user was made admin, or
+// the account was turned back on. Zero is no hold. A removed admin and a
+// disable do not hold. An error means the log could not be read; the caller
+// fails closed.
+func (o *Orchestrator) shellCoolingOff(ctx context.Context, userID string) (time.Time, error) {
 	since := time.Now().Add(-shellCoolOff)
 	log := securitylog.New(o.store.SecurityEvents)
+	var ends time.Time
 	for _, action := range []string{securitylog.PasswordSet, securitylog.PasswordChange, securitylog.PasswordReset, securitylog.UserAdmin, securitylog.UserEnable} {
 		rows, err := log.List(ctx, store.SecurityFilter{Action: action, TargetKind: "user", TargetID: userID, Since: since})
 		if err != nil {
-			return false, err
+			return time.Time{}, err
 		}
 		for _, r := range rows {
 			if r.Action == securitylog.UserAdmin && r.Detail != adminGranted {
 				continue
 			}
-			return true, nil
+			if e := r.At.Add(shellCoolOff); e.After(ends) {
+				ends = e
+			}
 		}
 	}
-	return false, nil
+	return ends, nil
+}
+
+// holdText says how long a hold of d still lasts, rounded up.
+func holdText(d time.Duration) string {
+	n, unit := int((d+time.Minute-1)/time.Minute), "minute"
+	if n >= 60 {
+		n, unit = (n+59)/60, "hour"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("Held for 24 hours after a password, admin or account change. Opens in %d %s.", n, unit)
 }
 
 // shellRow writes one node shell row about nodeID for by. A caller that hangs
-// up does not get out of its row.
+// up does not get out of its row, and a held database does not hold the caller.
 func (o *Orchestrator) shellRow(ctx context.Context, action string, by *Principal, nodeID, detail string, meta RequestMeta) error {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.shellLive.timing().db)
+	defer cancel()
 	return o.store.Tx(ctx, func(tx store.Tx) error {
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: action, ActorID: by.User.ID, KeyID: by.KeyID,
@@ -180,12 +196,12 @@ func (o *Orchestrator) shellRefusal(ctx context.Context, userID, nodeID string) 
 	if !nodeShellOn(on) {
 		return ShellRefusal{Reason: ShellOff, Err: errs.Conflict{Msg: "Node shells are off."}}, nil
 	}
-	held, err := o.shellCoolingOff(ctx, userID)
+	ends, err := o.shellCoolingOff(ctx, userID)
 	if err != nil {
 		return ShellRefusal{}, err
 	}
-	if held {
-		return ShellRefusal{Reason: ShellCoolingOff, Err: errs.Conflict{Msg: "Password or admin rights changed today. Try again tomorrow."}}, nil
+	if left := time.Until(ends); left > 0 {
+		return ShellRefusal{Reason: ShellCoolingOff, Err: errs.Conflict{Msg: holdText(left)}}, nil
 	}
 	var down *NodeDownError
 	if err := o.nodeUp(ctx, nodeID); errors.As(err, &down) {
@@ -200,11 +216,9 @@ func (o *Orchestrator) shellRefusal(ctx context.Context, userID, nodeID string) 
 }
 
 // NodeShellState is what the Shell tab says about a node before anyone types
-// a password: Reason is "" when the Open shell button may show. It writes nothing.
+// a password: Reason is "" when the Open shell button may show. It writes
+// nothing; the caller has already found the node.
 func (o *Orchestrator) NodeShellState(ctx context.Context, userID, nodeID string) (ShellRefusal, error) {
-	if _, err := o.store.Nodes.Get(ctx, nodeID); err != nil {
-		return ShellRefusal{}, err
-	}
 	return o.shellRefusal(ctx, userID, nodeID)
 }
 
@@ -226,19 +240,9 @@ func (o *Orchestrator) NodeShellTicket(ctx context.Context, by *Principal, sessi
 	if r.Reason != "" {
 		return "", o.refuse(ctx, by, nodeID, n.Name, r.Reason, meta, r.Err)
 	}
+	// a wrong password writes its own password.refused row
 	if err := o.checkPassword(ctx, by.User.ID, password, "node shell", meta); err != nil {
-		var pr passwordRefusal
-		if !errors.As(err, &pr) {
-			return "", err
-		}
-		if !pr.Limited {
-			return "", o.refuse(ctx, by, nodeID, n.Name, ShellPassword, meta, err)
-		}
-		// a limited window writes one row, at its first refusal
-		if !pr.First {
-			return "", ShellRefusal{Reason: ShellLimited, Err: err}
-		}
-		return "", o.refuse(ctx, by, nodeID, n.Name, ShellLimited, meta, err)
+		return "", err
 	}
 	return o.issueTicket(sessionID, by.User.ID, nodeID)
 }

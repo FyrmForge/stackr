@@ -66,7 +66,6 @@ func rawPost(t *testing.T, s *webtest.Site, session, token, path string, form ur
 
 // The Shell tab at rest shows the Open shell button, the hint and no terminal.
 // The Shell button sits in the node list only while the switch is on.
-// Fails first: the shell tab and route do not exist yet (no such tab in the drawer).
 func TestNodeShellTabAtRest(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -104,7 +103,6 @@ func TestNodeShellTabAtRest(t *testing.T) {
 }
 
 // An offline node says so and offers no Open shell button.
-// Fails first: the status row does not exist yet.
 func TestNodeShellTabOffline(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -125,7 +123,6 @@ func TestNodeShellTabOffline(t *testing.T) {
 }
 
 // The POST without the CSRF token is refused, and the row GET answers the row alone.
-// Fails first: the route does not exist yet.
 func TestNodeShellPostNeedsCSRF(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -144,7 +141,6 @@ func TestNodeShellPostNeedsCSRF(t *testing.T) {
 // A wrong password is a 422 with the field error in the dialog, and no terminal.
 // The right password answers a terminal with a ticket, no query in its url,
 // and a no-store header.
-// Fails first: the POST route does not exist yet.
 func TestNodeShellOpen(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -174,7 +170,6 @@ func TestNodeShellOpen(t *testing.T) {
 
 // A refusal while a shell is open must not touch the terminal: the answer
 // carries no terminal slot, so the page keeps the running one.
-// Fails first: the POST route does not exist yet.
 func TestNodeShellRefusalKeepsTerminal(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -188,7 +183,6 @@ func TestNodeShellRefusalKeepsTerminal(t *testing.T) {
 
 // Owners and bearer keys get no shell: 403 for the owner, 401 for a key,
 // on the tab and on the POST.
-// Fails first: the routes do not exist yet.
 func TestNodeShellRefusesOwnerAndKeys(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -216,7 +210,6 @@ func TestNodeShellRefusesOwnerAndKeys(t *testing.T) {
 }
 
 // Neither the password nor the ticket reaches the log output.
-// Fails first: the POST route does not exist yet.
 func TestNodeShellSecretsStayOutOfLogs(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
@@ -472,7 +465,6 @@ func shellHelpers(t *testing.T, s *webtest.Site) int {
 
 // Origin, cookie and verb are checked before the upgrade: a refused origin is
 // an HTTP 403 and no socket.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRefusedBeforeUpgrade(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -495,7 +487,6 @@ func TestNodeShellSocketRefusedBeforeUpgrade(t *testing.T) {
 }
 
 // A bearer key is a 401 and the owner a 403, as on the tab and the POST.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRefusesKeysAndOwner(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -517,7 +508,6 @@ func TestNodeShellSocketRefusesKeysAndOwner(t *testing.T) {
 }
 
 // The socket answers no gzip: a refusal carries no Content-Encoding.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketNotGzipped(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -540,7 +530,6 @@ func TestNodeShellSocketNotGzipped(t *testing.T) {
 
 // A right ticket opens the shell: bytes go both ways, one open row and one
 // close row, and the ticket is in no log output.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketPumpsBytes(t *testing.T) {
 	var buf syncBuf // the pump logs from its own goroutines
 	prev := slog.Default()
@@ -582,7 +571,6 @@ func TestNodeShellSocketPumpsBytes(t *testing.T) {
 
 // A bad, used or another node's ticket: an exit frame with the reason after
 // the upgrade, and a refused row.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketBadTickets(t *testing.T) {
 	const why = "This shell link has expired. Open it again."
 	s := shellSite(t)
@@ -637,7 +625,6 @@ func TestNodeShellSocketBadTickets(t *testing.T) {
 }
 
 // No first frame within 5 seconds ends the socket with a reason.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketNoFirstFrame(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -655,7 +642,6 @@ func TestNodeShellSocketNoFirstFrame(t *testing.T) {
 
 // Demoted after the upgrade, before the open frame: an exit frame with the
 // revoked reason, and no shell, helper or row.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketDemotedBeforeOpen(t *testing.T) {
 	s := shellSite(t)
 	uid, root := shellAdminUser(t, s)
@@ -682,7 +668,6 @@ func TestNodeShellSocketDemotedBeforeOpen(t *testing.T) {
 
 // Demoted while open: the exit frame says revoked, the helper is gone and the
 // close row pairs the open row.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketRevokedWhileOpen(t *testing.T) {
 	s := shellSite(t)
 	uid, root := shellAdminUser(t, s)
@@ -711,7 +696,6 @@ func TestNodeShellSocketRevokedWhileOpen(t *testing.T) {
 }
 
 // Switching node shells off closes an open shell with its own reason.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketSettingOff(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -732,7 +716,6 @@ func TestNodeShellSocketSettingOff(t *testing.T) {
 }
 
 // A start that fails inside Docker shows one plain sentence, never its text.
-// Fails first: the terminal route does not exist yet (404).
 func TestNodeShellSocketUnknownErrorIsPlain(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -754,7 +737,6 @@ func TestNodeShellSocketUnknownErrorIsPlain(t *testing.T) {
 
 // The switch goes off between the first check and the open row: the second
 // check refuses, so the shell writes its open row, a close row and a refused row.
-// Fails first: the second check writes the close row with no refused row.
 func TestNodeShellSwitchOffAfterFirstCheck(t *testing.T) {
 	s := shellSite(t)
 	root := shellAdmin(t, s)
@@ -777,12 +759,11 @@ func TestNodeShellSwitchOffAfterFirstCheck(t *testing.T) {
 	}
 	waitRows(t, s, "node.shell_open", 1)
 	waitRows(t, s, "node.shell_close", 1)
-	waitRows(t, s, "node.shell_refused", 1)
+	waitRows(t, s, "node.shell_refused", 0) // the close row carries the reason
 }
 
 // A session that ends after the open row, with no change signal, is caught by
 // the recheck before any exec: ExecTTY is never called and the exit says revoked.
-// Fails first: none, the recheck is the guard (cut it with -overlay to see it fail).
 func TestNodeShellSessionEndsWithoutSignal(t *testing.T) {
 	s := shellSite(t)
 	uid, root := shellAdminUser(t, s)

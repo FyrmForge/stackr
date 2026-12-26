@@ -2,9 +2,9 @@ package service
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,8 +20,8 @@ var pwMeta = RequestMeta{IP: "203.0.113.7", UserAgent: "curl/8"}
 
 // limited reports whether err is the limiter's refusal.
 func limited(err error) bool {
-	var r passwordRefusal
-	return errors.As(err, &r) && r.Limited
+	bad, ok := errs.IsInvalid(err)
+	return ok && strings.HasPrefix(bad.Msg, "Too many tries.")
 }
 
 // Six wrong tries lock the prompts for the user. The sixth uses the right
@@ -234,7 +234,6 @@ func TestPasswordRefusedRowSurvivesAHangUp(t *testing.T) {
 
 // Bad change-password tries in one panel session do not lock another session
 // or the recovery key prompt; only the same session is held.
-// Fails first: every change-password try shared the user's window.
 func TestChangePasswordLimitIsPerSession(t *testing.T) {
 	t.Parallel()
 	w, adm := secWorld(t)
@@ -256,7 +255,6 @@ func TestChangePasswordLimitIsPerSession(t *testing.T) {
 
 // The API passes no session, so every key of a user shares one change
 // password bucket: five bad tries over two keys block a third key.
-// Fails first: the same bucket also held session a's prompt, not only the keys.
 func TestChangePasswordAPIKeysShareOneBucket(t *testing.T) {
 	t.Parallel()
 	w, adm := secWorld(t)
@@ -277,7 +275,6 @@ func TestChangePasswordAPIKeysShareOneBucket(t *testing.T) {
 }
 
 // Bad recovery key tries do not lock change password for the session.
-// Fails first: both prompts shared the user's window.
 func TestBadRecoveryTriesDoNotBlockChangePassword(t *testing.T) {
 	t.Parallel()
 	w, adm := secWorld(t)
@@ -292,7 +289,6 @@ func TestBadRecoveryTriesDoNotBlockChangePassword(t *testing.T) {
 
 // A window that ended leaves the map when a new window starts, so the map
 // holds the users with a live window and nothing else.
-// Fails first: the expired entry stayed in the map.
 func TestPasswordExpiredWindowsAreDropped(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -307,7 +303,6 @@ func TestPasswordExpiredWindowsAreDropped(t *testing.T) {
 }
 
 // The password change row names the address and the agent of the request.
-// Fails first: the row had neither.
 func TestPasswordSetAndChangeRowsKeepAddress(t *testing.T) {
 	t.Parallel()
 	w, adm := secWorld(t)

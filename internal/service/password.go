@@ -21,18 +21,6 @@ const (
 	passwordWindow = 15 * time.Minute
 )
 
-// passwordRefusal is a refused password prompt. It is an errs.Invalid on the
-// prompt's field, so each form shows it where a wrong password shows. Limited
-// marks a window that no hash check reached; First marks its first refusal.
-type passwordRefusal struct {
-	bad     errs.Invalid
-	Limited bool
-	First   bool
-}
-
-func (e passwordRefusal) Error() string { return e.bad.Error() }
-func (e passwordRefusal) Unwrap() error { return e.bad }
-
 type pwWindow struct {
 	n      int
 	reset  time.Time
@@ -96,9 +84,10 @@ func (o *Orchestrator) guardPassword(ctx context.Context, userID, prompt, field 
 
 // guardPasswordKey runs check for one prompt. It takes a slot on limit first,
 // so a limited key is refused with no check at all. The rows name userID. A
-// wrong password (check's error is an Invalid on field) keeps its slot and is
-// logged. Any other outcome gives the slot back, so a right password, a
-// database error and a weak new password cost nothing.
+// refusal is an errs.Invalid on field, so each form shows it where a wrong
+// password shows. A wrong password (check's error is an Invalid on field) keeps
+// its slot and is logged. Any other outcome gives the slot back, so a right
+// password, a database error and a weak new password cost nothing.
 func (o *Orchestrator) guardPasswordKey(ctx context.Context, limit, userID, prompt, field string, meta RequestMeta, check func() error) error {
 	ok, reset, first := o.passwords.take(limit)
 	if !ok {
@@ -110,16 +99,12 @@ func (o *Orchestrator) guardPasswordKey(ctx context.Context, limit, userID, prom
 		if wait == 1 {
 			unit = "minute"
 		}
-		return passwordRefusal{
-			bad:     errs.Invalid{Field: field, Msg: fmt.Sprintf("Too many tries. Try again in %d %s.", wait, unit)},
-			Limited: true,
-			First:   first,
-		}
+		return errs.Invalid{Field: field, Msg: fmt.Sprintf("Too many tries. Try again in %d %s.", wait, unit)}
 	}
 	err := check()
 	if bad, isBad := errs.IsInvalid(err); isBad && bad.Field == field {
 		o.logPassword(ctx, userID, prompt, meta)
-		return passwordRefusal{bad: bad}
+		return bad
 	}
 	o.passwords.give(limit, reset)
 	return err
@@ -135,9 +120,10 @@ func (o *Orchestrator) checkPassword(ctx context.Context, userID, password, prom
 
 // logPassword writes one password.refused row for the actor in ctx. A failed
 // write is logged and the refusal still stands. A caller that hangs up does
-// not get out of its row.
+// not get out of its row; a held database does not hold the prompt.
 func (o *Orchestrator) logPassword(ctx context.Context, userID, detail string, meta RequestMeta) {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.shellLive.timing().db)
+	defer cancel()
 	by, key := store.ActorFrom(ctx)
 	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		return audit(tx).Append(ctx, securitylog.Event{

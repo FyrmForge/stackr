@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // shellDockerWorld is shellWorld with w1's Docker answered by the fake, as a
@@ -100,7 +103,6 @@ func (b *blockingConn) Close() error {
 
 // Each step of the open, in the order the design gives it: the helper, the
 // opened row, the shell with the exact command.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellOpensTheHelperAndTheShell(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -137,7 +139,6 @@ func TestNodeShellOpensTheHelperAndTheShell(t *testing.T) {
 }
 
 // A failed Run removes the helper by name and writes one refused row, no open.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellRunFailsRemovesByName(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -157,9 +158,8 @@ func TestNodeShellRunFailsRemovesByName(t *testing.T) {
 	}
 }
 
-// A failed ExecTTY writes the refused row and the close row that pairs the
-// open row, and removes the helper.
-// Fails first: NodeShell does not exist yet (compile error).
+// A failed ExecTTY is told by the close row that pairs the open row, with no
+// third row, and removes the helper.
 func TestNodeShellExecFailsPairsTheRows(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -168,8 +168,8 @@ func TestNodeShellExecFailsPairsTheRows(t *testing.T) {
 	if !refusedAs(err, ShellStartFailed) {
 		t.Fatalf("err = %v, want reason %q", err, ShellStartFailed)
 	}
-	if n := shellRefusedRows(t, w); n != 1 {
-		t.Errorf("refused rows = %d, want 1", n)
+	if n := shellRefusedRows(t, w); n != 0 {
+		t.Errorf("refused rows = %d, want 0 after the open", n)
 	}
 	if n := closeRows(t, w, "start failed"); n != 1 {
 		t.Errorf("close rows = %d, want 1", n)
@@ -180,7 +180,6 @@ func TestNodeShellExecFailsPairsTheRows(t *testing.T) {
 }
 
 // The opened row cannot be written: the helper goes and no shell starts.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellOpenedRowMustWrite(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -201,7 +200,6 @@ func TestNodeShellOpenedRowMustWrite(t *testing.T) {
 }
 
 // Finish twice removes once, writes one close row and answers the same code.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellFinishTwice(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -222,7 +220,6 @@ func TestNodeShellFinishTwice(t *testing.T) {
 
 // A worker whose image is gone forgets the cache, pulls once more and opens.
 // The progress line shows only when a pull really runs.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellImageGoneOnWorkerPullsOnce(t *testing.T) {
 	t.Parallel()
 	var hookWorld atomic.Pointer[world] // the hook runs once the world exists
@@ -259,7 +256,6 @@ func TestNodeShellImageGoneOnWorkerPullsOnce(t *testing.T) {
 
 // The controller runs its own image: no registry, no pull, even when the
 // registry is down.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellControllerNoPull(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t, installPanel())
@@ -283,7 +279,6 @@ func TestNodeShellControllerNoPull(t *testing.T) {
 
 // A panel that is not installed (source build, fake host) runs the fixed dev
 // image with no pull.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellFakeHostDevImage(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -299,7 +294,6 @@ func TestNodeShellFakeHostDevImage(t *testing.T) {
 }
 
 // Switching the setting off ends an open shell on the next tick.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellSettingOffClosesWhileOpen(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
@@ -318,7 +312,6 @@ func TestNodeShellSettingOffClosesWhileOpen(t *testing.T) {
 }
 
 // A close nobody answers is finished by the service after the grace.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellFinishesAnUnansweredClose(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: 20 * time.Millisecond}))
@@ -339,7 +332,6 @@ func TestNodeShellFinishesAnUnansweredClose(t *testing.T) {
 }
 
 // The cap ends a shell at its time, reason max time.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellMaxTime(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: time.Hour, max: 20 * time.Millisecond, grace: time.Hour}))
@@ -357,10 +349,9 @@ func TestNodeShellMaxTime(t *testing.T) {
 }
 
 // While open the panel touches the helper's heartbeat; after Finish it does not.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellHeartbeatStopsAtFinish(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 5 * time.Millisecond, check: time.Hour, max: time.Hour, grace: time.Hour}))
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 100 * time.Millisecond, check: time.Hour, max: time.Hour, grace: time.Hour}))
 	touches := func() int {
 		n := 0
 		for _, c := range w.fake.Calls() {
@@ -380,79 +371,73 @@ func TestNodeShellHeartbeatStopsAtFinish(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	sess.Finish("test")
-	time.Sleep(50 * time.Millisecond) // one touch may already be on its way
-	after := touches()
-	time.Sleep(50 * time.Millisecond)
-	if touches() != after {
-		t.Errorf("touches went from %d to %d after Finish", after, touches())
+	before := touches()
+	time.Sleep(350 * time.Millisecond)        // three beats
+	if after := touches(); after > before+1 { // one may already be on its way
+		t.Errorf("touches went from %d to %d after Finish", before, after)
 	}
 }
 
-// A second open on the node leaves a shell that is still starting alone.
-// Fails first: NodeShell does not exist yet (compile error).
-func TestNodeShellSecondOpenLeavesTheFirst(t *testing.T) {
+// An open sweeps the node first: stopped and unknown helpers go, a shell that
+// is still starting stays, and so does a container without the node-shell role.
+func TestNodeShellOpenSweepsFirst(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
-	w.orch.shellLive.Store("first", true)
-	w.fake.Containers = append(w.fake.Containers, docker.Container{ID: "c-first", Name: "stackr-shell-first", State: "running",
-		Labels: map[string]string{installspec.LabelRole: "node-shell", docker.LabelSystem: "node-shell", "stackr.shell-id": "first"}})
-	sess, err := openShell(t, w, by, "w1", nil, nil)
-	must(t, err)
-	defer sess.Finish("test")
-	if n := callCount(w, "StopRemove", "c-first"); n != 0 {
-		t.Errorf("the starting shell was removed %d times", n)
-	}
-}
-
-// The sweep removes stopped and unknown helpers, and never a container that
-// lacks the node-shell role.
-// Fails first: NodeShell does not exist yet (compile error).
-func TestNodeShellSweepRemovesLeftovers(t *testing.T) {
-	t.Parallel()
-	w, _ := shellDockerWorld(t)
 	shell := func(id, state string) docker.Container {
 		return docker.Container{ID: "c-" + id, Name: "stackr-shell-" + id, State: state,
 			Labels: map[string]string{installspec.LabelRole: "node-shell", docker.LabelSystem: "node-shell", "stackr.shell-id": id}}
 	}
+	w.orch.shellLive.Store("first", true)
 	w.fake.Containers = []docker.Container{
 		shell("old", "exited"),
 		shell("unknown", "running"),
+		shell("first", "running"),
 		{ID: "c-tile", Name: "tile", State: "running", Labels: map[string]string{tile.LabelTile: "t1"}},
 	}
-	w.orch.sweepShells(context.Background(), "w1")
-	if callCount(w, "StopRemove", "c-old") != 1 || callCount(w, "StopRemove", "c-unknown") != 1 {
-		t.Errorf("leftovers not removed: %v", w.fake.Calls())
-	}
-	if callCount(w, "StopRemove", "c-tile") != 0 {
-		t.Error("a container without the node-shell role was removed")
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	defer sess.Finish("test")
+	for id, want := range map[string]int{"c-old": 1, "c-unknown": 1, "c-first": 0, "c-tile": 0} {
+		if n := callCount(w, "StopRemove", id); n != want {
+			t.Errorf("removals of %s = %d, want %d", id, n, want)
+		}
 	}
 }
 
 // Boot writes the close row for every open shell the log has no close for,
-// from the log alone, with no Docker call.
-// Fails first: NodeShell does not exist yet (compile error).
+// however old, from the log alone.
 func TestNodeShellBootReconcile(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t)
+	w, by := shellWorld(t)
 	ctx := context.Background()
 	must(t, w.orch.shellRow(ctx, securitylog.NodeShellOpen, by, "w1", "lost1, w1", pwMeta))
 	must(t, w.orch.shellRow(ctx, securitylog.NodeShellOpen, by, "w1", "done2, w1", pwMeta))
 	must(t, w.orch.shellRow(ctx, securitylog.NodeShellClose, by, "w1", "done2, 1m0s, exit 0, client left, w1", pwMeta))
-	before := len(w.fake.Calls())
-	must(t, w.orch.reconcileShells(ctx))
-	if len(w.fake.Calls()) != before {
-		t.Error("boot reconcile made a Docker call")
+	// security_events is append only, so the old row goes in by hand
+	_, err := w.orch.db.Exec(`INSERT INTO security_events (id, at, action, target_kind, target_id, detail) VALUES ('old-row', ?, ?, 'node', 'w1', 'old3, w1')`,
+		time.Now().Add(-20*time.Hour), securitylog.NodeShellOpen)
+	must(t, err)
+	dir := w.orch.cfg.DataDir
+	must(t, w.orch.Close())
+	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
+		WithDocker(dockerfake.New()), WithVIP(vipStub{}), WithHostInterfaces(func() []worker.Iface { return nil }),
+		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+	must(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	es, err := o.SecurityLog(ctx, SecurityFilter{Action: securitylog.NodeShellClose})
+	must(t, err)
+	got := map[string]string{}
+	for _, e := range es {
+		id, rest, _ := strings.Cut(e.Detail, ", ")
+		got[id] = rest
 	}
-	if n := closeRows(t, w, "lost1, "); n != 1 || !strings.Contains(events(t, w, securitylog.NodeShellClose)[0].Detail, "exit unknown, panel restart") {
-		t.Errorf("no panel restart close row for lost1")
-	}
-	if n := closeRows(t, w, "done2, "); n != 1 {
-		t.Errorf("close rows for done2 = %d, want its one row only", n)
+	if len(es) != 3 || !strings.Contains(got["lost1"], "exit unknown, panel restart") ||
+		!strings.HasPrefix(got["old3"], "at most 20h") || !strings.Contains(got["done2"], "client left") {
+		t.Errorf("close rows = %+v", es)
 	}
 }
 
 // A recheck that refuses leaves no helper and a paired log.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellRecheckRefusedLeavesNothing(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -474,14 +459,13 @@ func TestNodeShellRecheckRefusedLeavesNothing(t *testing.T) {
 }
 
 // Panel stop ends the shell: the close row says panel restart, the helper goes.
-// Fails first: shellRun does not exist yet (compile error).
 func TestNodeShellPanelStopWritesTheCloseRow(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
 	client, server := net.Pipe()
 	defer func() { _ = server.Close() }()
 	s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "p1", name: "stackr-shell-p1",
-		start: time.Now(), conn: client, exit: func() (int, error) { return 0, nil },
+		start: time.Now(), conn: &hangUp{ReadWriteCloser: client}, exit: func() (int, error) { return 0, nil },
 		closed: make(chan string, 1), done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -494,31 +478,9 @@ func TestNodeShellPanelStopWritesTheCloseRow(t *testing.T) {
 	}
 }
 
-// A hang up that never returns does not hold Finish or the helper's removal.
-// Fails first: shellRun.Finish does not remove before the close (behaviour, not compile).
-func TestNodeShellFinishRemovesWhileCloseBlocks(t *testing.T) {
-	t.Parallel()
-	w, by := shellDockerWorld(t)
-	conn := &blockingConn{onClose: func() {}, entered: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(func() { close(conn.release) })
-	s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "b1", name: "stackr-shell-b1",
-		start: time.Now(), conn: conn, exit: func() (int, error) { return 0, nil },
-		closed: make(chan string, 1), done: make(chan struct{})}
-	finished := make(chan struct{})
-	go func() { s.Finish("revoked"); close(finished) }()
-	select {
-	case <-finished:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Finish waited on the hang up")
-	}
-	if callCount(w, "StopRemove", "stackr-shell-b1") != 1 || closeRows(t, w, "revoked") != 1 {
-		t.Error("the helper was not removed and the close row not written")
-	}
-}
-
 // The exit code is read only when the shell ended by itself, and never waits
-// more than 2 seconds on a dead exec. The helper goes in every case.
-// Fails first: shellRun.Finish reads the exit for every reason (behaviour).
+// more than 2 seconds on a dead exec; no code then means the line dropped. The
+// helper goes in every case.
 func TestNodeShellFinishExitRead(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -529,9 +491,9 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 		maxWait      time.Duration
 		read         bool
 	}{
-		{"exit blocks, ended by itself", ShellExited, func() (int, error) { select {} }, 1, "exit unknown", 3 * time.Second, true},
+		{"exit blocks, ended by itself", ShellExited, func() (int, error) { select {} }, 1, "exit unknown, line lost", 3 * time.Second, true},
 		{"exit blocks, revoked", "revoked", func() (int, error) { select {} }, 1, "exit unknown", time.Second, false},
-		{"exit unreadable, ended by itself", ShellExited, func() (int, error) { return 0, errors.New("gone") }, 1, "exit unknown", time.Second, true},
+		{"exit unreadable, ended by itself", ShellExited, func() (int, error) { return 0, errors.New("gone") }, 1, "exit unknown, line lost", time.Second, true},
 		{"exit readable, ended by itself", ShellExited, func() (int, error) { return 5, nil }, 5, "exit 5", time.Second, true},
 		{"exit readable, revoked", "revoked", func() (int, error) { return 5, nil }, 1, "exit unknown", time.Second, false},
 	}
@@ -543,7 +505,7 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 			client, server := net.Pipe()
 			t.Cleanup(func() { _ = server.Close() })
 			s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "e1", name: "stackr-shell-e1",
-				start: time.Now(), conn: client, exit: func() (int, error) { read.Store(true); return c.exit() },
+				start: time.Now(), conn: &hangUp{ReadWriteCloser: client}, exit: func() (int, error) { read.Store(true); return c.exit() },
 				closed: make(chan string, 1), done: make(chan struct{})}
 			began := time.Now()
 			code := s.Finish(c.reason)
@@ -562,7 +524,6 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 
 // A ctx cancelled inside the recheck (the client leaves) leaves no helper, and
 // the opened row is paired with a close row, no refused row, no session.
-// Fails first: NodeShell does not cut the shell off a cancelled ctx (behaviour).
 func TestNodeShellCancelInRecheckLeavesNothing(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)
@@ -583,7 +544,6 @@ func TestNodeShellCancelInRecheckLeavesNothing(t *testing.T) {
 
 // A cancelled ctx during the run is the client leaving, whether or not the
 // helper ran.
-// Fails first: NodeShell reports start failed for a cancelled run (behaviour).
 func TestNodeShellCancelledRunIsClientLeft(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -600,7 +560,6 @@ func TestNodeShellCancelledRunIsClientLeft(t *testing.T) {
 }
 
 // A pull cut short by the client leaves nothing and writes a refused row.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellClientLeavesDuringPull(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t, installPanel())
@@ -620,7 +579,6 @@ func TestNodeShellClientLeavesDuringPull(t *testing.T) {
 
 // Regression: an org owner who aims the tile terminal or logs at the helper
 // (by id or name) is refused. Change nothing in the tile code.
-// Fails first: NodeShell does not exist yet (compile error).
 func TestNodeShellTileCannotReachTheHelper(t *testing.T) {
 	t.Parallel()
 	w, _ := shellDockerWorld(t)
@@ -659,7 +617,6 @@ func TestNodeShellHeldAfterTheTicket(t *testing.T) {
 // The pump closes the socket before Finish, and a hang up that stalls on the
 // Docker line must not hold the helper's removal: Close returns at once and
 // Finish removes the helper.
-// Fails first: Close waits on the hang up (the socket is not wrapped yet).
 func TestNodeShellHangUpDoesNotHoldTheRemoval(t *testing.T) {
 	t.Parallel()
 	w, by := shellDockerWorld(t)

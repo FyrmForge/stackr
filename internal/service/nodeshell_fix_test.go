@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,13 +18,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
-	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // shellFake is w1's daemon with the calls a test wants to steer.
@@ -31,8 +30,9 @@ type shellFake struct {
 	*dockerfake.Fake
 	list   func(context.Context) error
 	run    func(context.Context) error
-	remove func()
+	remove func() error
 	pull   func()
+	exec   func(context.Context) error
 	tty    func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error)
 }
 
@@ -56,7 +56,10 @@ func (f *shellFake) Run(ctx context.Context, s docker.ContainerSpec) (string, er
 
 func (f *shellFake) StopRemove(ctx context.Context, id string) error {
 	if f.remove != nil {
-		f.remove()
+		if err := f.remove(); err != nil {
+			_ = f.Fake.StopRemove(ctx, id) // the call still shows in Calls
+			return err
+		}
 	}
 	return f.Fake.StopRemove(ctx, id)
 }
@@ -66,6 +69,15 @@ func (f *shellFake) Pull(ctx context.Context, ref, auth string, out io.Writer) e
 		f.pull()
 	}
 	return f.Fake.Pull(ctx, ref, auth, out)
+}
+
+func (f *shellFake) Exec(ctx context.Context, id string, cmd []string) (string, error) {
+	if f.exec != nil {
+		if err := f.exec(ctx); err != nil {
+			return "", err
+		}
+	}
+	return f.Fake.Exec(ctx, id, cmd)
 }
 
 func (f *shellFake) ExecTTY(ctx context.Context, id string, cmd []string) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
@@ -132,8 +144,8 @@ func TestNodeShellChecksAgainAfterRecheck(t *testing.T) {
 			if n := callCount(w, "StopRemove", "stackr-shell-"); n != 1 {
 				t.Errorf("removals = %d, want 1", n)
 			}
-			if _, open, closed := rows(t, w); open != 1 || closed != 1 || closeRows(t, w, c.reason) != 1 {
-				t.Errorf("open = %d, close = %d; want one of each with %q", open, closed, c.reason)
+			if refused, open, closed := rows(t, w); refused != 0 || open != 1 || closed != 1 || closeRows(t, w, c.reason) != 1 {
+				t.Errorf("rows = %d refused, %d open, %d close; want open and close with %q", refused, open, closed, c.reason)
 			}
 		})
 	}
@@ -152,9 +164,9 @@ func TestNodeShellSilentDocker(t *testing.T) {
 	t.Parallel()
 	hang := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 	pace := shellPace{beat: time.Hour, check: time.Hour, max: time.Hour, grace: time.Hour,
-		sweep: 50 * time.Millisecond, start: 50 * time.Millisecond, attach: 50 * time.Millisecond}
-	// within fails the test rather than hanging it
-	within := func(t *testing.T, open func() (*NodeShellSession, error)) (*NodeShellSession, error) {
+		sweep: 500 * time.Millisecond, start: 500 * time.Millisecond, attach: 500 * time.Millisecond}
+	// inTime is within for an open
+	inTime := func(t *testing.T, open func() (*NodeShellSession, error)) (*NodeShellSession, error) {
 		t.Helper()
 		type res struct {
 			s   *NodeShellSession
@@ -179,11 +191,11 @@ func TestNodeShellSilentDocker(t *testing.T) {
 		t.Parallel()
 		w, by, _ := setup(t)
 		w.fake.TTYHang = true
-		_, err := within(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
+		_, err := inTime(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
 		if !refusedAs(err, ShellStartFailed) {
 			t.Fatalf("err = %v, want %q", err, ShellStartFailed)
 		}
-		if r, o, c := rows(t, w); r != 1 || o != 1 || c != 1 || callCount(w, "StopRemove", "stackr-shell-") != 1 {
+		if r, o, c := rows(t, w); r != 0 || o != 1 || c != 1 || callCount(w, "StopRemove", "stackr-shell-") != 1 {
 			t.Errorf("rows = %d refused, %d open, %d close", r, o, c)
 		}
 	})
@@ -199,7 +211,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 			<-release
 			return late, nil, nil, nil
 		}
-		_, err := within(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
+		_, err := inTime(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
 		close(release)
 		if !refusedAs(err, ShellStartFailed) {
 			t.Fatalf("err = %v, want %q", err, ShellStartFailed)
@@ -209,7 +221,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Error("the late conn was not closed")
 		}
-		if r, o, c := rows(t, w); r != 1 || o != 1 || c != 1 || callCount(w, "StopRemove", "stackr-shell-") != 1 {
+		if r, o, c := rows(t, w); r != 0 || o != 1 || c != 1 || callCount(w, "StopRemove", "stackr-shell-") != 1 {
 			t.Errorf("rows = %d refused, %d open, %d close", r, o, c)
 		}
 	})
@@ -222,7 +234,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 			cancel()
 			return nil, nil, nil, hang(c)
 		}
-		_, err := within(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, ctx, nil) })
+		_, err := inTime(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, ctx, nil) })
 		if err == nil {
 			t.Fatal("a session for a client that left")
 		}
@@ -235,7 +247,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 		t.Parallel()
 		w, by, f := setup(t)
 		f.run = hang
-		_, err := within(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
+		_, err := inTime(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
 		if !refusedAs(err, ShellStartFailed) {
 			t.Fatalf("err = %v, want %q", err, ShellStartFailed)
 		}
@@ -245,7 +257,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 		t.Parallel()
 		w, by, f := setup(t)
 		f.list = hang
-		sess, err := within(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
+		sess, err := inTime(t, func() (*NodeShellSession, error) { return openCtx(t, w, by, context.Background(), nil) })
 		must(t, err)
 		sess.Finish("test")
 	})
@@ -255,7 +267,7 @@ func TestNodeShellSilentDocker(t *testing.T) {
 // switch check must go on.
 func TestNodeShellWatchesWhileTheDatabaseIsHeld(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 5 * time.Millisecond, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: 100 * time.Millisecond, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	held, release := make(chan struct{}), make(chan struct{})
@@ -285,6 +297,295 @@ func TestNodeShellWatchesWhileTheDatabaseIsHeld(t *testing.T) {
 	sess.Finish("test")
 }
 
+// within fails the test, rather than hanging it, when f does not return.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal(what + " never returned")
+	}
+}
+
+// holdMain keeps the main database connection, as a panel backup does.
+func holdMain(t *testing.T, w *world) (release func()) {
+	t.Helper()
+	held, let := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- w.orch.store.Tx(context.Background(), func(store.Tx) error { close(held); <-let; return nil })
+	}()
+	<-held
+	release = sync.OnceFunc(func() { close(let); must(t, <-done) })
+	t.Cleanup(release)
+	return release
+}
+
+// A close row that cannot be written does not hold Finish, and boot writes it.
+func TestNodeShellFinishDoesNotWaitForTheDatabase(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t, withShellPace(shellPace{db: 500 * time.Millisecond}))
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	release := holdMain(t, w)
+	within(t, "Finish", func() { sess.Finish("test") })
+	release()
+	if n := len(events(t, w, securitylog.NodeShellClose)); n != 0 {
+		t.Fatalf("close rows = %d, want the write to have timed out", n)
+	}
+	must(t, w.orch.reconcileShells(context.Background()))
+	if n := len(events(t, w, securitylog.NodeShellClose)); n != 1 {
+		t.Errorf("close rows after boot = %d, want 1", n)
+	}
+}
+
+// The password row has the same bound.
+func TestPasswordRowDoesNotWaitForTheDatabase(t *testing.T) {
+	t.Parallel()
+	w, by := shellWorld(t, withShellPace(shellPace{db: 100 * time.Millisecond}))
+	holdMain(t, w)
+	within(t, "logPassword", func() { w.orch.logPassword(context.Background(), by.User.ID, "test", pwMeta) })
+}
+
+// A settings read that hangs is a failed read: two of them end the shell.
+func TestNodeShellStuckSettingsRead(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t, withShellPace(shellPace{beat: time.Hour, check: 5 * time.Millisecond, max: time.Hour, grace: time.Hour, db: 500 * time.Millisecond}))
+	tx, err := w.orch.readDB.Beginx() // the one read connection
+	must(t, err)
+	release := sync.OnceFunc(func() { _ = tx.Rollback() })
+	t.Cleanup(release)
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	defer sess.Finish("test")
+	select {
+	case r := <-sess.Closed:
+		if r != ShellUnreadable {
+			t.Errorf("closed = %q, want %q", r, ShellUnreadable)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shell stayed open on a stuck read")
+	}
+	release()
+}
+
+// The sweep bounds itself, whoever calls it.
+func TestNodeShellSweepBoundsItself(t *testing.T) {
+	t.Parallel()
+	w, _ := shellDockerWorld(t, withShellPace(shellPace{sweep: 50 * time.Millisecond}))
+	steer(w).list = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	within(t, "sweepShells", func() { w.orch.sweepShells(context.Background(), "w1") })
+}
+
+// Three heartbeats in a row that fail, or never return, end the shell: the
+// line to the node is dead. A good one starts the count again.
+func TestNodeShellDeadLine(t *testing.T) {
+	t.Parallel()
+	bad := errors.New("no route")
+	for _, c := range []struct {
+		name string
+		beat time.Duration
+		exec func(ctx context.Context, n int32) error
+		ends bool
+	}{
+		{"every touch fails", 20 * time.Millisecond, func(context.Context, int32) error { return bad }, true},
+		{"a touch never returns", 20 * time.Millisecond, func(ctx context.Context, _ int32) error { <-ctx.Done(); return ctx.Err() }, true},
+		// slow enough that a stalled test does not count a running touch
+		{"every third touch works", 200 * time.Millisecond, func(_ context.Context, n int32) error {
+			if n%3 == 0 {
+				return nil
+			}
+			return bad
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellDockerWorld(t, withShellPace(shellPace{beat: c.beat, check: time.Hour, max: time.Hour, grace: time.Hour}))
+			var n atomic.Int32
+			enough := make(chan struct{})
+			steer(w).exec = func(ctx context.Context) error {
+				i := n.Add(1)
+				if i == 8 {
+					close(enough)
+				}
+				return c.exec(ctx, i)
+			}
+			sess, err := openShell(t, w, by, "w1", nil, nil)
+			must(t, err)
+			defer sess.Finish("test")
+			if !c.ends {
+				select {
+				case r := <-sess.Closed:
+					t.Errorf("closed = %q after %d touches", r, n.Load())
+				case <-enough:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("touches = %d, want 8", n.Load())
+				}
+				return
+			}
+			select {
+			case r := <-sess.Closed:
+				if r != "node unreachable" {
+					t.Errorf("closed = %q, want node unreachable", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the shell stayed open on a dead line")
+			}
+		})
+	}
+}
+
+// panicConn is a socket whose hang up says it ran, then blows up.
+type panicConn struct {
+	net.Conn
+	hung chan struct{}
+}
+
+func (c panicConn) Close() error { close(c.hung); panic("boom") }
+
+// A panic in one of a shell's goroutines ends that shell with its close row,
+// never the panel.
+func TestNodeShellPanicEndsTheShellOnly(t *testing.T) {
+	t.Parallel()
+	boom := func(context.Context) error { panic("boom") }
+	tty := func(conn io.ReadWriteCloser, exit func() (int, error)) func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+		return func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+			return conn, nil, exit, nil
+		}
+	}
+	quiet := shellPace{beat: time.Hour, check: time.Hour, max: time.Hour, grace: time.Hour, retry: 20 * time.Millisecond}
+	open := func(t *testing.T, p shellPace) (*world, *Principal, *shellFake) {
+		w, by := shellDockerWorld(t, withShellPace(p))
+		return w, by, steer(w)
+	}
+
+	t.Run("attach", func(t *testing.T) {
+		t.Parallel()
+		w, by, f := open(t, quiet)
+		f.tty = func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+			panic("boom")
+		}
+		if _, err := openShell(t, w, by, "w1", nil, nil); !refusedAs(err, ShellStartFailed) {
+			t.Fatalf("err = %v, want %q", err, ShellStartFailed)
+		}
+		if n := closeRows(t, w, ShellStartFailed); n != 1 {
+			t.Errorf("close rows = %d, want 1", n)
+		}
+	})
+
+	t.Run("heartbeat", func(t *testing.T) {
+		t.Parallel()
+		p := quiet
+		p.beat = 200 * time.Millisecond // a starved touch must not count as three misses
+		w, by, f := open(t, p)
+		f.exec = boom
+		sess, err := openShell(t, w, by, "w1", nil, nil)
+		must(t, err)
+		select {
+		case r := <-sess.Closed:
+			if r != "panel error" {
+				t.Errorf("closed = %q, want panel error", r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the shell stayed open")
+		}
+		sess.Finish("late") // waits for the one in flight
+		if n := closeRows(t, w, "panel error"); n != 1 {
+			t.Errorf("close rows = %d, want 1", n)
+		}
+	})
+
+	t.Run("exit read and hang up", func(t *testing.T) {
+		t.Parallel()
+		w, by, f := open(t, quiet)
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+		hung := make(chan struct{})
+		f.tty = tty(panicConn{client, hung}, func() (int, error) { panic("boom") })
+		sess, err := openShell(t, w, by, "w1", nil, nil)
+		must(t, err)
+		within(t, "Finish", func() { sess.Finish(ShellExited) })
+		if n := closeRows(t, w, "exit unknown"); n != 1 {
+			t.Errorf("close rows = %d, want 1", n)
+		}
+		within(t, "the hang up", func() { <-hung }) // it runs on its own
+	})
+
+	t.Run("removal", func(t *testing.T) {
+		t.Parallel()
+		w, by, f := open(t, quiet)
+		sess, err := openShell(t, w, by, "w1", nil, nil)
+		must(t, err)
+		var done atomic.Bool
+		f.remove = func() error {
+			if !done.Swap(true) {
+				panic("boom")
+			}
+			return nil
+		}
+		sess.Finish("test")
+		if n := closeRows(t, w, "helper not removed"); n != 1 {
+			t.Errorf("close rows = %d, want 1", n)
+		}
+		waitCalls(t, w, "StopRemove", 1) // the retry
+	})
+
+	t.Run("watch", func(t *testing.T) {
+		t.Parallel()
+		w, by, _ := open(t, quiet)
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		s := &shellRun{o: w.orch, by: by, meta: pwMeta, nodeID: "w1", nodeName: "w1", id: "w1p", name: "stackr-shell-w1p",
+			start: time.Now(), conn: &hangUp{ReadWriteCloser: client}, exit: func() (int, error) { return 0, nil },
+			closed: make(chan string, 1), done: make(chan struct{})}
+		s.watch(context.Background(), shellPace{}) // a ticker with no interval panics
+		if n := closeRows(t, w, "panel error"); n != 1 {
+			t.Errorf("close rows = %d, want 1", n)
+		}
+	})
+
+	t.Run("sweep", func(t *testing.T) {
+		t.Parallel()
+		w, _, f := open(t, quiet)
+		f.list = boom
+		w.orch.sweepShells(context.Background(), "w1")
+	})
+}
+
+// A start cut short because the panel is stopping is not the client leaving.
+func TestNodeShellPanelStopDuringTheOpen(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"pull", "start"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellDockerWorld(t, installPanel())
+			ctx, cancel := context.WithCancel(context.Background())
+			stop := func() {
+				w.orch.stopOnce.Do(func() { // Close without losing the database
+					close(w.orch.stopNodes)
+					if w.orch.stopMesh != nil {
+						w.orch.stopMesh()
+					}
+				})
+				cancel()
+			}
+			f := steer(w)
+			if step == "pull" {
+				w.fake.PullFor = time.Minute
+				f.pull = stop
+			} else {
+				f.run = func(context.Context) error { stop(); return context.Canceled }
+			}
+			_, err := openCtx(t, w, by, ctx, nil)
+			if !refusedAs(err, ShellPanelRestart) {
+				t.Fatalf("err = %v, want %q", err, ShellPanelRestart)
+			}
+		})
+	}
+}
+
 // Close waits for a Finish in flight, so its row is written before the
 // database goes.
 func TestNodeShellCloseWaitsForFinish(t *testing.T) {
@@ -293,9 +594,10 @@ func TestNodeShellCloseWaitsForFinish(t *testing.T) {
 	f := steer(w)
 	entered := make(chan struct{})
 	var once sync.Once
-	f.remove = func() {
+	f.remove = func() error {
 		once.Do(func() { close(entered) })
 		time.Sleep(time.Second)
+		return nil
 	}
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
@@ -429,7 +731,7 @@ func TestNodeShellDurationIsTheShell(t *testing.T) {
 	f := steer(w)
 	slow := func() { time.Sleep(700 * time.Millisecond) }
 	f.run = func(context.Context) error { slow(); return nil }
-	f.remove = slow
+	f.remove = func() error { slow(); return nil }
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	sess.Finish("test")
@@ -496,8 +798,8 @@ func TestPasswordSlotIsNotRefundedAcrossWindows(t *testing.T) {
 // Only true and false save: anything else would read as off.
 func TestNodeShellSettingTakesTrueOrFalseOnly(t *testing.T) {
 	t.Parallel()
-	w, _ := secWorld(t)
-	ctx := withServerFile(context.Background()) // the one way on without a password
+	w, adm := secWorld(t)
+	ctx := WithPassword(WithActor(context.Background(), adm.User.ID, ""), adminPW)
 	for _, v := range []string{"TRUE", "True", "1", "t", " true", "false ", "0"} {
 		if err := w.orch.SetSetting(ctx, "node_shell", v); err == nil {
 			t.Errorf("SetSetting(%q) passed", v)
@@ -505,39 +807,6 @@ func TestNodeShellSettingTakesTrueOrFalseOnly(t *testing.T) {
 	}
 	for _, v := range []string{"true", "false", ""} {
 		must(t, w.orch.SetSetting(ctx, "node_shell", v))
-	}
-}
-
-// The wiring: an open sweeps the node first.
-func TestNodeShellOpenSweepsFirst(t *testing.T) {
-	t.Parallel()
-	w, by := shellDockerWorld(t)
-	w.fake.Containers = append(w.fake.Containers, docker.Container{ID: "c-left", Name: "stackr-shell-left", State: "running",
-		Labels: map[string]string{installspec.LabelRole: "node-shell", docker.LabelSystem: "node-shell", "stackr.shell-id": "left"}})
-	sess, err := openShell(t, w, by, "w1", nil, nil)
-	must(t, err)
-	defer sess.Finish("test")
-	if n := callCount(w, "StopRemove", "c-left"); n != 1 {
-		t.Errorf("leftover removals = %d, want 1", n)
-	}
-}
-
-// The wiring: boot closes what the last panel left open.
-func TestNodeShellBootClosesTheOpenRows(t *testing.T) {
-	t.Parallel()
-	w, by := shellWorld(t)
-	must(t, w.orch.shellRow(context.Background(), securitylog.NodeShellOpen, by, "w1", "lost1, w1", pwMeta))
-	dir := w.orch.cfg.DataDir
-	must(t, w.orch.Close())
-	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
-		WithDocker(dockerfake.New()), WithVIP(vipStub{}), WithHostInterfaces(func() []worker.Iface { return nil }),
-		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
-	must(t, err)
-	t.Cleanup(func() { _ = o.Close() })
-	es, err := o.SecurityLog(context.Background(), SecurityFilter{Action: securitylog.NodeShellClose})
-	must(t, err)
-	if len(es) != 1 || !strings.HasPrefix(es[0].Detail, "lost1, ") {
-		t.Errorf("close rows = %+v, want one for lost1", es)
 	}
 }
 
@@ -564,21 +833,33 @@ func TestNodeShellWorkerConnectSweeps(t *testing.T) {
 	}
 }
 
-// The wiring: a row is written for a caller that already hung up.
-func TestNodeShellRowSurvivesHangUp(t *testing.T) {
+// The helper gives up after 18 missed 5 second rounds in a row (90 seconds)
+// or after 5760 rounds (8 hours): the numbers in the loop that ships.
+func TestNodeShellHelperNumbers(t *testing.T) {
 	t.Parallel()
-	w, by := shellWorld(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	must(t, w.orch.shellRow(ctx, securitylog.NodeShellRefused, by, "w1", "x, w1", pwMeta))
-	if n := shellRefusedRows(t, w); n != 1 {
-		t.Errorf("rows = %d, want 1", n)
+	num := func(pattern string) time.Duration {
+		m := regexp.MustCompile(pattern).FindStringSubmatch(shellBeatLoop)
+		if m == nil {
+			t.Fatalf("no %q in the loop", pattern)
+		}
+		n, err := strconv.Atoi(m[1])
+		must(t, err)
+		return time.Duration(n)
+	}
+	round := num(`sleep (\d+);`) * time.Second
+	if got := num(`\$missed -lt (\d+) `) * round; got != 90*time.Second {
+		t.Errorf("gives up after %v without a touch, want 90s", got)
+	}
+	if got := num(`\$rounds -lt (\d+) `) * round; got != 8*time.Hour {
+		t.Errorf("caps at %v, want 8h", got)
+	}
+	if shellLife != 8*time.Hour {
+		t.Errorf("shellLife = %v, want 8h", shellLife)
 	}
 }
 
-// The helper gives up after 18 missed 5 second rounds in a row (90 seconds)
-// or after 5760 rounds (8 hours). The loop runs for real, with its numbers cut
-// down: 0.05 second rounds, 3 missed, 3 rounds for the cap.
+// The loop runs for real, with its numbers cut down: 0.05 second rounds, 3
+// missed, 3 rounds for the cap.
 func TestNodeShellHelperGivesUpAfter90Seconds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -647,9 +928,31 @@ func TestNodeShellRevokeIsNotClientLeft(t *testing.T) {
 	})
 }
 
+// removeFailsOnce makes the next helper removal fail, and only that one.
+func removeFailsOnce(f *shellFake) {
+	var done atomic.Bool
+	f.remove = func() error {
+		if done.Swap(true) {
+			return nil
+		}
+		return errors.New("busy")
+	}
+}
+
+// waitCalls waits for n calls of method on a shell helper.
+func waitCalls(t *testing.T, w *world, method string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for callCount(w, method, "stackr-shell-") < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s calls = %d, want %d", method, callCount(w, method, "stackr-shell-"), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // A helper that will not come off is tried again in the background, and the
-// close row says so until it is gone. A removal that works the first time
-// leaves the row as it is.
+// close row says so. A removal that works the first time leaves the row as it is.
 func TestNodeShellFinishRetriesARemoval(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -659,26 +962,19 @@ func TestNodeShellFinishRetriesARemoval(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			w, by := shellDockerWorld(t, withShellPace(shellPace{retry: 20 * time.Millisecond}))
+			f := steer(w)
 			sess, err := openShell(t, w, by, "w1", nil, nil)
 			must(t, err)
+			wantRows, want := 0, 1
 			if c.fail {
-				w.fake.Err = map[string]error{"StopRemove": errors.New("busy")}
-			}
-			sess.Finish("test")
-			wantRows, want := 0, 1 // a removal that fails once is tried again
-			if c.fail {
+				removeFailsOnce(f)
 				wantRows, want = 1, 2
 			}
+			sess.Finish("test")
 			if got := closeRows(t, w, "helper not removed"); got != wantRows {
 				t.Fatalf("close rows saying the helper is not removed = %d, want %d", got, wantRows)
 			}
-			if c.fail {
-				w.fake.Edit(func() { delete(w.fake.Err, "StopRemove") }) // the retry works
-			}
-			deadline := time.Now().Add(5 * time.Second)
-			for callCount(w, "StopRemove", "stackr-shell-") < want && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
+			waitCalls(t, w, "StopRemove", want)
 			time.Sleep(100 * time.Millisecond) // a further try would show here
 			if n := callCount(w, "StopRemove", "stackr-shell-"); n != want {
 				t.Errorf("removals = %d, want %d", n, want)
@@ -687,20 +983,18 @@ func TestNodeShellFinishRetriesARemoval(t *testing.T) {
 	}
 }
 
-// Boot closes an open row however old it is, and says the duration is at most
-// that long.
-func TestNodeShellReconcileClosesAnOldRow(t *testing.T) {
+// A shell that fails to start has its helper removed the same way: again, when
+// the first try fails.
+func TestNodeShellStartFailureRetriesARemoval(t *testing.T) {
 	t.Parallel()
-	w, _ := shellWorld(t)
-	ctx := context.Background()
-	// security_events is append only, so the old row goes in by hand
-	_, err := w.orch.db.Exec(`INSERT INTO security_events (id, at, action, target_kind, target_id, detail) VALUES ('old-row', ?, ?, 'node', 'w1', 'old2, w1')`,
-		time.Now().Add(-20*time.Hour), securitylog.NodeShellOpen)
+	w, by := shellDockerWorld(t, withShellPace(shellPace{retry: 20 * time.Millisecond}))
+	removeFailsOnce(steer(w))
+	_, err := w.orch.db.Exec(`CREATE TRIGGER no_open BEFORE INSERT ON security_events WHEN NEW.action = 'node.shell_open' BEGIN SELECT RAISE(ABORT, 'full'); END`)
 	must(t, err)
-	must(t, w.orch.reconcileShells(ctx))
-	if n := closeRows(t, w, "old2, at most 20h"); n != 1 {
-		t.Errorf("close rows for the 20 hour old row = %d, want 1: %+v", n, events(t, w, securitylog.NodeShellClose))
+	if _, err := openShell(t, w, by, "w1", nil, nil); !refusedAs(err, ShellLogFailed) {
+		t.Fatalf("err = %v, want %q", err, ShellLogFailed)
 	}
+	waitCalls(t, w, "StopRemove", 2)
 }
 
 // The checks can fail to read with the client still there: one refused row
