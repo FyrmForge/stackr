@@ -54,7 +54,7 @@ Once an address uses the proxy, stackr trusts Cloudflare's published address ran
 
 ### In the stack file
 
-Set `tile_ingress` on a tile's `domains:` entry, beside `dns:`. The value is `direct` or a name the domain's connection offers. Left out, it is the domain's default. Export writes the key only when it is set.
+Set `tile_ingress` on a tile's `domains:` entry, beside `dns:`. The value is `direct` or a name the domain's connection offers. Left out, it is the domain's default, except on an address that is already private: that one stays private until the file names a public value such as `direct`. Export writes the key only when it is set.
 
 ```yaml
 domains:

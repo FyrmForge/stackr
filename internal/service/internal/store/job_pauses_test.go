@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/jobpause"
@@ -112,5 +113,27 @@ func TestJobPruneKeepsCurrentPausedStep(t *testing.T) {
 	mustNil(t, err)
 	if len(got) != 2 {
 		t.Fatalf("prune candidates after release: %+v", got)
+	}
+}
+
+// Rows the panel keeps for good are no candidates: they would fill the oldest
+// batch and nothing else would ever be pruned.
+func TestJobPruneLeavesOutTheRowsKeptForGood(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := servicetest.Store(t)
+	before := t0.Add(-time.Hour)
+	for _, j := range []store.Job{
+		{ID: "restore", Kind: store.JobKindRestore, State: "done", FinishedAt: &before},
+		{ID: "refused", Kind: "deploy", State: "failed", Payload: `{"restores":["restore"]}`, FinishedAt: &before},
+		{ID: "ran", Kind: "deploy", State: "done", Payload: `{"restores":["restore"]}`, FinishedAt: &t0},
+	} {
+		j.CreatedAt = before
+		mustNil(t, s.Jobs.Create(ctx, j))
+	}
+	got, err := s.Jobs.ListFinishedBefore(ctx, t1, 1)
+	mustNil(t, err)
+	if len(got) != 1 || got[0].ID != "ran" {
+		t.Fatalf("prune candidates: %+v", got)
 	}
 }

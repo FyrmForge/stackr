@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -669,10 +670,15 @@ func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reu
 			}
 			// another tile's waiting deploy may be what loads our data: only a restore that ended badly counts
 			if tileID != "" && t.ID != tileID && !job.Terminal(j.State) {
+				var lookup error // unread is not fine: refuse this run
 				p.Restores = slices.DeleteFunc(p.Restores, func(id string) bool {
 					r, err := o.jobs.Get(ctx, id)
-					return err != nil || r.State != job.Failed && r.State != job.Cancelled
+					lookup = cmp.Or(lookup, err)
+					return r.State != job.Failed && r.State != job.Cancelled
 				})
+				if lookup != nil {
+					return lookup
+				}
 			}
 			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || o.share(ctx, envID, vols, tileID, t.ID)) {
 				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))

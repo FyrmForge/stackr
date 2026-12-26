@@ -230,7 +230,8 @@ templ groupPanel(g Grid, grp Group) {
 templ listRow(g Grid, col Col, group string, r Row, cell Cell) {
 	{{ refused := cellRefused(ctx, col, group, r.Name) }}
 	if !g.ReadOnly && (g.editing(col, group, r.Name) || refused != nil) {
-		<form data-hold class="vars-edit grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[11rem_minmax(0,1fr)_auto]" hx-post={ g.Action + "/preview" } hx-trigger="submit, change" hx-include={ heldSel } hx-target="#vars-editor" hx-swap="outerHTML">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form data-hold class="vars-edit grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[11rem_minmax(0,1fr)_auto]" method="post" action={ templ.SafeURL(g.Action + "/preview") } hx-post={ g.Action + "/preview" } hx-trigger="submit, change" hx-include={ heldSel } hx-target="#vars-editor" hx-swap="outerHTML">
 			<div class="min-w-0 col-span-2 sm:col-span-1">@nameOf(r)</div>
 			<div class="min-w-0">
 				@editInput(g, col, group, r, cell, refused)
@@ -273,7 +274,8 @@ templ nameOf(r Row) {
 templ cellView(g Grid, col Col, group string, r Row, cell Cell) {
 	{{ refused := cellRefused(ctx, col, group, r.Name) }}
 	if !g.ReadOnly && (g.editing(col, group, r.Name) || refused != nil) {
-		<form data-hold class="vars-edit flex flex-wrap items-center gap-1" hx-post={ g.Action + "/preview" } hx-trigger="submit, change" hx-include={ heldSel } hx-target="#vars-editor" hx-swap="outerHTML">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form data-hold class="vars-edit flex flex-wrap items-center gap-1" method="post" action={ templ.SafeURL(g.Action + "/preview") } hx-post={ g.Action + "/preview" } hx-trigger="submit, change" hx-include={ heldSel } hx-target="#vars-editor" hx-swap="outerHTML">
 			@editInput(g, col, group, r, cell, refused)
 			<button type="button" class="btn btn-sm" hx-post={ g.Action + "/edit" } hx-vals='{"typed_scope":""}' hx-include={ heldSel } hx-target="#vars-editor" hx-swap="outerHTML">Cancel</button>
 		</form>
@@ -462,7 +464,8 @@ templ addForm(g Grid, group string) {
 				+ Add variable
 			}
 		</summary>
-		<form class="mt-2 grid gap-4 border-t border-rw-border pt-4 sm:grid-cols-2" hx-post={ g.Action } hx-target="#vars-editor" hx-swap="outerHTML">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form class="mt-2 grid gap-4 border-t border-rw-border pt-4 sm:grid-cols-2" method="post" action={ templ.SafeURL(g.Action) } hx-post={ g.Action } hx-target="#vars-editor" hx-swap="outerHTML">
 			<input type="hidden" name="add_form" value={ group }/>
 			<input type="checkbox" id={ "add-secret-" + group } name="add_kind" value="secret" class="peer sr-only" aria-label="Secret" checked?={ typed(r, "add_kind") == "secret" }/>
 			if group == "" {

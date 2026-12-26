@@ -103,7 +103,8 @@ templ recipeList(rows []RecipeRow, none string) {
 // recipeForm draws its own inputs from f, not through the refusal context:
 // several forms share a page and a refused post must refill only its own.
 templ recipeForm(f RecipeForm, button string, withName bool) {
-	<form hx-post={ f.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form method="post" action={ templ.SafeURL(f.Action) } hx-post={ f.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 		if withName {
 			@recipeInput(ctx, f, "name", "Name", f.Name, "pg_cron", "")
 		}
