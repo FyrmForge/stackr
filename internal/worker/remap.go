@@ -144,7 +144,7 @@ func (s *Server) replayChains(ctx context.Context, saved string, cs []remapCtr) 
 	if cs == nil && strings.Contains(saved, "--to-destination ") {
 		var err error
 		cs, err = s.containers(ctx)
-		for try := 1; err != nil && try < 3 && s.liveScript == ""; try++ {
+		for try := 1; err != nil && try < 3; try++ {
 			select {
 			case <-ctx.Done(): // the next list fails at once
 			case <-time.After(s.lateEvery):
@@ -152,7 +152,7 @@ func (s *Server) replayChains(ctx context.Context, saved string, cs []remapCtr) 
 			cs, err = s.containers(ctx)
 		}
 		if err != nil {
-			if s.liveScript != "" || ctx.Err() != nil {
+			if s.replayed || ctx.Err() != nil {
 				return err // a later try: what is in stays
 			}
 			// Even a plain worker restart drops the apps' routes until Docker
@@ -164,12 +164,12 @@ func (s *Server) replayChains(ctx context.Context, saved string, cs []remapCtr) 
 	if err := s.restore(ctx, []byte(chains)); err != nil {
 		return err
 	}
-	s.savedChains, s.liveScript, s.missing = saved, chains, missing
+	s.savedChains, s.liveScript, s.missing, s.replayed = saved, chains, missing, true
 	return nil
 }
 
-// lateReplicas replays again until one replay has got to its end and, unless
-// the controller has pushed its own rules, no replica is missing.
+// lateReplicas replays again until the saved chains are in with no replica
+// missing, or the controller has pushed its own rules.
 func (s *Server) lateReplicas(ctx context.Context) {
 	for pass := 0; ; pass++ {
 		wait := s.lateEvery
@@ -182,12 +182,12 @@ func (s *Server) lateReplicas(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		s.mu.Lock()
-		if s.complete && (s.pushed || !s.missing) {
+		if s.pushed || s.replayed && !s.missing {
 			s.mu.Unlock()
 			return
 		}
 		var cs []remapCtr
-		again := !s.complete
+		again := !s.replayed
 		if !again {
 			if now, lerr := s.containers(ctx); lerr == nil {
 				script, _ := remap(s.savedChains, now)
@@ -196,12 +196,8 @@ func (s *Server) lateReplicas(ctx context.Context) {
 		}
 		var err error
 		if again {
-			// This loop is the wait: do not hold mu for the whole of it.
-			long := s.cfg.DockerUserWait
-			s.cfg.DockerUserWait = s.lateEvery
 			// Its restore emptied the chains the exits have rules in.
 			err = errors.Join(s.replayLocked(ctx, cs), s.reassert(ctx))
-			s.cfg.DockerUserWait = long
 		}
 		s.mu.Unlock()
 		if err != nil {

@@ -321,8 +321,7 @@ func (n noInsert) Run(ctx context.Context, stdin []byte, name string, args ...st
 	return n.fakeRunner.Run(ctx, stdin, name, args...)
 }
 
-// Also when the push fails after its restore: those rules are live. A replay
-// that never completes goes on after the push, without the saved chains.
+// Also when the push fails after its restore: those rules are live.
 func TestLatePushStopsTheLoop(t *testing.T) {
 	for name, jumps := range map[string]string{"ok": "", "jumps fail": "*filter\n-I INPUT 1 -j STACKR-IN\nCOMMIT\n"} {
 		r := &fakeRunner{}
@@ -337,223 +336,10 @@ func TestLatePushStopsTheLoop(t *testing.T) {
 			t.Fatalf("%s: code %d", name, w.Code)
 		}
 		d.set(pause("a", "10.208.1.10"), replica("a", "10.208.1.130"))
-		if jumps == "" {
-			within(t, "the loop ends", closed(done))
-		} else {
-			looks := func() (n int) {
-				r.mu.Lock()
-				defer r.mu.Unlock()
-				for _, c := range r.calls {
-					if strings.HasSuffix(c, "-S INPUT") {
-						n++
-					}
-				}
-				return n
-			}
-			n := looks()
-			within(t, "more tries at the jumps", func() bool { return looks() > n+1 })
-			if closed(done)() {
-				t.Errorf("%s: the loop ended on an incomplete replay", name)
-			}
-		}
+		within(t, "the loop ends", closed(done))
 		if got := restores(r); got[len(got)-1] != "*nat\nCOMMIT\n" {
 			t.Errorf("%s: saved rules over pushed ones:\n%s", name, got[len(got)-1])
 		}
-	}
-}
-
-// blockedRunner fails every call containing block until released.
-type blockedRunner struct {
-	stdinMeshRunner
-	block    string
-	released atomic.Bool
-}
-
-func (r *blockedRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-	if !r.released.Load() && strings.Contains(name+" "+strings.Join(args, " "), r.block) {
-		return nil, errors.New("not yet")
-	}
-	return r.stdinMeshRunner.Run(ctx, stdin, name, args...)
-}
-
-// release lets the blocked call through and says how many calls came before.
-func (r *blockedRunner) release() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.released.Store(true)
-	return len(r.calls)
-}
-
-func (r *blockedRunner) since(n int) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return strings.Join(r.calls[n:], "\n")
-}
-
-// countingWG counts the mesh applies.
-type countingWG struct {
-	wgapply.Recorder
-	n atomic.Int32
-}
-
-func (w *countingWG) Apply(c wgapply.Config) error {
-	w.n.Add(1)
-	return w.Recorder.Apply(c)
-}
-
-// meshLateServer is a lateServer with a saved mesh spec and every copy up.
-func meshLateServer(t *testing.T, st State, r Runner, spec MeshSpec) (*Server, *countingWG) {
-	t.Helper()
-	s, d := lateServer(t, st, r)
-	wg := &countingWG{}
-	s.cfg.Mesh = MeshConfig{WG: wg, Pinger: &pingFake{}, LadderEvery: time.Hour, FailoverEvery: time.Hour}
-	b, _ := json.Marshal(spec)
-	if err := os.WriteFile(s.meshPath(), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d.set(pause("a", "10.208.1.10"), pause("b", "10.208.1.11"), replica("a", "10.208.1.130"), replica("b", "10.208.1.129"))
-	return s, wg
-}
-
-// A route fails at start and the panel pushes before the next try.
-func TestLatePushDoesNotEndAFailedReplay(t *testing.T) {
-	r := &blockedRunner{block: "10.209.0.0/16"}
-	st := State{Chains: vipScript, Routes: [][]string{{"route", "replace", "10.209.0.0/16", "dev", "wg0"}}}
-	s, _ := meshLateServer(t, st, r, meshSpec())
-	if err := s.replayState(context.Background()); err == nil {
-		t.Fatal("the route did not fail")
-	}
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/iptables", strings.NewReader("*nat\nCOMMIT\n")))
-	if w.Code != 204 {
-		t.Fatalf("push: %d %s", w.Code, w.Body)
-	}
-	n := r.release()
-	within(t, "the loop ends", closed(runLate(t, s)))
-	after := r.since(n)
-	for _, want := range []string{"ip route replace 10.209.0.0/16 dev wg0", "-I STACKR-NAT 1 -o " + exits.Iface("nx")} {
-		if !strings.Contains(after, want) {
-			t.Errorf("never applied: %q", want)
-		}
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, p := range r.in {
-		if strings.Contains(p, "-A STKR-") {
-			t.Errorf("saved chains over pushed ones:\n%s", p)
-		}
-	}
-}
-
-// The chains went in with every copy, then DOCKER-USER or the exits failed.
-func TestLateRetriesWhatFollowsTheChains(t *testing.T) {
-	jumps := "*filter\n-I INPUT 1 -j STACKR-IN\nCOMMIT\n"
-	for name, c := range map[string]struct{ block, want string }{
-		"DOCKER-USER": {"-n -L DOCKER-USER", "-I INPUT 1 -j STACKR-IN"},
-		"exits":       {"ip link add " + exits.Iface("nc"), "ip link add " + exits.Iface("nc")},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := &blockedRunner{block: c.block}
-			s, wg := meshLateServer(t, State{Chains: vipScript, Jumps: jumps}, r, meshSpec())
-			s.cfg.DockerUserWait = 10 * time.Millisecond
-			if err := s.replayState(context.Background()); err == nil {
-				t.Fatal("did not fail")
-			}
-			// A retry must not sit on the lock for the whole wait.
-			s.cfg.DockerUserWait = 2 * time.Minute
-			done := runLate(t, s)
-			within(t, "more tries", func() bool { return wg.n.Load() > 3 })
-			n := r.release()
-			within(t, "the loop ends", closed(done))
-			if after := r.since(n); !strings.Contains(after, c.want) {
-				t.Errorf("never applied %q:\n%s", c.want, after)
-			}
-			if s.cfg.DockerUserWait != 2*time.Minute {
-				t.Errorf("wait left at %v", s.cfg.DockerUserWait)
-			}
-		})
-	}
-}
-
-// One exit link keeps failing: the one that works is not torn down again.
-func TestLateRepeatKeepsWorkingLinks(t *testing.T) {
-	spec := meshSpec()
-	bad := spec.Links[0]
-	bad.Iface, bad.Port, bad.Table = exits.Iface("ny"), 52002, 1002
-	spec.Links = append(spec.Links, bad)
-	good := spec.Links[0].Iface
-	r := &blockedRunner{block: "ip link add " + bad.Iface}
-	s, wg := meshLateServer(t, State{Chains: vipScript}, r, spec)
-	if err := s.replayState(context.Background()); err == nil {
-		t.Fatal("did not fail")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { s.lateReplicas(ctx); close(done) }()
-	within(t, "several passes", func() bool { return wg.n.Load() > 4 || closed(done)() })
-	cancel()
-	<-done
-	if wg.n.Load() <= 4 {
-		t.Fatalf("%d mesh applies", wg.n.Load())
-	}
-	if n := r.count("ip link add " + good); n != 1 {
-		t.Errorf("working link created %d times", n)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	last := 0
-	for i, c := range r.calls {
-		if strings.HasPrefix(c, "iptables-restore") {
-			last = i
-		}
-	}
-	after := strings.Join(r.calls[last:], "\n")
-	for _, want := range []string{"-I STACKR-NAT 1 -o " + good, "-A STACKR-XN -i " + good + " -j DROP", "-I STACKR-RAW 1 -i " + good} {
-		if !strings.Contains(after, want) {
-			t.Errorf("rule gone after the last pass: %q", want)
-		}
-	}
-}
-
-// A newer mesh from the controller that failed halfway is not saved: a retry
-// must not put the older saved one over it.
-func TestLateKeepsANewerMesh(t *testing.T) {
-	r := &blockedRunner{block: "ip link add " + exits.Iface("nc")}
-	s, wg := meshLateServer(t, State{}, r, meshSpec())
-	if err := s.replayState(context.Background()); err == nil {
-		t.Fatal("did not fail")
-	}
-	if err := s.ApplyMesh(context.Background(), meshSpec()); err == nil {
-		t.Fatal("push did not fail")
-	}
-	n := wg.n.Load()
-	within(t, "the loop ends", closed(runLate(t, s)))
-	if got := wg.n.Load(); got != n {
-		t.Errorf("the saved mesh was applied %d times over the newer one", got-n)
-	}
-	// A push that goes through is the saved one again.
-	r.release()
-	if err := s.ApplyMesh(context.Background(), meshSpec()); err != nil {
-		t.Fatal(err)
-	}
-	n = wg.n.Load()
-	if err := s.replayState(context.Background()); err != nil || wg.n.Load() != n+1 {
-		t.Errorf("err %v, %d applies", err, wg.n.Load()-n)
-	}
-}
-
-// A link taken away and put back is created again.
-func TestMeshBuildsATornDownLinkAgain(t *testing.T) {
-	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
-	bare := meshSpec()
-	bare.Links, bare.Ladders = nil, nil
-	for _, spec := range []MeshSpec{meshSpec(), bare, meshSpec()} {
-		if err := s.ApplyMesh(context.Background(), spec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := run.count("ip link add " + exits.Iface("nx")); n != 2 {
-		t.Errorf("created %d times", n)
 	}
 }
 
@@ -660,16 +446,7 @@ func TestReplayRetriesTheListBeforeTheFirstRestore(t *testing.T) {
 	// A later replay that Docker does not answer leaves what is in.
 	d.mu.Lock()
 	d.list = ""
-	n := d.calls
 	d.mu.Unlock()
-	// It asks once: what is in stays, so there is nothing to hold mu for.
-	defer func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.calls != n+1 {
-			t.Errorf("a later replay listed %d times", d.calls-n)
-		}
-	}()
 	if err := s.replayState(context.Background()); err == nil || len(restores(r)) != 1 {
 		t.Fatalf("err %v, %d restores", err, len(restores(r)))
 	}

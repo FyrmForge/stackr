@@ -117,7 +117,7 @@ type Server struct {
 	// controller's own rules are in, the saved ones must not come back.
 	savedChains, liveScript string
 	missing, pushed         bool
-	complete                bool // the last replay got to its end
+	replayed                bool // the saved chains went in once
 	lateEvery               time.Duration
 }
 
@@ -132,7 +132,6 @@ func New(cfg Config) *Server {
 		cfg.Trust = NewTrust(filepath.Join(cfg.StateDir, "cluster-ca.crt"))
 	}
 	s := &Server{cfg: cfg, born: time.Now(), renewKick: make(chan struct{}, 1)}
-	s.mesh.up = map[string]any{}
 	if cfg.TLS != nil && len(cfg.TLS.Certificates) > 0 {
 		s.own.set(cfg.TLS.Certificates[0])
 	} else {

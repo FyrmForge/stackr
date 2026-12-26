@@ -663,7 +663,6 @@ func (s *Server) replayState(ctx context.Context) error {
 
 // cs is the container list if the caller has one, else nil.
 func (s *Server) replayLocked(ctx context.Context, cs []remapCtr) error {
-	s.complete = false
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {
@@ -677,9 +676,6 @@ func (s *Server) replayLocked(ctx context.Context, cs []remapCtr) error {
 	ms, err := s.savedMesh()
 	if err != nil {
 		return fmt.Errorf("mesh state: %w", err)
-	}
-	if s.mesh.unsaved {
-		ms = nil // the controller's newer one must not be undone
 	}
 	if ms != nil {
 		if err := s.meshNet(*ms); err != nil {
@@ -716,7 +712,6 @@ func (s *Server) replayLocked(ctx context.Context, cs []remapCtr) error {
 			return fmt.Errorf("exits: %w", err)
 		}
 	}
-	s.complete = true
 	return nil
 }
 
