@@ -195,7 +195,7 @@ func (h *H) Me() Endpoint {
 
 func (h *H) ChangePassword() Endpoint {
 	return Done(func(c *echo.Context, in PasswordIn) error {
-		return h.Orch.ChangePassword(rc(c), who(c), in.Current, in.Next)
+		return h.Orch.ChangePassword(rc(c), who(c), "", in.Current, in.Next, service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()})
 	})
 }
 

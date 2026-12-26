@@ -626,6 +626,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 		d.SetTool(move.RsyncImage) // loaded from the registry, see EnsureTool
 		d.SetClusterSource(o.clusterImage)
 		r.Set(n.ID, workerDocker{d})
+		o.detach(ctx, func(c context.Context) { o.sweepShells(c, n.ID) }) // a dead panel's shell helpers on this node
 		if nv, ok := o.vip.(*nodeVIPs); ok {
 			vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			if !cd.up {

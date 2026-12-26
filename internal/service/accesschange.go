@@ -12,6 +12,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/org"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/user"
 	"github.com/FyrmForge/stackr/internal/service/internal/secrets"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -42,9 +43,10 @@ func (o *Orchestrator) openReads(path string, box *secrets.Box) error {
 	// only the leaves the re-check reads through
 	o.readDB, o.readSessions = db, st.Sessions
 	o.reads = &Orchestrator{
-		users:   user.New(st.Users, st.Sessions, st.APIKeys),
-		orgs:    org.New(st.Orgs, st.OrgMembers, st.Invites),
-		extconn: extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV),
+		settings: settings.New(st.Settings, bootSettings(o.cfg)),
+		users:    user.New(st.Users, st.Sessions, st.APIKeys),
+		orgs:     org.New(st.Orgs, st.OrgMembers, st.Invites),
+		extconn:  extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV),
 	}
 	return nil
 }

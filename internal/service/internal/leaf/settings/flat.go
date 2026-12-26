@@ -90,6 +90,10 @@ func Check(key, raw string) error {
 	if k.ReadOnly {
 		return invalid(k, "This comes from the installer and cannot be changed here.")
 	}
+	// the node shell reads "true" only: any other spelling would save and mean off
+	if k.Key == "node_shell" && raw != "" && raw != "true" && raw != "false" {
+		return invalid(k, "Use true or false, not %q.", raw)
+	}
 	if raw = strings.TrimSpace(raw); raw == "" {
 		return nil
 	}

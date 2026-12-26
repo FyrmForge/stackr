@@ -152,11 +152,13 @@ templ MasterKey(v MasterKeyView) {
 type keyAsk struct {
 	ID, Button, Title, Warning, Submit, Action, Target, Error string
 	Open                                                      bool
+	Abort                                                     bool // Cancel drops the request in flight
+	Focus                                                     bool // the button takes focus when swapped in
 }
 
 templ keyDialog(d keyAsk) {
 	<confirm-dialog open?={ d.Open }>
-		<button type="button" class="btn btn-sm btn-primary" data-open disabled>{ d.Button }</button>
+		<button type="button" class="btn btn-sm btn-primary" data-open disabled autofocus?={ d.Focus }>{ d.Button }</button>
 		<dialog id={ d.ID } class="modal-panel text-rw-text" aria-labelledby={ d.ID + "-title" }>
 			<div class="modal-head">
 				<div class="min-w-0">
@@ -177,7 +179,7 @@ templ keyDialog(d keyAsk) {
 // passwordForm is the ask inside a keyDialog: what the action does, the
 // password, and the refusal under it.
 templ passwordForm(d keyAsk) {
-	<form hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" class="contents">
+	<form hx-post={ d.Action } hx-target={ d.Target } hx-swap="outerHTML" data-abort?={ d.Abort } class="contents">
 		<div class="modal-body">
 			<p>{ d.Warning }</p>
 			<div>

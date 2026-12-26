@@ -33,9 +33,14 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-type handler struct{ orch *service.Orchestrator }
+type handler struct {
+	orch         *service.Orchestrator
+	cookieSecure bool // the panel's cookie scheme, for the node shell's socket
+}
 
-func NewHandler(orch *service.Orchestrator) *handler { return &handler{orch: orch} }
+func NewHandler(orch *service.Orchestrator, cookieSecure bool) *handler {
+	return &handler{orch: orch, cookieSecure: cookieSecure}
+}
 
 func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	b := ui.Base
@@ -769,6 +774,7 @@ var knobForms = map[string][]string{
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
 	"jobs":         {"workers", "seed_max_gb"},
 	"update":       {"update_check"},
+	"nodes":        {"node_shell"},
 }
 
 // ownEditor is the server knobs a section edits with a form of its own:
@@ -902,16 +908,22 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 				return middleware.HTTPError(err)
 			}
 			v.Confirm = q
-			return formAnswer(c, http.StatusOK, form, v)
+			return h.formAnswer(c, http.StatusOK, form, v)
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
 	if from, _, ok := strings.Cut(f.Get("confirm_root"), ">"); ok && from != "" {
 		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
 	}
+	if form == "nodes" {
+		ctx = service.WithPassword(ctx, f.Get("password")) // turning node shells on checks it
+	}
 	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
+	}
+	if bad, ok := errs.IsInvalid(actErr); ok && bad.Field == "password" && form == "nodes" {
+		return h.nodeShellAsk(c, f, actErr)
 	}
 	if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
 		// the root domain move opens private sites: the form draws again as typed, with the one yes
@@ -925,7 +937,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 		ask := comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: ui.Base + "/settings/" + form, Target: "#admin-domains", Vals: string(b)}
 		cv := ask.ConfirmView()
 		v.Confirm = &cv
-		return formAnswer(c, http.StatusOK, form, v)
+		return h.formAnswer(c, http.StatusOK, form, v)
 	}
 	v, err := h.settings(c, form, actErr)
 	if err != nil {
@@ -952,7 +964,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			c.Response().Header().Set("HX-Replace-Url", ui.Base+"/"+form)
 		}
 	}
-	return formAnswer(c, status, form, v)
+	return h.formAnswer(c, status, form, v)
 }
 
 // workersView is the Update section's worker rows, with Update workers while any
@@ -987,8 +999,31 @@ func heldOf(v comp.SettingsFormView) string {
 	return ""
 }
 
-// formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
-func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+// nodeShellAsk is the form as stored (off) with the password dialog open. Only
+// a password that was sent gets the refusal under it.
+func (h *handler) nodeShellAsk(c *echo.Context, f url.Values, refused error) error {
+	v, err := h.settings(c, "nodes", nil)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	msg := ""
+	if f.Has("password") {
+		msg, _ = render.Refused(refused)
+	}
+	slot := ui.NodeShellAsk(ui.Base+"/settings/nodes?node_shell=true", msg)
+	return respond.HTML(c, http.StatusUnprocessableEntity, templ.Join(comp.SettingsForm(v), slot))
+}
+
+// formAnswer is the settings form again; the Domains form brings its stream with the line drawn,
+// the Nodes form brings the node rows so their Shell buttons follow the switch.
+func (h *handler) formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+	if form == "nodes" {
+		rows, err := h.nodeRows(c)
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.NodeShellAsk("", ""), ui.NodeRows(rows, true)))
+	}
 	if form != "domains" {
 		return respond.HTML(c, status, comp.SettingsForm(v))
 	}

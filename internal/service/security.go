@@ -8,6 +8,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/auth"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -20,6 +21,56 @@ type SecurityFilter = store.SecurityFilter
 
 // RequestMeta is what the HTTP layer knows about the caller of a login.
 type RequestMeta struct{ IP, UserAgent string }
+
+type metaKey struct{}
+
+// WithMeta puts the caller's address and agent in ctx, for the rows that keep them.
+func WithMeta(ctx context.Context, m RequestMeta) context.Context {
+	return context.WithValue(ctx, metaKey{}, m)
+}
+
+func metaFrom(ctx context.Context) RequestMeta {
+	m, _ := ctx.Value(metaKey{}).(RequestMeta)
+	return m
+}
+
+type passwordKey struct{}
+
+// WithPassword puts the password a panel prompt was answered with in ctx. Only
+// the node shell switch reads it: a save that turns the shell on checks it.
+func WithPassword(ctx context.Context, pw string) context.Context {
+	return context.WithValue(ctx, passwordKey{}, pw)
+}
+
+// checkNodeShellOn is the password a save needs to turn the node shell on from
+// off. A server file never turns it on, a panel save proves the admin's
+// password, and an API key cannot turn it on. Off or on already needs nothing.
+func (o *Orchestrator) checkNodeShellOn(ctx context.Context, raw string) error {
+	if !nodeShellOn(raw) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, o.shellLive.timing().db)
+	defer cancel()
+	was, err := o.settings.Get(ctx, "node_shell")
+	if err != nil || nodeShellOn(was) {
+		return err
+	}
+	if ctx.Value(serverFileKey{}) != nil {
+		return errs.Invalidf("node_shell", "A server file cannot switch node shells on. Do it in the panel.")
+	}
+	user, key := store.ActorFrom(ctx)
+	switch {
+	case key != "":
+		return errs.Invalidf("node_shell", "An API key cannot switch node shells on. Do it in the panel.")
+	case user == "":
+		return errs.Refusedf("Only a signed in admin can switch node shells on.")
+	}
+	pw, _ := ctx.Value(passwordKey{}).(string)
+	if pw == "" {
+		return errs.Invalid{Field: "password", Msg: "Enter your password."}
+	}
+	return o.checkPassword(ctx, user, pw, "node shell setting", metaFrom(ctx))
+}
 
 // agent is the user agent, clipped for the audit log.
 func (m RequestMeta) agent() string { return strings.ToValidUTF8(clipBytes(m.UserAgent, 512), "") }

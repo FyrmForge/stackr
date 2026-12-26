@@ -103,7 +103,7 @@ var contract = map[string][]string{
 		"history.replaceState",
 		`"drawer"`,
 	},
-	"term-pane":       {`"url"`, `"resize"`, `"exit"`},
+	"term-pane":       {`"url"`, `"resize"`, `"exit"`, `"words"`},
 	"metric-chart":    {`"measures"`, `"labels"`, `"unit"`, `"range"`, `"sse:points"`, `"metrics-refill"`, `script[type="application/json"]`, "No data yet."},
 	"theme-toggle":    {`"theme"`},
 	"password-toggle": {"[data-toggle]", `"aria-pressed"`},

@@ -1,0 +1,99 @@
+package admin
+
+import (
+	"encoding/json"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+)
+
+// shellWords is what a ticketed terminal says when it ends, by exit reason.
+var shellWords = map[string]string{
+	"setting off":          "Node shells were switched off.",
+	"max time":             "The 8 hour limit is reached.",
+	"setting not readable": "The panel could not read its settings.",
+	"idle":                 "Closed after 15 minutes without input.",
+	"revoked":              "Your access ended.",
+	"panel restart":        "The panel restarted.",
+	"node unreachable":     "The node stopped answering.",
+	"line lost":            "The connection to the node was lost.",
+	"panel error":          "The panel hit an error and closed the shell.",
+}
+
+func shellWordsJSON() string {
+	b, _ := json.Marshal(shellWords)
+	return string(b)
+}
+
+// NodeShellView is the Shell tab. State is what the status row says in place
+// of the Open shell button ("" = the button shows). Open is set on the answer
+// to a refused password, so the dialog opens on its error. Ticket is set only
+// on the answer to a right password; Socket is the terminal's URL.
+type NodeShellView struct {
+	ID, Name string
+	Action   string // GET reloads the row, POST asks for the password
+	State    string
+	Settings bool // State is the switch being off: a link to the Nodes section
+	Error    string
+	Open     bool
+	Socket   string
+	Ticket   string
+	Focus    bool // the row a finished terminal asked for: the Open shell button takes focus
+}
+
+// NodeShellTab is the Shell tab: the status row, the hint, then the terminal
+// slot, which only a shell that was just opened fills. NodeBody's #node-shell
+// wraps it.
+templ NodeShellTab(v NodeShellView) {
+	// htmx must never save a page with a ticket in it to localStorage
+	<div class="space-y-4" hx-history="false">
+		@NodeShellRow(v)
+		if v.State == "" {
+			<p class="text-sm text-rw-muted">Long jobs: use systemd-run.</p>
+		}
+		<div id="node-shell-term">
+			@nodeShellTerm(v)
+		</div>
+	</div>
+}
+
+// NodeShellAnswer is the answer to a right password: the row, and the
+// terminal swapped into its slot out of band.
+templ NodeShellAnswer(v NodeShellView) {
+	@NodeShellRow(v)
+	<div id="node-shell-term" hx-swap-oob="true">
+		@nodeShellTerm(v)
+	</div>
+}
+
+// NodeShellRow is the status row. It reloads itself when the terminal ends,
+// and a refusal answers it alone, so an open terminal is never replaced.
+templ NodeShellRow(v NodeShellView) {
+	<div id={ "node-shell-state-" + v.ID } class="flex flex-wrap items-center gap-3 text-sm" hx-get={ v.Action } hx-trigger="term-closed from:closest #node-shell" hx-swap="outerHTML">
+		if v.State != "" {
+			<span class="text-rw-text">{ v.State }</span>
+			if v.Settings {
+				<a href={ templ.SafeURL(Href("nodes")) } class="btn btn-ghost btn-sm">Settings</a>
+			}
+		} else {
+			<span class="text-rw-text">Root shell on this node.</span>
+			{{ d := keyAsk{
+				ID: "node-shell-dialog", Button: "Open shell", Title: "Open shell on " + v.Name, Submit: "Open shell",
+				Warning: "This opens a root shell on the node.",
+				Action: v.Action, Target: "#node-shell-state-" + v.ID, Error: v.Error, Open: v.Open, Abort: true, Focus: v.Focus,
+			} }}
+			@keyDialog(d) {
+				@passwordForm(d)
+			}
+		}
+	</div>
+}
+
+templ nodeShellTerm(v NodeShellView) {
+	if v.Ticket != "" {
+		<link rel="stylesheet" href={ c.StaticURL("css/xterm.css") }/>
+		<script src={ c.StaticURL("js/vendor/xterm.js") }></script>
+		<script src={ c.StaticURL("js/vendor/xterm-addon-fit.js") }></script>
+		<script type="module" src={ c.StaticURL("js/elements/term-pane.js") }></script>
+		<term-pane url={ v.Socket } ticket={ v.Ticket } words={ shellWordsJSON() } class="block h-96 overflow-hidden rounded-lg bg-black p-2"></term-pane>
+	}
+}

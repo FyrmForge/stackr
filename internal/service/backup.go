@@ -1144,8 +1144,8 @@ func (o *Orchestrator) RecoveryStatus() (gen int, unsaved bool) {
 
 // RevealRecoveryKey returns the unsaved private half, behind the admin's
 // password. Until ConfirmRecoveryKey it can be shown again.
-func (o *Orchestrator) RevealRecoveryKey(ctx context.Context, userID, password string) (string, error) {
-	if err := o.users.VerifyPassword(ctx, userID, password); err != nil {
+func (o *Orchestrator) RevealRecoveryKey(ctx context.Context, userID, password string, meta RequestMeta) (string, error) {
+	if err := o.checkPassword(ctx, userID, password, "show recovery key", meta); err != nil {
 		return "", err
 	}
 	k := o.pendingKey()
@@ -1168,8 +1168,8 @@ func (o *Orchestrator) ConfirmRecoveryKey() error {
 // RotateRecoveryKey makes a new pair behind the admin's password and
 // returns the private half, generation + 1. Archives already made keep the
 // old key. Refused while the current key is unsaved: rotating would lose it.
-func (o *Orchestrator) RotateRecoveryKey(ctx context.Context, userID, password string) (string, error) {
-	if err := o.users.VerifyPassword(ctx, userID, password); err != nil {
+func (o *Orchestrator) RotateRecoveryKey(ctx context.Context, userID, password string, meta RequestMeta) (string, error) {
+	if err := o.checkPassword(ctx, userID, password, "rotate recovery key", meta); err != nil {
 		return "", err
 	}
 	if o.pendingKey() != "" {

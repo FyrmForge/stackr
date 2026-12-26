@@ -237,7 +237,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.GET(service.ConnectorCallbackPath, connpanel.Callback(deps.Orch), page, authed)
 
 	// The admin drawer, opened from the nav on any page.
-	admin.NewHandler(deps.Orch).Mount(site, deps.Access)
+	admin.NewHandler(deps.Orch, CookieSecure(deps.BaseURL)).Mount(site, deps.Access)
 
 	// The Cluster map (/-/cluster): nodes, networks, tunnels, backups.
 	cluster.NewHandler(deps.Orch).Mount(site, deps.Access)

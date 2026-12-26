@@ -235,7 +235,7 @@ func TestPasswordChangedMails(t *testing.T) {
 
 	// the user's own change
 	uctx := service.WithActor(ctx, id, "")
-	if err := env.Orch.ChangePassword(uctx, id, "old password 1", "new password 2"); err != nil {
+	if err := env.Orch.ChangePassword(uctx, id, "sess-1", "old password 1", "new password 2", service.RequestMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	m := box.next(t, env)
@@ -245,7 +245,7 @@ func TestPasswordChangedMails(t *testing.T) {
 	if es := rows(t, env, securitylog.PasswordChange); len(es) != 1 || es[0].TargetID != id || es[0].ActorID != id {
 		t.Errorf("change rows = %+v", es)
 	}
-	if err := env.Orch.ChangePassword(uctx, id, "wrong", "new password 3"); err == nil {
+	if err := env.Orch.ChangePassword(uctx, id, "sess-1", "wrong", "new password 3", service.RequestMeta{}); err == nil {
 		t.Fatal("wrong current password accepted")
 	}
 	if len(rows(t, env, securitylog.PasswordChange)) != 1 || box.count() != 1 {
@@ -266,12 +266,13 @@ func TestPasswordChangedMails(t *testing.T) {
 		t.Errorf("set rows = %+v", es)
 	}
 
-	// no actor in ctx (an internal caller): nothing mailed, nothing logged
+	// no actor in ctx (an internal caller): nothing mailed, but logged with no
+	// actor, since the node shell's 24 hour hold reads the row
 	if err := env.Orch.SetPassword(ctx, id, "cli chose 5"); err != nil {
 		t.Fatal(err)
 	}
-	if box.count() != 2 || len(rows(t, env, securitylog.PasswordSet)) != 1 {
-		t.Error("a set with no actor mailed or logged")
+	if es := rows(t, env, securitylog.PasswordSet); box.count() != 2 || len(es) != 2 || es[0].TargetID != id || es[0].ActorID != "" {
+		t.Errorf("a set with no actor: %d mails, rows %+v", box.count(), es)
 	}
 }
 

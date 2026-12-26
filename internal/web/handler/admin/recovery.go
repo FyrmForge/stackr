@@ -7,6 +7,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service"
 	ui "github.com/FyrmForge/stackr/internal/ui/drawer/admin"
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
@@ -33,14 +34,14 @@ func (h *handler) recoveryView() ui.RecoveryView {
 // ShowRecoveryKey is POST /-/admin/backups/recovery/show.
 func (h *handler) ShowRecoveryKey(c *echo.Context) error {
 	return h.recoveryAnswer(c, func() (string, error) {
-		return h.orch.RevealRecoveryKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password"))
+		return h.orch.RevealRecoveryKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password"), service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()})
 	})
 }
 
 // RotateRecoveryKey is POST /-/admin/backups/recovery/rotate.
 func (h *handler) RotateRecoveryKey(c *echo.Context) error {
 	return h.recoveryAnswer(c, func() (string, error) {
-		return h.orch.RotateRecoveryKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password"))
+		return h.orch.RotateRecoveryKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password"), service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()})
 	})
 }
 

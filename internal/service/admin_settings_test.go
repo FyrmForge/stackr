@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -158,5 +159,149 @@ func TestApplySharesFieldNotValue(t *testing.T) {
 	must(t, err)
 	if c, _ = w.orch.conns.Server(ctx, conn); !c.ShareAll {
 		t.Error("the share-all row did not turn share-all on")
+	}
+}
+
+// The node shell switch writes one log row per real change, from the panel
+// or a server file. Turning it on never happens without its row; turning it
+// off still works when the row cannot be written.
+func TestNodeShellSettingWritesOneRow(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := WithPassword(WithActor(context.Background(), adm.User.ID, ""), adminPW)
+	setting := func() []SecurityEvent { return events(t, w, securitylog.NodeShellSetting) }
+
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true"))
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true")) // same value: no row
+	if es := setting(); len(es) != 1 || es[0].Detail != "on, panel" || es[0].TargetKind != "server" || es[0].TargetID != "server" {
+		t.Fatalf("setting rows = %+v", es)
+	}
+
+	must(t, w.orch.SetSetting(withServerFile(ctx), "node_shell", "false"))
+	if es := setting(); len(es) != 2 || es[0].Detail != "off, server file" {
+		t.Errorf("setting rows = %+v", es)
+	}
+
+	// a switch on with no row: refused, and the switch stays off
+	breakAudit(t, w)
+	if err := w.orch.SetSetting(ctx, "node_shell", "true"); err == nil {
+		t.Fatal("switched on with no log row")
+	}
+	if v, _ := w.orch.settings.Get(ctx, "node_shell"); v != "false" {
+		t.Errorf("node_shell = %q, want false", v)
+	}
+}
+
+// Switching off goes through with no log row: the failure is logged, not returned.
+func TestNodeShellOffSurvivesFailedRow(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	ctx := WithPassword(WithActor(context.Background(), adm.User.ID, ""), adminPW)
+	must(t, w.orch.SetSetting(ctx, "node_shell", "true"))
+	breakAudit(t, w)
+	must(t, w.orch.SetSetting(ctx, "node_shell", "false"))
+	if v, _ := w.orch.settings.Get(ctx, "node_shell"); v != "false" {
+		t.Errorf("node_shell = %q, want false", v)
+	}
+}
+
+// Switching the node shell on from off needs the admin's password from the
+// panel. A server file and an API key are refused, no actor is refused, and
+// off stays free, by key or file. A refused save writes nothing, not even its
+// other keys.
+func TestNodeShellOnNeedsPassword(t *testing.T) {
+	t.Parallel()
+	bg := context.Background()
+	panelOn := func(t *testing.T, w *world, adm *Principal) {
+		t.Helper()
+		must(t, w.orch.SetSetting(WithPassword(WithActor(bg, adm.User.ID, ""), adminPW), "node_shell", "true"))
+	}
+	cases := []struct {
+		name   string
+		before func(t *testing.T, w *world, adm *Principal)
+		ctx    func(adm *Principal) context.Context
+		value  string
+		field  string // the refused field; "" = the save goes through
+		stored string
+		prompt int // password.refused rows
+		on     int // node.shell_setting rows
+	}{
+		{name: "api key refused", ctx: func(adm *Principal) context.Context {
+			return WithPassword(WithActor(bg, adm.User.ID, "k-1"), adminPW)
+		}, value: "true", field: "node_shell", stored: "false"},
+		{name: "no actor refused", ctx: func(*Principal) context.Context {
+			return WithPassword(bg, adminPW)
+		}, value: "true", stored: "false"},
+		{name: "no password asked", ctx: func(adm *Principal) context.Context {
+			return WithActor(bg, adm.User.ID, "")
+		}, value: "true", field: "password", stored: "false"},
+		{name: "empty password, no try counted", ctx: func(adm *Principal) context.Context {
+			return WithPassword(WithActor(bg, adm.User.ID, ""), "")
+		}, value: "true", field: "password", stored: "false"},
+		{name: "wrong password, one row", ctx: func(adm *Principal) context.Context {
+			return WithPassword(WithActor(bg, adm.User.ID, ""), "nope")
+		}, value: "true", field: "password", stored: "false", prompt: 1},
+		{name: "right password", ctx: func(adm *Principal) context.Context {
+			return WithPassword(WithActor(bg, adm.User.ID, ""), adminPW)
+		}, value: "true", stored: "true", on: 1},
+		{name: "server file refused", ctx: func(adm *Principal) context.Context {
+			return withServerFile(WithActor(bg, adm.User.ID, "k-1"))
+		}, value: "true", field: "node_shell", stored: "false"},
+		{name: "server file off stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
+			return withServerFile(WithActor(bg, adm.User.ID, "k-1"))
+		}, value: "false", stored: "false", on: 2},
+		{name: "off stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
+			return WithActor(bg, adm.User.ID, "")
+		}, value: "false", stored: "false", on: 2},
+		{name: "already on stays free", before: panelOn, ctx: func(adm *Principal) context.Context {
+			return WithActor(bg, adm.User.ID, "")
+		}, value: "true", stored: "true", on: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w, adm := secWorld(t)
+			if c.before != nil {
+				c.before(t, w, adm)
+			}
+			err := w.orch.SetSetting(c.ctx(adm), "node_shell", c.value)
+			refused := c.value == "true" && c.stored == "false"
+			switch {
+			case !refused && err != nil:
+				t.Fatalf("save refused: %v", err)
+			case refused && err == nil:
+				t.Fatal("switched on with no refusal")
+			case refused && c.field != "":
+				if bad, ok := errs.IsInvalid(err); !ok || bad.Field != c.field {
+					t.Fatalf("err = %v, want an Invalid on %s", err, c.field)
+				}
+			}
+			if v, _ := w.orch.settings.Get(bg, "node_shell"); v != c.stored {
+				t.Errorf("node_shell = %q, want %q", v, c.stored)
+			}
+			if n := len(events(t, w, securitylog.PasswordRefused)); n != c.prompt {
+				t.Errorf("password.refused rows = %d, want %d", n, c.prompt)
+			}
+			if n := len(events(t, w, securitylog.NodeShellSetting)); n != c.on {
+				t.Errorf("node.shell_setting rows = %d, want %d", n, c.on)
+			}
+		})
+	}
+}
+
+// Two keys in one save: the node shell refusal stops the other key too.
+func TestNodeShellRefusalWritesNoOtherKey(t *testing.T) {
+	t.Parallel()
+	w, adm := secWorld(t)
+	bg := context.Background()
+	ctx := WithActor(bg, adm.User.ID, "")
+	before, err := w.orch.settings.Get(bg, "cleanup_enabled")
+	must(t, err)
+	other := map[string]string{"true": "false", "false": "true"}[before]
+	err = w.orch.SetSettings(ctx, map[string]string{"node_shell": "true", "cleanup_enabled": other})
+	if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "password" {
+		t.Fatalf("err = %v, want the password ask", err)
+	}
+	if v, _ := w.orch.settings.Get(bg, "cleanup_enabled"); v != before {
+		t.Errorf("cleanup_enabled = %q, want %q: a refused save wrote a key", v, before)
 	}
 }

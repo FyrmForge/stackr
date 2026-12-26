@@ -71,3 +71,44 @@ test("disconnect removes the config listener from the saved parent", () => {
   (el.disconnectedCallback as () => void).call(el);
   assert.deepEqual(calls, ["add htmx:configRequest", "remove htmx:configRequest"]);
 });
+
+// a form marked data-abort gets htmx:abort when the dialog is backed out of
+function abortable(dialog: unknown) {
+  const aborted: string[] = [];
+  const form = { dispatchEvent: (e: { type: string }) => aborted.push(e.type), reset: () => aborted.push("reset") };
+  const parts: Record<string, unknown> = { dialog, "form[data-abort]": form };
+  const el = Object.assign(new Ctor(), { querySelector: (s: string) => parts[s] ?? null, querySelectorAll: () => [] });
+  return { el, aborted };
+}
+
+test("Cancel aborts the request of a data-abort form and empties it", () => {
+  const dialog = { close: () => {} };
+  const { el, aborted } = abortable(dialog);
+  const target = { closest: (s: string) => (s === "confirm-dialog" ? el : s === "[data-cancel]" ? {} : null) };
+  (el.onClick as (e: unknown) => void)({ target });
+  assert.deepEqual(aborted, ["htmx:abort", "reset"]);
+});
+
+test("Escape aborts the request of a data-abort form and empties it", () => {
+  const { el, aborted } = abortable({ close: () => {} });
+  (el.onEscape as () => void)();
+  assert.deepEqual(aborted, ["htmx:abort", "reset"]);
+});
+
+test("a dialog with no data-abort form aborts nothing", () => {
+  const el = Object.assign(new Ctor(), { querySelector: (s: string) => (s === "dialog" ? { close: () => {} } : null), querySelectorAll: () => [] });
+  const target = { closest: (s: string) => (s === "confirm-dialog" ? el : s === "[data-cancel]" ? {} : null) };
+  assert.doesNotThrow(() => (el.onClick as (e: unknown) => void)({ target }));
+});
+
+// the Nodes shell dialog has no data-abort form, but a Cancel still leaves no typed password behind
+test("Cancel empties a typed password when no form aborts", () => {
+  const pw = { value: "typed" };
+  const el = Object.assign(new Ctor(), {
+    querySelector: (s: string) => (s === "dialog" ? { close: () => {} } : null),
+    querySelectorAll: () => [pw],
+  });
+  const target = { closest: (s: string) => (s === "confirm-dialog" ? el : s === "[data-cancel]" ? {} : null) };
+  (el.onClick as (e: unknown) => void)({ target });
+  assert.equal(pw.value, "");
+});

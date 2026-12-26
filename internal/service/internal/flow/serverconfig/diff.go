@@ -601,6 +601,9 @@ func (d *differ) settings() {
 			d.renameTarget("settings.root_domain", rootHost(want))
 		case key == "panel_domain" && cmp != "" && slices.Contains(d.live.Taken, cmp):
 			d.block("settings.panel_domain: %s is already a tile domain or domain resource; the panel would shadow it", cmp)
+		case key == "node_shell" && want == "true":
+			d.block("settings.node_shell: A server file cannot switch node shells on. Do it in the panel.")
+			continue
 		}
 		c := Change{Kind: "settings", Field: key, Old: show(have), New: show(want), Impact: d.settingImpact(key, have, want)}
 		c.Opens, d.opens = planfile.Lines(d.opens), nil
