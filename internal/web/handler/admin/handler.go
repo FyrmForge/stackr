@@ -908,7 +908,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 				return middleware.HTTPError(err)
 			}
 			v.Confirm = q
-			return formAnswer(c, http.StatusOK, form, v)
+			return h.formAnswer(c, http.StatusOK, form, v)
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
@@ -937,7 +937,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 		ask := comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: ui.Base + "/settings/" + form, Target: "#admin-domains", Vals: string(b)}
 		cv := ask.ConfirmView()
 		v.Confirm = &cv
-		return formAnswer(c, http.StatusOK, form, v)
+		return h.formAnswer(c, http.StatusOK, form, v)
 	}
 	v, err := h.settings(c, form, actErr)
 	if err != nil {
@@ -964,7 +964,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			c.Response().Header().Set("HX-Replace-Url", ui.Base+"/"+form)
 		}
 	}
-	return formAnswer(c, status, form, v)
+	return h.formAnswer(c, status, form, v)
 }
 
 // workersView is the Update section's worker rows, with Update workers while any
@@ -1014,10 +1014,15 @@ func (h *handler) nodeShellAsk(c *echo.Context, f url.Values, refused error) err
 	return respond.HTML(c, http.StatusUnprocessableEntity, templ.Join(comp.SettingsForm(v), slot))
 }
 
-// formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
-func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+// formAnswer is the settings form again; the Domains form brings its stream with the line drawn,
+// the Nodes form brings the node rows so their Shell buttons follow the switch.
+func (h *handler) formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
 	if form == "nodes" {
-		return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.NodeShellAsk("", "")))
+		rows, err := h.nodeRows(c)
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.NodeShellAsk("", ""), ui.NodeRows(rows, true)))
 	}
 	if form != "domains" {
 		return respond.HTML(c, status, comp.SettingsForm(v))

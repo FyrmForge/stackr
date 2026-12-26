@@ -528,6 +528,16 @@ templ NodeItem(r NodeRow) {
 	</li>
 }
 
+// NodeRows is the node list. A save that moves the node shell switch sends it
+// again out of band, so the Shell buttons follow the switch.
+templ NodeRows(rows []NodeRow, oob bool) {
+	<ul id="node-rows" class="space-y-3" if oob { hx-swap-oob="true" }>
+		for _, r := range rows {
+			@NodeItem(r)
+		}
+	</ul>
+}
+
 templ Nodes(v NodesView) {
 	<div id="tab-nodes">
 		if v.Adder == nil {
@@ -594,11 +604,7 @@ templ Nodes(v NodesView) {
 					<div id="node-shell-ask"></div>
 				</div>
 			}
-			<ul class="space-y-3">
-				for _, r := range v.Rows {
-					@NodeItem(r)
-				}
-			</ul>
+			@NodeRows(v.Rows, false)
 			if len(v.Rows) == 1 && v.Adder == nil {
 				<div class="mt-4">
 					<p class="text-rw-text">Only this server so far</p>
@@ -1581,7 +1587,7 @@ templ NodeShellAsk(action, errMsg string) {
 			{{ d := keyAsk{
 				ID: "node-shell-switch", Button: "Turn on", Title: "Turn on node shells?", Submit: "Turn on",
 				Warning: "Server admins can then open a root shell on every node.",
-				Action: action, Target: "#admin-nodes", Error: errMsg, Open: true, Abort: true,
+				Action: action, Target: "#admin-nodes", Error: errMsg, Open: true,
 			} }}
 			@keyDialog(d) {
 				@passwordForm(d)

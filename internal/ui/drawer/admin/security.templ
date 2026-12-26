@@ -153,11 +153,12 @@ type keyAsk struct {
 	ID, Button, Title, Warning, Submit, Action, Target, Error string
 	Open                                                      bool
 	Abort                                                     bool // Cancel drops the request in flight
+	Focus                                                     bool // the button takes focus when swapped in
 }
 
 templ keyDialog(d keyAsk) {
 	<confirm-dialog open?={ d.Open }>
-		<button type="button" class="btn btn-sm btn-primary" data-open disabled>{ d.Button }</button>
+		<button type="button" class="btn btn-sm btn-primary" data-open disabled autofocus?={ d.Focus }>{ d.Button }</button>
 		<dialog id={ d.ID } class="modal-panel text-rw-text" aria-labelledby={ d.ID + "-title" }>
 			<div class="modal-head">
 				<div class="min-w-0">

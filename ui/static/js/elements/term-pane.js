@@ -12,6 +12,7 @@ class TermPane extends HTMLElement {
     term = null;
     watch = null;
     exit = null;
+    words = new Map();
     ticketed = false;
     ticket = null;
     dialed = false;
@@ -21,6 +22,7 @@ class TermPane extends HTMLElement {
     connectedCallback() {
         if (this.failed)
             return;
+        this.words = new Map(Object.entries(JSON.parse(this.getAttribute("words") ?? "{}")));
         const t = this.getAttribute("ticket");
         if (t !== null) {
             this.ticketed = true;
@@ -34,6 +36,7 @@ class TermPane extends HTMLElement {
                 this.failed = true;
                 this.ticket = null;
                 this.style.color = "#ffffff";
+                this.setAttribute("role", "alert");
                 this.textContent = "The terminal could not load. Reload the page.";
                 return;
             }
@@ -54,6 +57,8 @@ class TermPane extends HTMLElement {
         fit.fit();
         if (this.ticketed)
             term.write("Opening shell");
+        if (this.ticketed)
+            term.focus();
         const url = new URL(this.getAttribute("url") ?? "", location.href);
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
         const ws = new WebSocket(url);
@@ -83,13 +88,21 @@ class TermPane extends HTMLElement {
         ws.onclose = (e) => {
             const x = this.exit;
             const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
+            const word = x?.reason
+                ? (this.ticketed && this.words.get(x.reason)) || `[closed: ${x.reason}]`
+                : x?.code === 0 ? "[closed]" : this.ticketed && x ? `[closed: exit ${x.code}]` : null;
             if (this.ticketed && !live && !x)
                 term.write("\r\n[could not connect]\r\n");
             else
-                term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
+                term.write(`\r\n${word ?? `[disconnected]${why}`}\r\n`);
             const asking = this.closest("#node-shell")?.querySelector("dialog[open]");
-            if (this.ticketed && x?.reason !== "revoked" && !asking)
-                this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
+            if (!this.ticketed || x?.reason === "revoked")
+                return;
+            const send = () => this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
+            if (asking)
+                asking.addEventListener("close", send, { once: true });
+            else
+                send();
         };
         term.onData((d) => {
             if (ws.readyState !== WebSocket.OPEN)

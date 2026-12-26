@@ -60,6 +60,7 @@ func (h *handler) nodeShellRow(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	v.Focus = true // only the answer to a finished terminal moves focus to the button
 	return respond.HTML(c, http.StatusOK, ui.NodeShellRow(v))
 }
 

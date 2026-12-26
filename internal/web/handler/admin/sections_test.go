@@ -22,7 +22,7 @@ func TestAdminSections(t *testing.T) {
 		"overview":     {"Open problems", "Alerts webhook", `href="/-/setup/server/ui/domains"`},
 		"users":        {"owner@acme.test"},
 		"host-access":  {`id="tab-access"`, "Grants"},
-		"nodes":        {`id="tab-nodes"`, "Add node", `name="node_shell"`},
+		"nodes":        {`id="tab-nodes"`, "Add node", `name="node_shell"`, `id="node-rows"`},
 		"placements":   {`id="tab-placements"`, `name="share" value="all"`},
 		"traffic":      {"External routes", `name="route_host"`},
 		"domains":      {`name="panel_domain"`, `name="root_domain"`, `name="acme_email"`, `name="trusted_proxies"`, `name="sites_through"`, `name="ipv6"`, `<textarea id="proxy_custom"`, "/-/admin/caddy/sync"},

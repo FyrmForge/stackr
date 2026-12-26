@@ -125,6 +125,7 @@ class ConfirmDialog extends HTMLElement {
         const form = this.querySelector("form[data-abort]");
         form?.dispatchEvent(new Event("htmx:abort", { bubbles: true }));
         form?.reset();
+        this.querySelectorAll("input[type=password]").forEach((i) => (i.value = ""));
     }
 }
 customElements.define("confirm-dialog", ConfirmDialog);

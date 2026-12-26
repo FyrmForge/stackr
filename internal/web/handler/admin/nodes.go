@@ -323,19 +323,16 @@ func gb(b uint64) string { return fmt.Sprintf("%.0f GB", float64(b)/(1<<30)) }
 
 func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 	ctx := c.Request().Context()
-	ns, err := h.orch.Nodes(ctx)
-	if err != nil {
-		return nil, err
-	}
 	lost, err := h.orch.LostEnvs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	v := ui.NodesView{Add: nodesBase + "/add", Adder: x.adder, Placements: ui.Href("placements")}
-	shell, err := h.orch.NodeShellOn(ctx)
+	rows, err := h.nodeRows(c)
 	if err != nil {
 		return nil, err
 	}
+	v.Rows = rows
 	knobs, err := h.settings(c, "nodes", nil)
 	if err != nil {
 		return nil, err
@@ -351,6 +348,24 @@ func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 			v.Pending = append(v.Pending, pendingRow(p))
 		}
 	}
+	for _, l := range lost {
+		v.Lost = append(v.Lost, ui.LostEnvRow{Path: l.Path, Node: l.Node, Placement: l.Placement, Volumes: l.Volumes})
+	}
+	return ui.Nodes(v), nil
+}
+
+// nodeRows is the Nodes list's rows, with the node shell switch as it is stored now.
+func (h *handler) nodeRows(c *echo.Context) ([]ui.NodeRow, error) {
+	ctx := c.Request().Context()
+	ns, err := h.orch.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	shell, err := h.orch.NodeShellOn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []ui.NodeRow
 	for _, n := range ns {
 		dk, err := h.orch.NodeDisk(ctx, n.ID)
 		if err != nil {
@@ -369,12 +384,9 @@ func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 		case dk.State != "ready": // a ready disk shows nothing
 			r.DiskState = dk.State
 		}
-		v.Rows = append(v.Rows, r)
+		rows = append(rows, r)
 	}
-	for _, l := range lost {
-		v.Lost = append(v.Lost, ui.LostEnvRow{Path: l.Path, Node: l.Node, Placement: l.Placement, Volumes: l.Volumes})
-	}
-	return ui.Nodes(v), nil
+	return rows, nil
 }
 
 // trafficTab is the default ingress and exit (with more than one node),

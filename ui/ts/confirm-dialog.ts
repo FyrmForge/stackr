@@ -140,6 +140,8 @@ class ConfirmDialog extends HTMLElement {
     const form = this.querySelector<HTMLFormElement>("form[data-abort]");
     form?.dispatchEvent(new Event("htmx:abort", { bubbles: true }));
     form?.reset();
+    // a password typed here never stays behind a Cancel, abort or not
+    this.querySelectorAll<HTMLInputElement>("input[type=password]").forEach((i) => (i.value = ""));
   }
 }
 

@@ -79,3 +79,31 @@ func TestNodeShellSwitchAsksPassword(t *testing.T) {
 		t.Errorf("setting rows = %+v, want one on, panel", es)
 	}
 }
+
+// Cancel must not drop the answer of a request already sent: the dialog stays
+// abortless, so a save that lands after Cancel still shows its result.
+func TestNodeShellAskHasNoAbort(t *testing.T) {
+	s := webtest.New(t)
+	_, session := shellAdminUser(t, s)
+	rec := s.As(t, session, "POST", "/-/admin/settings/nodes", url.Values{"node_shell": {"true"}})
+	body := rec.Body.String()
+	if !strings.Contains(body, `<confirm-dialog open>`) || strings.Contains(body, "data-abort") {
+		t.Fatalf("ask = %d, want an open dialog with no data-abort\n%s", rec.Code, body)
+	}
+}
+
+// A save answers the node rows too, on and off, so the Shell buttons follow the switch.
+func TestNodeShellSaveAnswerBringsRows(t *testing.T) {
+	s := webtest.New(t)
+	_, session := shellAdminUser(t, s)
+	rec := s.As(t, session, "POST", "/-/admin/settings/nodes?node_shell=true", url.Values{"password": {shellPW}, "node_shell": {"true"}})
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `id="node-rows"`) || !strings.Contains(body, `hx-swap-oob="true"`) || !strings.Contains(body, `aria-label="Shell on `) {
+		t.Fatalf("turn on = %d, want the rows out of band with Shell buttons\n%s", rec.Code, body)
+	}
+	rec = s.As(t, session, "POST", "/-/admin/settings/nodes", url.Values{"node_shell": {"false"}})
+	body = rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `id="node-rows"`) || strings.Contains(body, `aria-label="Shell on `) {
+		t.Fatalf("turn off = %d, want the rows out of band with no Shell buttons\n%s", rec.Code, body)
+	}
+}
