@@ -18,7 +18,7 @@ import (
 // Status tab, that tab's; each is sent once at connect and again only when its
 // markup changes.
 func TestTileLiveStream(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -56,7 +56,7 @@ func TestTileLiveStream(t *testing.T) {
 // connect and again whenever the rendered rows change (here a domain is added
 // while it is open), and the list reads itself on that event.
 func TestTileLiveStreamDomains(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -111,7 +111,7 @@ func TestTilePolls(t *testing.T) {
 // page is told (the socket re-subscribes and gets the route's 404) instead of
 // staying silent.
 func TestTileLiveEndsWhenDeleted(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -152,7 +152,7 @@ func sseAddr(t *testing.T, page string) string {
 // The stream starts from the word the drawer drew, so an unchanged status
 // sends no word: running, stopped, paused (a container) and a paused cron.
 func TestTileLiveNoWordWhenUnchanged(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		for _, state := range []string{"running", "exited", "paused"} {
@@ -183,7 +183,7 @@ func TestTileLiveNoWordWhenUnchanged(t *testing.T) {
 
 // A change between the draw and the stream's first read is sent once.
 func TestTileLiveWordChangedSinceDraw(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -194,13 +194,4 @@ func TestTileLiveWordChangedSinceDraw(t *testing.T) {
 			t.Errorf("word sent %d times, want once:\n%s", strings.Count(body, "event: word\n"), body)
 		}
 	})
-}
-
-// restorePace puts back each pace variable the test changes, when it ends.
-func restorePace(t *testing.T, ps ...*time.Duration) {
-	t.Helper()
-	for _, p := range ps {
-		old := *p
-		t.Cleanup(func() { *p = old })
-	}
 }

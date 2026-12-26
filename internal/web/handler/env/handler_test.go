@@ -459,7 +459,7 @@ func TestCreateSlice(t *testing.T) {
 // A job's stream sends its rendered status, the finished state included,
 // then ends.
 func TestJobEvents(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	s := webtest.New(t)
 	s.Healthy(s.Tile.Env)
@@ -640,7 +640,7 @@ func TestInstanceAndSliceRename(t *testing.T) {
 // region once at connect and again only when a region's markup changes: a
 // switchover with no standby is refused, not queued.
 func TestInstanceLiveStream(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	s := webtest.New(t)
 	pg := operated(t, s)
@@ -678,7 +678,7 @@ func TestInstanceLiveStream(t *testing.T) {
 // A drawer opened before any job exists gets the job region on a later poll,
 // once a deploy is queued, without a reload.
 func TestInstanceLiveJobAppears(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	s := webtest.New(t)
 	pg := operated(t, s)
@@ -760,7 +760,7 @@ func TestCreateTileStepsDoNotCreate(t *testing.T) {
 // An instance drawer whose database is deleted while it is open ends its
 // stream instead of staying silent.
 func TestInstanceLiveEndsWhenDeleted(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	for _, tab := range []string{"overview", "settings"} {
 		t.Run(tab, func(t *testing.T) {
@@ -789,7 +789,7 @@ func TestInstanceLiveEndsWhenDeleted(t *testing.T) {
 // A slice drawer whose slice is deleted while it is open ends its stream
 // instead of showing a stale read for ever.
 func TestSliceLiveEndsWhenDeleted(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	s := webtest.New(t)
 	ctx := context.Background()

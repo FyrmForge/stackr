@@ -101,7 +101,7 @@ func countOf(xs []string, v string) int {
 }
 
 func TestLiveKinds(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &envh.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &envh.LiveEvery)
 	stream.PollEvery, envh.LiveEvery = 10*time.Millisecond, 0
 	prev := tile.LiveEvery
 	tile.LiveEvery = 0

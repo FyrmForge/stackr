@@ -90,6 +90,7 @@ class TermPane extends HTMLElement {
       if (typeof e.data === "string") {
         const m = JSON.parse(e.data);
         if (m.type === "exit") this.exit = m;
+        if (m.type === "ready" && size > 1 << 20) term.write("\r\n[paste too big, nothing was sent]\r\n");
         if (m.type === "ready") held = held?.forEach(send) ?? null;
         return;
       }
@@ -111,9 +112,8 @@ class TermPane extends HTMLElement {
       const tell = () => this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
       if (asking) asking.addEventListener("close", tell, { once: true }); else tell();
     };
-    // Keys and pastes wait for the ready frame: sent sooner they are lost, and
-    // a paste across the opening would run only its tail. Past 1 MiB all of it
-    // goes, never a part.
+    // Keys and pastes wait for the ready frame: sent sooner they are lost, or only
+    // a paste's tail runs. Past 1 MiB all of it goes, never a part.
     let held: Uint8Array<ArrayBuffer>[] | null = [];
     let size = 0;
     const send = (b: Uint8Array<ArrayBuffer>): void => {

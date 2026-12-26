@@ -308,11 +308,11 @@ func TestOnlyADoneRestoreClearsAHalfWrittenVolume(t *testing.T) {
 // failFirstLoad fails the first dump load once armed.
 type failFirstLoad struct {
 	*dockerfake.Fake
-	armed *atomic.Bool
+	left *atomic.Int32 // loads still to fail
 }
 
 func (f failFirstLoad) ExecStream(ctx context.Context, id string, cmd []string, stdin io.Reader) (io.Reader, func() error, error) {
-	if stdin != nil && f.armed.CompareAndSwap(true, false) {
+	if stdin != nil && f.left.Add(-1) >= 0 {
 		_, _ = io.Copy(io.Discard, stdin)
 		return nil, nil, errors.New("bad dump")
 	}
@@ -321,7 +321,7 @@ func (f failFirstLoad) ExecStream(ctx context.Context, id string, cmd []string, 
 
 func TestRolledBackDumpRefusesNothing(t *testing.T) {
 	t.Parallel()
-	d := failFirstLoad{Fake: dockerfake.New(), armed: &atomic.Bool{}}
+	d := failFirstLoad{Fake: dockerfake.New(), left: &atomic.Int32{}}
 	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
 	w := newWorld(t, WithDocker(d))
 	w.fake = d.Fake
@@ -329,7 +329,7 @@ func TestRolledBackDumpRefusesNothing(t *testing.T) {
 	pg, _, v := w.pg(t, "pg")
 	run := w.dumpOf(t, v)
 	queued := time.Now().Add(-time.Hour)
-	d.armed.Store(true)
+	d.left.Store(1)
 	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
 	must(t, err)
 	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "rolled back") {
@@ -386,7 +386,7 @@ func TestGoodDataClearsAnOlderHalfWrittenRestore(t *testing.T) {
 // A rollback only puts back what was there: half written stays half written.
 func TestRolledBackDumpKeepsAnOlderHalfWrittenVerdict(t *testing.T) {
 	t.Parallel()
-	d := failFirstLoad{Fake: dockerfake.New(), armed: &atomic.Bool{}}
+	d := failFirstLoad{Fake: dockerfake.New(), left: &atomic.Int32{}}
 	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
 	w := newWorld(t, WithDocker(d))
 	w.fake = d.Fake
@@ -395,7 +395,7 @@ func TestRolledBackDumpKeepsAnOlderHalfWrittenVerdict(t *testing.T) {
 	run := w.dumpOf(t, v)
 	queued := time.Now().Add(-time.Hour)
 	w.restored(t, v, job.Failed, queued.Add(time.Minute))
-	d.armed.Store(true)
+	d.left.Store(1)
 	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
 	must(t, err)
 	if got := w.wait(t, first.ID); got.State != job.Failed || !strings.Contains(got.Error, "rolled back") {
@@ -403,5 +403,143 @@ func TestRolledBackDumpKeepsAnOlderHalfWrittenVerdict(t *testing.T) {
 	}
 	if err := w.orch.runGateTile(withRanFirst(ctx, queued), pg.ID); err == nil {
 		t.Error("the gate passed on a volume still half written")
+	}
+}
+
+// settled waits for a job and for what runs as it ends: both happen under the
+// runner's lock, which Cancel takes too.
+func (w *world) settled(t *testing.T, id string) Job {
+	t.Helper()
+	j := w.wait(t, id)
+	_ = w.orch.jobs.Cancel(context.Background(), id)
+	return j
+}
+
+// restoreProblem is the banner's problem of v's restore, nil when none.
+func restoreProblem(t *testing.T, o *Orchestrator, v store.Volume) *Problem {
+	t.Helper()
+	ps, err := o.Problems(context.Background())
+	must(t, err)
+	for _, p := range ps {
+		if p.Key == "restore."+v.ID {
+			return &p
+		}
+	}
+	return nil
+}
+
+func (w *world) failUnpack(t *testing.T, run store.BackupRun, v store.Volume, method string) {
+	t.Helper()
+	w.fake.Edit(func() { w.fake.Err = map[string]error{method: errors.New("short archive")} })
+	j, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if got := w.settled(t, j.ID); got.State != job.Failed {
+		t.Fatalf("restore = %s %s, want failed", got.State, got.Error)
+	}
+	w.fake.Edit(func() { w.fake.Err = nil })
+}
+
+func TestHalfWrittenVolumeIsAProblemUntilAGoodRestore(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, run := restoreWorld(t)
+	during := false
+	w.fake.OnUntar = func(string) { during = during || restoreProblem(t, w.orch, a) != nil }
+	w.failUnpack(t, run, a, "UntarVolume")
+	if during {
+		t.Error("open while the first unpack still ran")
+	}
+	p := restoreProblem(t, w.orch, a)
+	if p == nil {
+		t.Fatal("no problem after a failed unpack")
+	}
+	want := "The restore of a in acme/shop/dev failed part way. Its data is incomplete. Restore it again before you start api."
+	link := "/acme/shop/dev?drawer=" + a.ID + "&tab=backups"
+	if p.Severity != SevCritical || p.Message != want || p.Link != link || p.LinkText != "Open backups" {
+		t.Errorf("problem = %+v", p)
+	}
+	good, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	if got := w.settled(t, good.ID); got.State != job.Done {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("still open after a good restore: %+v", p)
+	}
+}
+
+func TestRestoreProblemDismissedComesBackAndGoesWithItsVolume(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	w.failUnpack(t, run, a, "TarVolume") // the pre-restore backup: nothing written
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("a failed pre-backup opened %+v", p)
+	}
+	w.failUnpack(t, run, a, "UntarVolume")
+	must(t, w.orch.DismissProblem(ctx, "restore."+a.ID))
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Fatalf("not dismissed: %+v", p)
+	}
+	w.failUnpack(t, run, a, "UntarVolume")
+	if restoreProblem(t, w.orch, a) == nil {
+		t.Error("a second failure did not bring it back")
+	}
+	must(t, w.st.Volumes.Delete(ctx, a.ID))
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("open for a deleted volume: %+v", p)
+	}
+}
+
+func TestDatabaseRestoreProblemNamesItsApps(t *testing.T) {
+	t.Parallel()
+	d := failFirstLoad{Fake: dockerfake.New(), left: &atomic.Int32{}}
+	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(d))
+	w.fake = d.Fake
+	ctx := context.Background()
+	_, m, v := w.pg(t, "pg")
+	slice, api := w.tile(t, "ordersdb", false), w.tile(t, "api", true)
+	p := store.Provision{
+		ID: uuid.NewString(), TileID: slice.ID, InstanceID: m.ID,
+		DBName: "shop_dev_orders", DBUser: "shop_dev_orders", CreatedAt: time.Now(),
+	}
+	must(t, w.st.Provisions.Create(ctx, p))
+	must(t, w.st.Bindings.Create(ctx, store.Binding{
+		ID: uuid.NewString(), ProvisionID: p.ID, ConsumerTileID: api.ID, Access: "write",
+		DBUser: "shop_dev_orders_api", Outputs: "{}", CreatedAt: time.Now(),
+	}))
+	run := w.dumpOf(t, v)
+	d.left.Store(2) // the load and the rollback
+	j, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if got := w.settled(t, j.ID); got.State != job.Failed {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	got := restoreProblem(t, w.orch, v)
+	if got == nil || !strings.HasSuffix(got.Message, "before you start pg, api.") {
+		t.Errorf("problem = %+v", got)
+	}
+}
+
+// The panel died mid unpack: the boot fails the job and opens the problem.
+func TestRestoreCutOffByARestartIsAProblemAtBoot(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.Close())
+	now := time.Now()
+	must(t, w.st.Jobs.Create(ctx, store.Job{
+		ID: uuid.NewString(), Kind: string(kindRestore), State: job.Running,
+		Payload: `{"target_volume_id":"` + a.ID + `","half_written":true}`,
+		LockSet: store.StringList{"volume:" + a.ID}, CreatedAt: now, StartedAt: &now,
+	}))
+	dir := w.orch.cfg.DataDir
+	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
+		WithDocker(w.fake), WithVIP(vipStub{}),
+		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+	must(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	if restoreProblem(t, o, a) == nil {
+		t.Error("no problem after the boot")
 	}
 }

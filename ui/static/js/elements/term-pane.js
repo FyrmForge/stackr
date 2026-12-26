@@ -71,6 +71,8 @@ class TermPane extends HTMLElement {
                 const m = JSON.parse(e.data);
                 if (m.type === "exit")
                     this.exit = m;
+                if (m.type === "ready" && size > 1 << 20)
+                    term.write("\r\n[paste too big, nothing was sent]\r\n");
                 if (m.type === "ready")
                     held = held?.forEach(send) ?? null;
                 return;
