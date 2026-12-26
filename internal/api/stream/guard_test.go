@@ -554,3 +554,22 @@ func TestGuardReleaseWaitsForHooks(t *testing.T) {
 		}
 	})
 }
+
+// A panicking hook cuts nothing more: the stream still ends and the hooks
+// after it still run.
+func TestGuardPanickingHookKeepsTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCred()
+		g := open(t, f.rights("hook-panic"))
+		var second atomic.Bool
+		g.OnCut(func(error) { panic("nil leaf") })
+		g.OnCut(func(error) { second.Store(true) })
+		start := time.Now()
+		f.set(fmt.Errorf("%w: gone", ErrRevoked), nil)
+		cutAt(t, g, start, ErrRevoked)
+		synctest.Wait()
+		if !second.Load() {
+			t.Error("the hook after a panicking one never ran")
+		}
+	})
+}
