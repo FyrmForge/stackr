@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -46,6 +47,18 @@ func (o *Orchestrator) redeployRestored(ctx context.Context) {
 // keyPruneHold is the settings row holding when the panel was last restored.
 const keyPruneHold = "backup_prune_hold_since"
 
+// cancelledOnRestore are the queued kinds the first boot after a restore drops:
+// they start or change what runs, back up a volume not restored yet, or may
+// have run since the archive and would overwrite newer data.
+var cancelledOnRestore = slices.Concat(startKinds, []string{
+	string(kindPush), string(kindPR), string(kindRun), string(kindSeed), string(kindImageWatch),
+	string(kindOrgApply), string(kindServerApply), string(kindPGUpgrade), string(kindPGRollback), string(kindPGExt),
+	string(kindRestoreInstance), string(kindPromoteRestore), string(kindFailover),
+	string(kindDiskCheck), string(kindVolumeToDisk), string(kindObserveMove), string(kindMovePanelDB),
+	string(kindUpgrade), string(kindWorkerRollout), string(kindBackup), string(kindNodeBackup),
+	string(kindVolumeWipe), string(kindRestore), string(kindBucketRestore), string(kindBucketSync),
+})
+
 // restoredNote closes the panel backup an archive was taken by.
 const restoredNote = "The panel was restored from this archive."
 
@@ -71,7 +84,9 @@ func (o *Orchestrator) settleRestored(ctx context.Context) {
 	}
 	for _, j := range js {
 		// what the archive left queued would start apps on volumes not restored yet
-		if j.State != job.Running && j.Lane != job.System {
+		var pr prJob
+		_ = json.Unmarshal([]byte(j.Payload), &pr) // a closed PR only deletes: it stays
+		if j.State != job.Running && j.Lane != job.System && slices.Contains(cancelledOnRestore, j.Kind) && pr.Action != "closed" {
 			if err := o.jobRows.Finish(ctx, j, job.Cancelled, "queued before the panel was restored; run it again"); err != nil {
 				slog.Warn("restore: queued job not cancelled", "job", j.ID, "err", err)
 			}
@@ -168,7 +183,7 @@ func (o *Orchestrator) ranBeforeRestore(ctx context.Context, t Tile) (bool, erro
 		return false, err
 	}
 	for _, j := range js {
-		if j.State != job.Done {
+		if j.State != job.Done && (j.Kind != string(kindStop) || !job.Live(j.State)) { // a queued stop still counts
 			continue
 		}
 		switch j.Kind {

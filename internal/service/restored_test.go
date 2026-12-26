@@ -410,3 +410,127 @@ func TestRestoreSkipsAnEnvWhoseLegacyMoveThisBootClosed(t *testing.T) {
 		})
 	}
 }
+
+// What the archive left queued is cancelled when it starts or changes running
+// things, or could back up a volume that is not restored yet. Every job kind is
+// named here, so a new one has to be decided.
+func TestSettleRestoredCancelsOnlyWhatStartsThings(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	cancelled := map[jobs.Kind]bool{}
+	for _, k := range []jobs.Kind{
+		kindDeploy, kindPromote, kindEnvSync, kindStart, kindRestart, kindPush, kindPR, kindRun, kindSeed,
+		kindPGUpgrade, kindPGRollback, kindPGExt, kindUpgrade, kindRestoreInstance, kindPromoteRestore,
+		kindFailover, kindImageWatch, kindOrgApply, kindServerApply, kindVolumeToDisk, kindDiskCheck,
+		kindObserveMove, kindMovePanelDB, kindWorkerRollout, kindBackup, kindNodeBackup,
+		kindVolumeWipe, kindRestore, kindBucketRestore, kindBucketSync,
+	} {
+		cancelled[k] = true
+	}
+	w.orch.SetUpgradeHeld(true) // the queue stands still
+	queued := map[jobs.Kind]string{}
+	for k := range w.orch.handlers() {
+		queued[k] = uuid.NewString()
+		must(t, w.st.Jobs.Create(ctx, store.Job{ID: queued[k], Kind: string(k), State: job.Queued, Payload: "{}", CreatedAt: time.Now()}))
+	}
+	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+	w.orch.settleRestored(ctx)
+	for k, id := range queued {
+		j, err := w.st.Jobs.Get(ctx, id)
+		must(t, err)
+		if got := j.State == job.Cancelled; got != cancelled[k] {
+			t.Errorf("%s is %s, want cancelled %v", k, j.State, cancelled[k])
+		}
+	}
+}
+
+// A stop still queued in the archive keeps its app down.
+func TestStopQueuedInTheArchiveKeepsTheAppDown(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	app := w.tile(t, "app", false)
+	old := time.Now().Add(-time.Hour)
+	must(t, w.st.Jobs.Create(ctx, store.Job{
+		ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Done, LockSet: store.StringList{app.ID},
+		Payload: "{}", CreatedAt: old,
+	}))
+	w.orch.SetUpgradeHeld(true)
+	stop, err := w.orch.enqueue(ctx, kindStop, tileJob{TileID: app.ID}, app.ID)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+	w.orch.settleRestored(ctx)
+	w.orch.redeployRestored(ctx)
+	if j, _ := w.st.Jobs.Get(ctx, stop.ID); j.State != job.Queued {
+		t.Errorf("stop is %s, want it kept", j.State)
+	}
+	if n := len(queuedOf(t, w, kindDeploy, app.ID)); n != 0 {
+		t.Errorf("%d deploys of a stopped app", n)
+	}
+}
+
+// A backup still queued in the archive would run ahead of the restores, on the
+// lost volume, and the restore would take it as the newest one.
+func TestQueuedBackupOfALostVolumeIsNotRestored(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	app := w.tile(t, "app", false)
+	v := w.plain(t, "a")
+	w.mounted(t, app, v)
+	good := w.archived(t, v)
+	w.fake.Volumes = nil // the server is gone
+	must(t, w.st.Jobs.Create(ctx, store.Job{
+		ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Done, LockSet: store.StringList{app.ID},
+		Payload: "{}", CreatedAt: time.Now().Add(-time.Hour),
+	}))
+	w.orch.SetUpgradeHeld(true)
+	queued, err := w.orch.BackupNow(ctx, v.ID, "", "", backup.Live)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+	w.orch.settleRestored(ctx)
+	w.orch.SetUpgradeHeld(false)
+	w.orch.jobs.Wake()
+	w.ended(t, queued.ID)
+	w.orch.SetUpgradeHeld(true)
+	w.orch.redeployRestored(ctx)
+	rs := queuedOf(t, w, kindRestore, v.ID)
+	if len(rs) != 1 || !strings.Contains(rs[0].Payload, good.ID) {
+		t.Errorf("restores = %+v, want one of the run %s", rs, good.ID)
+	}
+}
+
+// A wipe queued in the archive may have run since: running it again would take
+// what was written after it.
+func TestWipeQueuedInTheArchiveDoesNotRun(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	v := w.dataVol(t)
+	w.orch.SetUpgradeHeld(true)
+	j, err := w.orch.WipeVolume(ctx, v.ID, false, false)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+	w.orch.settleRestored(ctx)
+	w.orch.SetUpgradeHeld(false)
+	w.orch.jobs.Wake()
+	if got := w.ended(t, j.ID); got.State != job.Cancelled || w.calls("UntarVolume") != 0 {
+		t.Errorf("wipe = %s, %d writes to the volume", got.State, w.calls("UntarVolume"))
+	}
+}
+
+// A closed PR only deletes its env, so it stays queued.
+func TestClosedPRQueuedInTheArchiveStays(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	w.orch.SetUpgradeHeld(true)
+	id := uuid.NewString()
+	must(t, w.st.Jobs.Create(ctx, store.Job{ID: id, Kind: string(kindPR), State: job.Queued, Payload: `{"action":"closed"}`, CreatedAt: time.Now()}))
+	must(t, os.WriteFile(filepath.Join(w.orch.cfg.DataDir, installspec.RestoredMarker), nil, 0o600))
+	w.orch.settleRestored(ctx)
+	if j, _ := w.st.Jobs.Get(ctx, id); j.State != job.Queued {
+		t.Errorf("closed PR job is %s", j.State)
+	}
+}
