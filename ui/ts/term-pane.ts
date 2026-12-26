@@ -70,7 +70,6 @@ class TermPane extends HTMLElement {
     this.term = term;
     fit.fit();
     if (this.ticketed) term.write("Opening shell");
-    if (this.ticketed) term.focus();
 
     const url = new URL(this.getAttribute("url") ?? "", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -85,6 +84,7 @@ class TermPane extends HTMLElement {
     ws.onopen = () => {
       if (ticket !== null) ws.send(JSON.stringify({ type: "open", ticket }));
       resize(term.cols, term.rows);
+      if (this.ticketed) term.focus(); // not sooner: the modal password dialog is still closing
     };
     ws.onmessage = (e) => {
       if (typeof e.data === "string") {

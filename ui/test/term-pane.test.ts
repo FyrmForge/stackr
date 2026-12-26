@@ -281,9 +281,13 @@ test("disconnect stops the xterm retry", () => {
 test("a ticketed shell takes focus once open, a tile does not", () => {
   const p = make({ url: "/x", ticket: "T1" });
   p.connect();
+  // the password dialog is still modal while the pane lands: focus then is refused
+  assert.equal(terms[terms.length - 1].focused, false);
+  up(lastSocket());
   assert.equal(terms[terms.length - 1].focused, true);
   const t = make({ url: "/x" });
   t.connect();
+  up(lastSocket());
   assert.equal(terms[terms.length - 1].focused, false);
 });
 
