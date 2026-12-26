@@ -45,16 +45,11 @@ class LogPane extends HTMLElement {
   // the stream says what follows does not continue the rows here (a new container,
   // a trimmed run log): empty the pane. Follow stays as the reader left it.
   private onReset = (): void => {
-    const lines = this.lines();
-    lines?.replaceChildren();
+    this.lines()?.replaceChildren();
     this.pinned = 0;
-    if (!lines || !this.hasAttribute("gap")) return;
-    this.removeAttribute("gap"); // main.js: the drawer was drawn again after a lost connection
-    const row = document.createElement("div"); // as LogMissing in log_pane.templ
-    row.className = "text-rw-faint";
-    row.dataset.gap = "";
-    row.textContent = "Some lines may be missing here.";
-    lines.append(row);
+    if (!this.hasAttribute("gap")) return; // main.js: drawn again after a lost connection
+    this.removeAttribute("gap");
+    this.lines()?.append(Object.assign(document.createElement("div"), { className: "text-rw-faint", textContent: "Some lines may be missing here." }));
   };
 
   // only the reader's scroll up stops follow. A trim clamps scrollTop too, and
