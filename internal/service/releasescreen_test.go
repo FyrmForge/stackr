@@ -119,12 +119,7 @@ func TestMemberNamesNeverFallBackToEmail(t *testing.T) {
 	w.e.Member(t, w.acme, named, "member")
 	w.e.Member(t, w.acme, blank, "member")
 	for id, name := range map[string]string{named: "Nia", blank: ""} {
-		u, err := w.e.Store.Users.Get(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u.Name = name
-		if err := w.e.Store.Users.Update(ctx, u); err != nil {
+		if err := w.e.Store.Users.SetColumn(ctx, id, "name", name, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

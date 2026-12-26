@@ -94,10 +94,17 @@ func (o *Orchestrator) editNotes(ctx context.Context, fn func(*addressNotes) boo
 
 // addressNotices is one pass of everything above. It runs after each watch
 // pass and each records sync, one at a time: an older pass writing last would
-// clear a problem a newer one opened.
+// clear a problem a newer one opened. A call that finds a pass going leaves
+// one more to it and returns, so a slow node never holds up the watch.
 func (o *Orchestrator) addressNotices(ctx context.Context) {
-	o.addr.note.Lock()
-	defer o.addr.note.Unlock()
+	o.addr.note.Do(func() {
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		o.noticePass(ctx)
+	})
+}
+
+func (o *Orchestrator) noticePass(ctx context.Context) {
 	cs, err := o.AddressChanges(ctx)
 	if err != nil {
 		return
@@ -312,6 +319,7 @@ func (o *Orchestrator) KeepTypedAddress(ctx context.Context, by *Principal, ref 
 		slog.Error("audit", "action", auditAddrKeep, "error", err.Error())
 	}
 	o.clearProblem(ctx, addrTypedAlert(n.ID))
+	o.detach(ctx, o.addressNotices) // opens it again if the match was lost meanwhile
 	return nil
 }
 

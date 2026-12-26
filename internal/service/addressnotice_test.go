@@ -105,18 +105,18 @@ func TestNoticeChangedOpensAndExpires(t *testing.T) {
 	ctx := context.Background()
 	done := r.now
 	r.finish(t, "c1", 21, done)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	sev, msg, ok := problemText(t, r.o, addrChangedAlert("c1"))
 	if !ok || sev != SevInfo || msg != "Address changed from "+ipX+" to "+ipY+". 21 records moved, 1 not moved." {
 		t.Fatalf("notice = %v %q %q", ok, sev, msg)
 	}
 	r.at(done.Add(23 * time.Hour))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if !r.o.hasProblem(ctx, addrChangedAlert("c1")) {
 		t.Fatal("notice gone before 24 hours")
 	}
 	r.at(done.Add(25 * time.Hour))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrChangedAlert("c1")) {
 		t.Fatal("notice still there after 24 hours")
 	}
@@ -128,7 +128,7 @@ func TestNoticeChangedNeedsAMovedRecordAndGoesOnDismiss(t *testing.T) {
 	ctx := context.Background()
 	r.finish(t, "none", 0, r.now)
 	r.finish(t, "some", 1, r.now)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrChangedAlert("none")) {
 		t.Fatal("a notice for a change that moved nothing")
 	}
@@ -136,7 +136,7 @@ func TestNoticeChangedNeedsAMovedRecordAndGoesOnDismiss(t *testing.T) {
 		t.Fatalf("notice = %v %q", ok, msg)
 	}
 	must(t, r.o.DismissAddressChange(ctx, r.admin, "some"))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrChangedAlert("some")) {
 		t.Fatal("notice survived the dismiss")
 	}
@@ -149,20 +149,20 @@ func TestNoticeMailOncePerChangeAcrossRestart(t *testing.T) {
 	box := &noticeBox{}
 	r.reboot(t, box)
 	r.finish(t, "c1", 3, r.now)
-	r.o.addressNotices(ctx) // no mail connector yet
+	r.o.noticesForTest(ctx) // no mail connector yet
 	r.o.WaitMail()
 	if box.count() != 0 {
 		t.Fatal("mail sent with mail off")
 	}
 	r.mailOn(t)
-	r.o.addressNotices(ctx)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 || box.sent[0].To[0].Email != "adm@x.test" || !strings.Contains(box.sent[0].Text, "3 records moved") {
 		t.Fatalf("sent %d: %+v", box.count(), box.sent)
 	}
 	r.reboot(t, box)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 {
 		t.Fatalf("a restart sent it again: %d", box.count())
@@ -177,7 +177,7 @@ func TestNoticeNoMailForAnOldChange(t *testing.T) {
 	r.reboot(t, box)
 	r.mailOn(t)
 	r.finish(t, "old", 3, r.now.Add(-48*time.Hour))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 0 {
 		t.Fatal("mail for a change that finished two days ago")
@@ -200,8 +200,8 @@ func TestNoticeHeldChangeMailsOnce(t *testing.T) {
 		t.Fatalf("changes = %+v", cs)
 	}
 	r.at(r.now.Add(heldMailAfter))
-	r.o.addressNotices(ctx)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 || !strings.Contains(box.sent[0].Text, "Move now") {
 		t.Fatalf("held mail: %d %+v", box.count(), box.sent)
@@ -214,18 +214,18 @@ func TestNoticeTypedHintAndKeep(t *testing.T) {
 	ctx := context.Background()
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
-	r.o.addressNotices(ctx) // nothing found yet
+	r.o.noticesForTest(ctx) // nothing found yet
 	sev, msg, ok := problemText(t, r.o, addrTypedAlert("w1"))
 	if !ok || sev != SevInfo || msg != "w1's address is typed in. Switch to Automatic so stackr follows changes." {
 		t.Fatalf("hint = %v %q %q", ok, sev, msg)
 	}
 	r.seed(t, "w1", ipX) // the same as found
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevInfo {
 		t.Fatalf("same as found: %q", sev)
 	}
 	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("hint back after keep")
 	}
@@ -233,14 +233,14 @@ func TestNoticeTypedHintAndKeep(t *testing.T) {
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", ipZ)
 	must(t, err)
 	r.seed(t, "w1", ipZ)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if !r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("no hint for a new typed value")
 	}
 	// back to Automatic: gone
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", "")
 	must(t, err)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("hint on an Automatic node")
 	}
@@ -259,8 +259,8 @@ func TestNoticeTypedDiffersIsRedMailsOnceAndCanBeKept(t *testing.T) {
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
 	r.seed(t, "w1", ipY)
-	r.o.addressNotices(ctx)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	sev, msg, ok := problemText(t, r.o, addrTypedAlert("w1"))
 	if !ok || sev != SevCritical || msg != "w1's typed address is "+ipX+", but the internet sees "+ipY+"." {
@@ -271,14 +271,14 @@ func TestNoticeTypedDiffersIsRedMailsOnceAndCanBeKept(t *testing.T) {
 	}
 	// a load balancer in front: kept while they differ, the red goes
 	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("red problem after keep")
 	}
 	// another typed value is a new question
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", ipZ)
 	must(t, err)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
 		t.Fatalf("new value: %q", sev)
 	}
@@ -292,33 +292,31 @@ func TestNoticeKeptWhileMatchingStillGoesRed(t *testing.T) {
 	must(t, err)
 	r.seed(t, "w1", ipX)
 	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("hint after keep")
 	}
 	r.seed(t, "w1", ipY) // it stops matching
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
 		t.Fatalf("after the match is lost: %q", sev)
 	}
 }
 
 // Two passes overlap: the first read the node before its address stopped
-// matching and writes last. The red problem of the second must stay.
+// matching and writes last. The second does not wait for it (the address
+// watch would stand still behind a slow node), and its red problem stays.
 func TestNoticeOldPassNeverClearsANewerProblem(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
-	n, err := r.o.store.Nodes.Get(ctx, "w1")
-	must(t, err)
-	n.PublicIP = ipX // straight in the store: no pass starts on its own
-	must(t, r.o.store.Nodes.Update(ctx, n))
+	r.typed(t, ipX)
 	r.seed(t, "w1", ipX)
 	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
+	r.o.SettleForTest() // no other pass reads the clock
 
 	read, write := make(chan struct{}), make(chan struct{})
 	var first atomic.Bool
-	r.o.SettleForTest()                    // the boot's own pass reads the clock too
 	r.o.addr.seam.now = func() time.Time { // a pass asks the time after its reads, before its writes
 		if first.CompareAndSwap(false, true) {
 			close(read)
@@ -326,21 +324,96 @@ func TestNoticeOldPassNeverClearsANewerProblem(t *testing.T) {
 		}
 		return r.now
 	}
-	var wg sync.WaitGroup
-	wg.Go(func() { r.o.addressNotices(ctx) })
+	ended, second := make(chan struct{}), make(chan struct{})
+	go func() { r.o.addressNotices(ctx); close(ended) }()
 	<-read
 	r.seed(t, "w1", ipY) // it stops matching
-	second := make(chan struct{})
-	wg.Go(func() { r.o.addressNotices(ctx); close(second) })
+	go func() { r.o.addressNotices(ctx); close(second) }()
 	select {
 	case <-second:
-	case <-time.After(300 * time.Millisecond): // it waits for the first
+	case <-time.After(20 * time.Second):
+		t.Error("the second pass waits for the first")
 	}
 	close(write)
-	wg.Wait()
+	<-ended
+	<-second
 	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
 		t.Fatalf("after both passes: %q", sev)
 	}
+}
+
+// notesGate holds the first read of the notices row until write closes.
+type notesGate struct {
+	store.SettingStore
+	once        *sync.Once
+	read, write chan struct{}
+}
+
+func (g notesGate) Get(ctx context.Context, key string) (string, bool, error) {
+	if key == addressNotesKey {
+		g.once.Do(func() { close(g.read); <-g.write })
+	}
+	return g.SettingStore.Get(ctx, key)
+}
+
+// The address watch does not wait for its notice pass: one stuck on a slow
+// node would make every later look at the addresses skip.
+func TestNoticeStuckPassNeverHoldsTheWatch(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	r.o.SettleForTest()
+	g := notesGate{r.o.store.Settings, new(sync.Once), make(chan struct{}), make(chan struct{})}
+	r.o.store.Settings = g
+	ended := make(chan struct{})
+	go func() { r.o.CheckAddresses(context.Background()); close(ended) }()
+	<-g.read
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Error("the watch waits for its notice pass")
+	}
+	close(g.write)
+	<-ended
+}
+
+// auditHook runs f when an audit entry is written.
+type auditHook struct {
+	store.SecurityEventStore
+	f func()
+}
+
+func (h auditHook) Create(ctx context.Context, e store.SecurityEvent) error {
+	h.f()
+	return h.SecurityEventStore.Create(ctx, e)
+}
+
+// The address stops matching while Keep runs and a pass opens the red
+// problem: Keep was pressed for the match, so the problem comes back.
+func TestNoticeKeepNeverHidesAProblemOpenedMeanwhile(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	r.typed(t, ipX)
+	r.seed(t, "w1", ipX)
+	r.o.SettleForTest()
+	r.o.store.SecurityEvents = auditHook{r.o.store.SecurityEvents, func() { // after Keep's reads, before its clear
+		r.seed(t, "w1", ipY)
+		r.o.noticesForTest(ctx)
+	}}
+	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1"))
+	r.o.SettleForTest()
+	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev != SevCritical {
+		t.Fatalf("after Keep: %q", sev)
+	}
+}
+
+// typed puts a typed address on w1 straight in the store: no pass starts.
+func (r *addrRig) typed(t *testing.T, ip string) {
+	t.Helper()
+	n, err := r.o.store.Nodes.Get(context.Background(), "w1")
+	must(t, err)
+	n.PublicIP = ip
+	must(t, r.o.store.Nodes.Update(context.Background(), n))
 }
 
 // blockBox holds every send until released.
@@ -364,7 +437,7 @@ func TestNoticeSlowMailServerBlocksNothing(t *testing.T) {
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
 	r.finish(t, "c1", 2, r.now)
-	r.o.addressNotices(ctx) // a send is stuck now
+	r.o.noticesForTest(ctx) // a send is stuck now
 	done := make(chan error, 1)
 	go func() { done <- r.o.KeepTypedAddress(ctx, r.admin, "w1") }()
 	select {
@@ -390,19 +463,17 @@ func TestNoticeMailFlagIsGivenBackWhenNobodyWasMailed(t *testing.T) {
 	// the only admin is disabled: the flag must not stay claimed
 	us, _ := r.o.users.List(ctx)
 	for _, u := range us {
-		u.Active = false
-		must(t, r.o.store.Users.Update(ctx, u))
+		must(t, r.o.store.Users.SetColumn(ctx, u.ID, "active", false, time.Now()))
 	}
 	r.finish(t, "c1", 2, r.now)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if n, _ := r.o.loadNotes(ctx); len(n.Mailed) != 0 {
 		t.Fatalf("flag kept with nobody mailed: %v", n.Mailed)
 	}
 	for _, u := range us {
-		u.Active = true
-		must(t, r.o.store.Users.Update(ctx, u))
+		must(t, r.o.store.Users.SetColumn(ctx, u.ID, "active", true, time.Now()))
 	}
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 {
 		t.Fatalf("mails = %d, want 1 once an admin is back", box.count())

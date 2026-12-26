@@ -143,6 +143,7 @@ func (r *addrRig) passes(n int) {
 	r.o.trustAsync.Wait() // a pass a switch to Automatic started in the background
 	for range n {
 		r.o.CheckAddresses(context.Background())
+		r.o.trustAsync.Wait() // its notice pass
 	}
 }
 
