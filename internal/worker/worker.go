@@ -112,6 +112,13 @@ type Server struct {
 	apiOnce sync.Once
 	apiCli  *http.Client
 	apiSet  atomic.Pointer[APISet]
+
+	// What replay put in, for lateReplicas (remap.go); under mu. pushed: the
+	// controller's own rules are in, the saved ones must not come back.
+	savedChains, liveScript string
+	missing, pushed         bool
+	replayed                bool // the saved chains went in once
+	lateEvery               time.Duration
 }
 
 func New(cfg Config) *Server {
@@ -138,6 +145,7 @@ func New(cfg Config) *Server {
 	s.renewNow.Store(cfg.RenewCertNow)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.readDisk, s.diskEvery, s.diskTimeout = s.readDiskDefault, diskEvery, diskTimeout
+	s.lateEvery = 2 * time.Second
 	s.heardController() // a fresh start gives the controller its full window
 	return s
 }
@@ -259,6 +267,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err := s.replayState(ctx); err != nil {
 			slog.Error("worker: replay at start", "err", err)
 		}
+		s.lateReplicas(ctx)
 	}()
 	return serve(ctx, ln, s.Handler())
 }

@@ -538,6 +538,7 @@ func (s *Server) iptables(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	s.pushed = true
 	// A deploy makes its network before it pushes rules: Docker's rules for it
 	// went on top of ours.
 	if err := s.jumpsFirst(r.Context(), s.savedJumps()); err != nil {
@@ -657,6 +658,11 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replayState(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.replayLocked(ctx, nil)
+}
+
+// cs is the container list if the caller has one, else nil.
+func (s *Server) replayLocked(ctx context.Context, cs []remapCtr) error {
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {
@@ -686,8 +692,10 @@ func (s *Server) replayState(ctx context.Context) error {
 			return fmt.Errorf("ip %v: %w: %s", argv, err, out)
 		}
 	}
-	if err := s.restore(ctx, []byte(st.Chains)); err != nil {
-		return err
+	if !s.pushed { // the controller's rules are newer than the saved ones
+		if err := s.replayChains(ctx, st.Chains, cs); err != nil {
+			return err
+		}
 	}
 	if st.Jumps != "" || ms != nil && len(ms.Links)+len(ms.Serves) > 0 {
 		if err := s.waitDockerUser(ctx); err != nil {
