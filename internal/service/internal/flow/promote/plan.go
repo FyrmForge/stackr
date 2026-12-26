@@ -705,6 +705,9 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 			}
 		}
 	}
+	if err := f.planGoneFlips(ctx, p, w); err != nil {
+		return err
+	}
 	// A slice that is new or moved reaches its consumers through their refs.
 	for _, sl := range w.sliced {
 		for _, n := range slices.Sorted(maps.Keys(re.Tiles)) {
@@ -957,6 +960,44 @@ func (f *Flow) readFileIngress(ctx context.Context, w *work, tiles map[string]Ti
 	return nil
 }
 
+// planGoneFlips judges every added row whose host loses a row to the file
+// (any tile) with those rows gone: apply removes them first, so the new row
+// lands on the host as the flip check saw it. Other adds are judged in planDomains.
+func (f *Flow) planGoneFlips(ctx context.Context, p *Plan, w *work) error {
+	names := slices.Sorted(maps.Keys(w.domains))
+	var gone []store.Domain
+	for _, n := range names {
+		gone = append(gone, w.domains[n].remove...)
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	for _, n := range names {
+		for _, sp := range w.domains[n].add {
+			if !slices.ContainsFunc(gone, func(g store.Domain) bool { return sameHost(g.Host, sp.Host) }) {
+				continue
+			}
+			note, err := f.planFlips(ctx, p, w, n, sp.Host, "", sp, gone)
+			if err != nil {
+				return err
+			}
+			key := domKey(sp.Host, sp.Path)
+			for i := range p.Changes {
+				c := &p.Changes[i]
+				if c.Kind == "domain" && c.Tile == n && c.New == key && note != "" && !strings.Contains(c.Impact, note) {
+					c.Impact = strings.Trim(c.Impact+", "+note, ", ")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sameHost is whether two host names are one host (no case, no trailing dot).
+func sameHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+}
+
 // planDomains: the file's domains vs the tile's rows, by host+path.
 func (f *Flow) planDomains(
 	ctx context.Context,
@@ -1092,7 +1133,7 @@ func (f *Flow) planDomains(
 		flipNote := ""
 		if !ok || sigOf(sp) != sigRow(row) {
 			var err error
-			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, sp); err != nil {
+			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, sp, nil); err != nil {
 				return err
 			}
 		}
@@ -1164,7 +1205,7 @@ func (f *Flow) planDomains(
 		}
 		// a split or a merge: every new host takes the place of every row that left the path
 		for _, l := range left {
-			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, a.sp)
+			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, a.sp, nil)
 			if err != nil {
 				return err
 			}
@@ -2550,12 +2591,12 @@ func short(sha string) string { return sha[:min(7, len(sha))] }
 // private address it would open to the public is an impact line the approver
 // confirms (Plan.Opens); a flip from a PR env is refused, nobody there is
 // asked. A private one is the impact line too.
-func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec) (string, error) {
+func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec, gone []store.Domain) (string, error) {
 	if f.RowFlips == nil {
 		return "", nil
 	}
 	pr := w.e.Type == environment.Ephemeral
-	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e.Slug, pr, rowID, host, sp.TileIngress)
+	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e.Slug, pr, rowID, host, sp.TileIngress, gone)
 	if _, conflict := errs.IsConflict(err); conflict {
 		p.block("tile %s: domain %s: %v", name, host, err)
 		return "", nil
