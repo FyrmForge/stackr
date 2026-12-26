@@ -949,6 +949,10 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			notes = append(notes, v.Slug+" holds data; not restored from a backup")
 			continue
 		}
+		// empty here: what was half written is not on it
+		if err := o.wipedRestores(ctx, v.ID); err != nil {
+			return Job{}, notes, err
+		}
 		newest, err := o.newestBackup(ctx, v.ID)
 		if err != nil {
 			return Job{}, notes, err

@@ -26,7 +26,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-const failedSince = "The restore of a failed after this was queued. Check it, then start again."
+const failedSince = "A restore left the data of a incomplete after this was queued. Check it, then start again."
 
 const halfWritten = `{"half_written":true}`
 
@@ -72,7 +72,7 @@ func TestDeployQueuedBehindAFailedRestoreStartsNothing(t *testing.T) {
 	if n := w.calls("Create"); n != 0 {
 		t.Errorf("containers created = %d, want none", n)
 	}
-	again, err := w.orch.Deploy(ctx, api.ID)
+	again, err := w.orch.Deploy(WithActor(ctx, "u1", ""), api.ID)
 	must(t, err)
 	if got := w.wait(t, again.ID); got.State != job.Done || w.calls("Create") == 0 {
 		t.Errorf("deploy by hand = %s %s, %d creates", got.State, got.Error, w.calls("Create"))
@@ -179,7 +179,7 @@ func TestPromoteThatMountsAFailedRestoreStartsNothing(t *testing.T) {
 	close(gate)
 	w.ended(t, first.ID)
 	got := w.ended(t, j.ID)
-	want := "The restore of c failed after this was queued. Check it, then start again."
+	want := "A restore left the data of c incomplete after this was queued. Check it, then start again."
 	if got.State != job.Failed || !strings.Contains(got.Error, want) {
 		t.Errorf("promote = %s %q", got.State, got.Error)
 	}

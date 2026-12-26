@@ -65,6 +65,8 @@ type ranFirst struct {
 	mu    sync.Mutex
 	ids   map[string]bool
 	since time.Time
+	// person: the job is a person's own ask, see jobCtx.
+	person bool
 }
 
 // withRanFirst marks ctx as one deploy's: runFirst records into it, afterDeploy skips what it holds.
@@ -72,6 +74,14 @@ type ranFirst struct {
 // a deploy run from after that counts as run too.
 func withRanFirst(ctx context.Context, since time.Time) context.Context {
 	return context.WithValue(ctx, ranFirstKey{}, &ranFirst{ids: map[string]bool{}, since: since})
+}
+
+// jobCtx is withRanFirst for job j, noting whether a person asked for it:
+// only that may start on a volume a restore left half written.
+func jobCtx(ctx context.Context, j store.Job) context.Context {
+	ctx = withRanFirst(ctx, j.CreatedAt)
+	ranFirstOf(ctx).person = j.ActorID != ""
+	return ctx
 }
 
 func ranFirstOf(ctx context.Context) *ranFirst {
