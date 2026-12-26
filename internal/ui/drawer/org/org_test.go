@@ -197,3 +197,17 @@ func TestShareTestLine(t *testing.T) {
 		t.Error("Test button shown to a non-owner")
 	}
 }
+
+// Without scripts the browser sends the org binding as a GET, which would
+// put the repository in the URL. An org with no base (no owner) has no action.
+func TestOrgConfigPostsWithoutScripts(t *testing.T) {
+	if got := html(t, configForm(ConfigView{Base: "/o"})); !strings.Contains(got, ` method="post" action="/o/config"`) {
+		t.Errorf("config form without a native post: %s", got)
+	}
+	if got := html(t, configForm(ConfigView{})); strings.Contains(got, `action="/config"`) {
+		t.Errorf("config form posts with no base: %s", got)
+	}
+	if got := html(t, Picker(PickerView{Action: "/o/bind"})); !strings.Contains(got, ` method="post" action="/o/bind"`) {
+		t.Errorf("picker form without a native post: %s", got)
+	}
+}

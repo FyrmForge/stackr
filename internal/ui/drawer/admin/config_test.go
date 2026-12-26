@@ -44,3 +44,11 @@ func TestServerConfigTabStates(t *testing.T) {
 		t.Errorf("a waiting plan is not first:\n%s", p)
 	}
 }
+
+// Without scripts the browser sends the server binding as a GET, which would
+// put the repository in the URL.
+func TestConfigFormPostsWithoutScripts(t *testing.T) {
+	if got := renderConfig(t, ConfigView{Base: Base, Connectors: []ConnectorOption{{Value: "c", Label: "GitHub"}}}); !strings.Contains(got, ` method="post" action="`+Base+`/config"`) {
+		t.Errorf("config form without a native post: %s", got)
+	}
+}

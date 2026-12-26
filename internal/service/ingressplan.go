@@ -196,6 +196,7 @@ type hostWant struct {
 type rowFacts struct {
 	org, envID, slug string
 	pr               bool
+	unstored         bool // a row a change adds to no stored tile
 }
 
 func (o *Orchestrator) rowFactsOf(ctx context.Context, tileID string, memo map[string]rowFacts) (rowFacts, error) {
@@ -284,7 +285,7 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 			row.ID = fmt.Sprintf("zz-new-%d", i)
 			if row.TileID == "" {
 				row.TileID = row.ID
-				memo[row.ID] = rowFacts{org: c.OrgID, slug: r.EnvSlug, pr: r.PR}
+				memo[row.ID] = rowFacts{org: c.OrgID, slug: r.EnvSlug, pr: r.PR, unstored: true}
 			}
 		}
 		f, err := o.rowFactsOf(ctx, row.TileID, memo)
@@ -334,8 +335,8 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 	return out, nil
 }
 
-// hostWants resolves every host under c. complete is false when a host's
-// lookup failed; such a host is absent.
+// hostWants resolves every host under c. A host whose lookup failed is
+// absent from the first map and named, with its org, in the second.
 func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]hostWant, map[string]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
@@ -414,9 +415,14 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	if v, ok := c.Zones[z.ID]; ok {
 		z.TileIngress = v
 	}
-	pk, err := o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) {
-		return o.envIngressDefault(ctx, f.org, slug, f.pr, c)
-	}, m)
+	tier := func() (tileingress.Tier, error) { return o.envIngressDefault(ctx, f.org, slug, f.pr, c) }
+	var pk ingressPick
+	if f.unstored {
+		// no public address check: it only turns one public pick into another, and the real node is judged once the row is stored
+		pk, err = o.pickIngress(ctx, z, d.Host, explicit, tier, m)
+	} else {
+		pk, err = o.pickHostWith(ctx, z, d, explicit, tier, m)
+	}
 	if err != nil {
 		return hostWant{}, err
 	}

@@ -179,3 +179,12 @@ func TestPlanReviewRemovalOnlyPrompt(t *testing.T) {
 		t.Errorf("a plan with a change asks the removal question:\n%s", body)
 	}
 }
+
+// PlanReview's form has no action of its own: its buttons post the ticks.
+// Its method is dialog so a native submit (Enter in the gap's password box)
+// never sends the typed secret in the URL.
+func TestPlanReviewFormNoNativeSubmit(t *testing.T) {
+	if out := renderPlan(t, PlanReviewView{}); !strings.Contains(out, ` method="dialog"`) {
+		t.Errorf("PlanReview form without method=\"dialog\": %s", out)
+	}
+}

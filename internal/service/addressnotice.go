@@ -93,8 +93,18 @@ func (o *Orchestrator) editNotes(ctx context.Context, fn func(*addressNotes) boo
 }
 
 // addressNotices is one pass of everything above. It runs after each watch
-// pass and each records sync, and is safe to run twice at once.
+// pass and each records sync, one at a time: an older pass writing last would
+// clear a problem a newer one opened. A call that finds a pass going leaves
+// one more to it and returns, so a slow node never holds up the watch.
 func (o *Orchestrator) addressNotices(ctx context.Context) {
+	o.addr.note.Do(func() {
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		o.noticePass(ctx)
+	})
+}
+
+func (o *Orchestrator) noticePass(ctx context.Context) {
 	cs, err := o.AddressChanges(ctx)
 	if err != nil {
 		return
@@ -103,14 +113,9 @@ func (o *Orchestrator) addressNotices(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	notes, err := o.loadNotes(ctx)
-	if err != nil {
-		slog.Warn("address: notices row unreadable", "err", err)
-		return
-	}
 	now := o.addrNow()
 	o.changeNotices(ctx, cs, now)
-	o.typedNotices(ctx, ns, notes)
+	o.typedNotices(ctx, ns)
 	o.closedNotices(ctx, ns, now)
 	o.pruneNotes(ctx)
 	o.refreshDNSProblem(ctx) // a change that waits, or stopped waiting, shows in the banner
@@ -142,6 +147,17 @@ func (o *Orchestrator) changeNotices(ctx context.Context, cs []AddressChange, no
 	for _, c := range cs {
 		key := addrChangedAlert(c.ID)
 		finished := c.DoneAt != nil && !c.Dismissed && now.Sub(*c.DoneAt) < noticeLife
+		if finished {
+			// the pass may have read the change before an admin dismissed it
+			cur, err := o.AddressChanges(ctx)
+			if err != nil {
+				continue
+			}
+			if i := slices.IndexFunc(cur, func(x AddressChange) bool { return x.ID == c.ID }); i < 0 || cur[i].Dismissed {
+				o.clearProblem(ctx, key)
+				continue
+			}
+		}
 		moved, left := moveCounts(c)
 		switch {
 		case finished && moved > 0:
@@ -237,7 +253,7 @@ func (o *Orchestrator) mailAdmins(ctx context.Context, flag string, m mailtmpl.M
 // typedNotices raises the hint on each typed node behind a router: info
 // while the typed address is what was found (or nothing was found yet), red
 // plus one mail when the internet sees another.
-func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node, notes addressNotes) {
+func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node) {
 	for _, n := range ns {
 		key := addrTypedAlert(n.ID)
 		t, err := netip.ParseAddr(n.PublicIP)
@@ -246,6 +262,12 @@ func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node, notes 
 			continue
 		}
 		found, differs, behind := o.typedDiffers(ctx, n)
+		// read after the slow typedDiffers: a keep pressed meanwhile counts
+		notes, err := o.loadNotes(ctx)
+		if err != nil {
+			slog.Warn("address: notices row unreadable", "err", err)
+			return
+		}
 		switch {
 		case !behind:
 			o.clearProblem(ctx, key)
@@ -309,6 +331,7 @@ func (o *Orchestrator) KeepTypedAddress(ctx context.Context, by *Principal, ref 
 		slog.Error("audit", "action", auditAddrKeep, "error", err.Error())
 	}
 	o.clearProblem(ctx, addrTypedAlert(n.ID))
+	o.detach(ctx, o.addressNotices) // opens it again if the match was lost meanwhile
 	return nil
 }
 
