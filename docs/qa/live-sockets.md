@@ -117,6 +117,17 @@ arrives, "after a drop" the state once the socket is back.
   shows what it loaded and tries again every 30 seconds.
 - A canvas update over 8 MiB, about 3,600 apps in one environment, is refused:
   the canvas then loads itself again and again.
+- A connector that restarts in a new container during a drop keeps its log
+  address, so the panel cannot tell the logs apart: the row "Some lines may be
+  missing here." stands above the new container's lines, or is left out when
+  Follow is off or a search is typed.
+- When only the log connection falls back to event streams, an open log
+  starts anew with its last 200 lines, without that row.
+- When Docker takes a terminal's start and never answers, the user gets the
+  15 second message, but the panel keeps that one connection to Docker until
+  it ends.
+- When the line to Docker drops before a new shell has said its number, that
+  shell can stay behind in the container.
 - One view that sends more than the others can delay them: the turn taking
   is not strictly fair.
 - Views that wait for room hold their update outside the 2 MiB queue, so one
