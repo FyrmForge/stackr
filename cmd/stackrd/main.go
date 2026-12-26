@@ -66,14 +66,12 @@ var (
 	envHamrDevURL     = config.GetEnvOrDefault("HAMR_DEV_URL", "http://localhost:3000")
 	envTrustedProxies = config.GetEnvCSV("TRUSTED_PROXIES")
 	// STACKR_LIVE=sse turns the live sockets off: every stream stays on EventSource.
-	// Taking the sockets out for good (the way back) deletes: this switch and
-	// its test; Deps.LiveSSE and the /-/live routes gated by it in internal/web/server.go;
-	// WithLiveSSE, LiveSSE and Shell.LiveWS in internal/ui/components/shell.go;
-	// data-live-ws in internal/ui/components/layout.templ; the Shell read in
-	// internal/web/render/render.go and its live_test.go; internal/api/stream/mux.go,
-	// ws.go and internal/web/live.go; ui/ts/live-socket.ts, its script tag, the
-	// sse branch of ui/static/js/main.js and the test files named live-socket and
-	// stream-sweep under ui/test.
+	// Once the sockets have proven themselves, the way back goes:
+	// server: this switch, liveSSE and its test, Deps.LiveSSE and its gate in
+	// internal/web/server.go, WithLiveSSE, LiveSSE, Shell.LiveWS, data-live-ws;
+	// browser, ui/ts/live-socket.ts: liveWs, native, logsNative, toNative, inner,
+	// probe, fallback, alive, HEALTH_URL and the stored verdict.
+	// internal/api/stream/ws.go stays: the terminal and port forward need it.
 	envLiveSSE = liveSSE(config.GetEnvOrDefault("STACKR_LIVE", ""))
 )
 
@@ -378,7 +376,10 @@ func run(log *slog.Logger, generate bool) error {
 	}
 
 	log.Info("starting server", "port", envPort, "devMode", envDevMode)
-	return srv.Start()
+	err = srv.Start()
+	// before the deferred closes: a terminal still writes its close rows
+	stream.WaitStopped()
+	return err
 }
 
 // checkPanelDB runs first in every path that touches the database (serve,

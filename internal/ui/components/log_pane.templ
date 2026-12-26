@@ -95,6 +95,11 @@ templ LogGap(n int) {
 	<div class="text-rw-faint" data-gap>{ skipped(n) }</div>
 }
 
+// LogMissing stands where a resumed view may have lost lines.
+templ LogMissing() {
+	<div class="text-rw-faint" data-gap>Some lines may be missing here.</div>
+}
+
 func skipped(n int) string {
 	if n == 1 {
 		return "1 line skipped."

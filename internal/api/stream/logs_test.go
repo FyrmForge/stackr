@@ -178,39 +178,56 @@ func slowRead(t *testing.T, p *pipe) (got, bool) {
 	}
 }
 
+// Rows of the starvation tests, one to a batch. 15 small frames fill the
+// queue so that each one read frees room for a small batch, not for a big one.
+var (
+	bigSmall = HTML(strings.Repeat("y", 132<<10) + ";")
+	bigBig   = HTML(strings.Repeat("x", 250<<10) + ";")
+)
+
+// flooded is a socket whose queue three small views have filled; feed keeps
+// them producing. View 1 is n and still quiet.
+func flooded(t *testing.T, n string) (p *pipe, src map[string]chan Line, feed func()) {
+	t.Helper()
+	src, stopped := sources(n, "s1", "s2", "s3")
+	p, m, _ := dial(t, logPanel(allow, src, stopped), nil)
+	for i, v := range []string{n, "s1", "s2", "s3"} {
+		p.sub(t, i+1, "/t/logs?n="+v)
+		p.want(t, fmt.Sprintf("open %d logs", i+1))
+	}
+	feed = func() {
+		for _, v := range []string{"s1", "s2", "s3"} {
+			for range 3 {
+				src[v] <- Line{HTML: bigSmall}
+			}
+		}
+	}
+	for range 3 * maxEvents {
+		feed()
+		time.Sleep(flushEvery)
+	}
+	if _, b := held(m); b <= maxBytes-len(bigSmall) {
+		t.Fatalf("holds %d bytes, want the queue full", b)
+	}
+	return p, src, feed
+}
+
 // A slow reader must not keep a big batch from the room it waits for: small
 // views that flood the socket queue behind it.
 func TestLogsBigBatchNotStarved(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		src, stopped := sources("big", "s1", "s2", "s3")
-		p, m, _ := dial(t, logPanel(allow, src, stopped), nil)
-		for i, n := range []string{"big", "s1", "s2", "s3"} {
-			p.sub(t, i+1, "/t/logs?n="+n)
-			p.want(t, fmt.Sprintf("open %d logs", i+1))
-		}
-		row := HTML(strings.Repeat("y", 1<<10) + ";")
-		bigRow := HTML(strings.Repeat("x", 60<<10) + ";")
+		p, src, feed := flooded(t, "big")
 		served := 0
-		for range 300 {
-			src["big"] <- Line{HTML: bigRow}
-			for _, n := range []string{"s1", "s2", "s3"} {
-				for range 40 {
-					src[n] <- Line{HTML: row}
+		for range 100 {
+			src["big"] <- Line{HTML: bigBig}
+			feed()
+			if g, ok := slowRead(t, p); ok && g.ID == 1 {
+				if served++; served == 3 {
+					return
 				}
 			}
-			if g, ok := slowRead(t, p); ok {
-				if g.ID == 1 {
-					served++
-				}
-				t.Logf("id %d len %d", g.ID, len(g.Data))
-			}
-			if ev, b := held(m); true {
-				t.Logf("held %d %d", ev, b)
-			}
 		}
-		if served == 0 {
-			t.Fatal("the big view never got a batch through")
-		}
+		t.Fatalf("the big view got %d batches through, want it to keep coming", served)
 	})
 }
 
@@ -247,32 +264,31 @@ func TestLogsWaiterFirstInLine(t *testing.T) {
 	}
 }
 
-// The end of a source that finished gets through a flooded socket too.
+// The last rows and the end of a source that finished get through a flooded
+// socket too.
 func TestLogsEndNotStarved(t *testing.T) {
 	bubble(t, func(t *testing.T) {
-		src, stopped := sources("ended", "s1", "s2", "s3")
-		p, _, _ := dial(t, logPanel(allow, src, stopped), nil)
-		for i, n := range []string{"ended", "s1", "s2", "s3"} {
-			p.sub(t, i+1, "/t/logs?n="+n)
-			p.want(t, fmt.Sprintf("open %d logs", i+1))
-		}
-		row := HTML(strings.Repeat("y", 1<<10) + ";")
-		bigRow := HTML(strings.Repeat("x", 60<<10) + ";")
+		p, src, feed := flooded(t, "ended")
 		for range 3 {
-			src["ended"] <- Line{HTML: bigRow}
+			src["ended"] <- Line{HTML: bigBig}
 		}
 		close(src["ended"])
-		for range 300 {
-			for _, n := range []string{"s1", "s2", "s3"} {
-				for range 40 {
-					src[n] <- Line{HTML: row}
-				}
+		rows := 0
+		for range 100 {
+			feed()
+			g, ok := slowRead(t, p)
+			if !ok || g.ID != 1 {
+				continue
 			}
-			if g, ok := slowRead(t, p); ok && g.ID == 1 && g.Event == "end" {
+			if g.Event == "end" {
+				if rows != 3 {
+					t.Fatalf("end after %d of 3 rows", rows)
+				}
 				return
 			}
+			rows++
 		}
-		t.Fatal("the end of the finished source never came")
+		t.Fatalf("the end of the finished source never came, %d of 3 rows did", rows)
 	})
 }
 

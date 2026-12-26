@@ -398,6 +398,9 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	feed := render.NewLogFeed(c.Request().Header.Get("Last-Event-ID"))
 	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200, feed.Since)
 	if err != nil {
+		if ctx.Err() != nil && g.Live() {
+			return nil // the viewer left while the log was opening
+		}
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
 	done := make(chan struct{})

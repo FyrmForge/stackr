@@ -51,13 +51,13 @@ var (
 	sockets   = map[*context.CancelFunc]struct{}{}
 )
 
-// register has Stop cancel a socket, at once if Stop already ran.
+// register has Stop cancel a socket, at once if Stop already ran. Until
+// forgotten it is one WaitStopped waits for.
 func register(cancel context.CancelFunc) (forget func()) {
 	socketsMu.Lock()
 	defer socketsMu.Unlock()
 	if stopped() {
 		cancel()
-		return func() {}
 	}
 	sockets[&cancel] = struct{}{}
 	return func() {
@@ -73,6 +73,25 @@ func cancelSockets() {
 	for cancel := range sockets {
 		(*cancel)()
 	}
+}
+
+// WaitStopped stops every stream and waits, bounded, for the sockets and
+// terminals to end: they are hijacked, so the server's shutdown does not.
+func WaitStopped() {
+	Stop()
+	waitSockets(cleanupWait + closeWait) // a terminal's cleanup, then its close
+}
+
+func waitSockets(limit time.Duration) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		socketsMu.Lock()
+		n := len(sockets)
+		socketsMu.Unlock()
+		if n == 0 {
+			return
+		}
+	}
+	slog.Warn("stream: sockets still open at shutdown")
 }
 
 // ServeMux runs the subscriptions of one socket through e until the socket or
@@ -151,8 +170,18 @@ func (m *mux) end(code websocket.StatusCode, reason string) { m.cancel(closeCaus
 
 func (m *mux) flood() { m.end(websocket.StatusPolicyViolation, "too many unread answers") }
 
+// recovered is deferred by the socket's own goroutines, which are outside
+// echo's Recover: a panic ends this socket, not the panel.
+func (m *mux) recovered(what string) {
+	if r := recover(); r != nil {
+		slog.Error("stream: "+what+" panicked", "panic", r, "stack", string(debug.Stack()))
+		m.end(websocket.StatusInternalError, what+" failed")
+	}
+}
+
 func (m *mux) read(ctx context.Context) {
 	defer m.wg.Done()
+	defer m.recovered("socket read")
 	for m.ctx.Err() == nil {
 		b, err := m.conn.Read(ctx)
 		if err != nil {
@@ -183,6 +212,7 @@ var beat = []byte(`{"op":"beat"}`)
 
 func (m *mux) write() {
 	defer m.wg.Done()
+	defer m.recovered("socket write")
 	every := Heartbeat
 	quiet := time.NewTimer(every) // since the last write
 	defer quiet.Stop()
@@ -296,12 +326,21 @@ func (m *mux) unsub(id uint64) {
 	s := m.subs[id]
 	if s != nil {
 		s.dropped = true
+		m.unwait(s)
 	}
 	// Also a finished sub whose closed is still queued.
 	m.purge(func(f frame) bool { return f.id == id })
 	m.mu.Unlock()
 	if s != nil {
 		s.cancel()
+	}
+}
+
+// unwait lets go of a sub that waits for room, and so of its rows. Called
+// with mu held.
+func (m *mux) unwait(s *sub) {
+	if m.waiting == s {
+		m.waiting = nil
 	}
 }
 
@@ -367,6 +406,7 @@ func (m *mux) run(s *sub, req *http.Request) {
 
 	m.mu.Lock()
 	delete(m.subs, s.id)
+	m.unwait(s)
 	status := 0
 	switch {
 	case s.isCut && !s.revoked:
