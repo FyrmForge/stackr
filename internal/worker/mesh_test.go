@@ -74,6 +74,13 @@ func (p *pingFake) Ping(_ context.Context, r exits.Rung) error {
 	return nil
 }
 
+// set is for a running server: its ladder loops ping too.
+func (p *pingFake) set(iface string, down bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down[iface] = down
+}
+
 func meshSpec() MeshSpec {
 	iface := exits.Iface("nx")
 	return MeshSpec{
@@ -341,14 +348,14 @@ func TestForcedExitFenceStaysThroughSwitch(t *testing.T) {
 	}
 	scripts := len(spy.scripts)
 	run.calls = nil
-	ping.down[exits.Iface("nx")] = true
+	ping.set(exits.Iface("nx"), true)
 	for range 3 { // failAfter
 		_, _ = s.mesh.ladders[10000].l.Tick(ctx)
 	}
 	if run.count("blackhole") == 0 {
 		t.Fatalf("the ladder did not switch:\n%s", strings.Join(run.calls, "\n"))
 	}
-	ping.down[exits.Iface("nx")] = false
+	ping.set(exits.Iface("nx"), false)
 	_, _ = s.mesh.ladders[10000].l.Tick(ctx)
 	if run.count("lookup 1001") == 0 {
 		t.Fatalf("the ladder did not switch back:\n%s", strings.Join(run.calls, "\n"))
