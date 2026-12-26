@@ -766,7 +766,7 @@ func keepRestores(payload string, replaced []store.Job) string {
 	if len(old) == 0 || json.Unmarshal([]byte(payload), &m) != nil || json.Unmarshal([]byte(payload), &w) != nil {
 		return payload
 	}
-	ids := append(w.Restores, old...)
+	ids := slices.Concat(w.Restores, old)
 	slices.Sort(ids)
 	m["restores"] = slices.Compact(ids)
 	b, _ := json.Marshal(m)
