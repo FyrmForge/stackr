@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/exits"
@@ -165,7 +167,8 @@ type liveDocker struct {
 	list  string
 	query string
 	calls int
-	good  int // when > 0, lists after call number good answer 500
+	ok    int // lists answered
+	fail  int // this many first calls answer 500
 }
 
 func (d *liveDocker) set(rows ...string) {
@@ -179,10 +182,11 @@ func (d *liveDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 	d.calls++
 	d.query = r.URL.Query().Encode()
-	if d.list == "" || d.good > 0 && d.calls > d.good {
+	if d.list == "" || d.calls <= d.fail {
 		w.WriteHeader(500)
 		return
 	}
+	d.ok++
 	_, _ = io.WriteString(w, d.list)
 }
 
@@ -261,25 +265,12 @@ func TestLateDockerDownAtStart(t *testing.T) {
 	lists := func(n int) func() bool {
 		return func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.calls > n }
 	}
-	within(t, "a few lists", lists(3))
+	within(t, "a few lists", lists(6))
 	if n := len(restores(r)); n != 1 {
 		t.Fatalf("%d restores with Docker down", n)
 	}
 	all := []string{pause("a", "10.208.1.10"), pause("b", "10.208.1.11"), replica("a", "10.208.1.130"), replica("b", "10.208.1.129")}
-	// Docker answers the loop's look and fails the replay's own: nothing is
-	// restored again.
-	d.mu.Lock()
-	n := d.calls
-	d.good = n + 1
-	d.mu.Unlock()
 	d.set(all...)
-	within(t, "a few lists", lists(n+4))
-	if n := len(restores(r)); n != 1 {
-		t.Fatalf("%d restores while Docker flaps", n)
-	}
-	d.mu.Lock()
-	d.good = 0
-	d.mu.Unlock()
 	within(t, "the loop ends", closed(done))
 	wantRestored(t, r, "-A STKR-10.208.1.10 -j DNAT --to-destination 10.208.1.130")
 	if len(restores(r)) != 2 {
@@ -287,6 +278,9 @@ func TestLateDockerDownAtStart(t *testing.T) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.ok != 1 {
+		t.Errorf("a changed late pass listed Docker %d times", d.ok)
+	}
 	if !strings.Contains(d.query, "all=true") || !strings.Contains(d.query, "stackr.managed") {
 		t.Errorf("query %q", d.query)
 	}
@@ -349,21 +343,149 @@ func TestLatePushStopsTheLoop(t *testing.T) {
 	}
 }
 
-// Nothing to wait for: no chains, or a replay that failed before the list.
 func TestLateNothingToWaitFor(t *testing.T) {
-	for name, st := range map[string]State{"no chains": {}, "wg fails": {Chains: vipScript, WG: json.RawMessage(`{}`)}} {
-		s, d := lateServer(t, st, &fakeRunner{})
-		err := s.replayState(context.Background())
-		if (err != nil) != (name == "wg fails") {
-			t.Errorf("%s: %v", name, err)
-		}
-		within(t, name+": the loop ends", closed(runLate(t, s)))
-		d.mu.Lock()
-		if d.calls != 0 {
-			t.Errorf("%s: %d lists", name, d.calls)
-		}
-		d.mu.Unlock()
+	s, d := lateServer(t, State{}, &fakeRunner{})
+	if err := s.replayState(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	within(t, "the loop ends", closed(runLate(t, s)))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.calls != 0 {
+		t.Errorf("%d lists", d.calls)
+	}
+}
+
+// failOnceWG fails the first apply only.
+type failOnceWG struct{ calls atomic.Int32 }
+
+func (w *failOnceWG) Apply(context.Context, []byte) error {
+	if w.calls.Add(1) == 1 {
+		return errors.New("not yet")
+	}
+	return nil
+}
+
+func TestLateReplayFailedBeforeTheChains(t *testing.T) {
+	r := &fakeRunner{}
+	s, d := lateServer(t, State{Chains: vipScript, WG: json.RawMessage(`{}`)}, r)
+	s.cfg.WG = &failOnceWG{}
+	d.set(pause("a", "10.208.1.10"), pause("b", "10.208.1.11"), replica("a", "10.208.1.130"), replica("b", "10.208.1.129"))
+	if err := s.replayState(context.Background()); err == nil {
+		t.Fatal("wg did not fail")
+	}
+	within(t, "the loop ends", closed(runLate(t, s)))
+	wantRestored(t, r, "-A STKR-10.208.1.10 -j DNAT --to-destination 10.208.1.130",
+		"-A STKR-10.208.1.11 -j DNAT --to-destination 10.208.1.129")
+}
+
+// stdinMeshRunner is a meshRunner that keeps what was piped in.
+type stdinMeshRunner struct {
+	meshRunner
+	in []string
+}
+
+func (r *stdinMeshRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	if stdin != nil {
+		r.mu.Lock()
+		r.in = append(r.in, string(stdin))
+		r.mu.Unlock()
+	}
+	return r.meshRunner.Run(ctx, stdin, name, args...)
+}
+
+// A push that got in first is not overwritten; all else is still replayed.
+func TestReplayAfterPushKeepsThePushedChains(t *testing.T) {
+	r := &stdinMeshRunner{}
+	s, d := lateServer(t, State{Chains: vipScript, Jumps: "*filter\n-I INPUT 1 -j STACKR-IN\nCOMMIT\n"}, r)
+	s.cfg.Mesh = MeshConfig{WG: &wgapply.Recorder{}, Pinger: &pingFake{}, LadderEvery: time.Hour, FailoverEvery: time.Hour}
+	b, _ := json.Marshal(meshSpec())
+	if err := os.WriteFile(s.meshPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.set(pause("a", "10.208.1.10"), replica("a", "10.208.1.130"))
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/iptables", strings.NewReader("*nat\nCOMMIT\n")))
+	if w.Code != 204 {
+		t.Fatalf("push: %d %s", w.Code, w.Body)
+	}
+	r.mu.Lock()
+	n := len(r.calls)
+	r.mu.Unlock()
+	if err := s.replayState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	within(t, "the loop ends", closed(runLate(t, s)))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.in {
+		if strings.Contains(p, "-A STKR-") {
+			t.Errorf("saved chains over pushed ones:\n%s", p)
+		}
+	}
+	after := strings.Join(r.calls[n:], "\n")
+	for _, want := range []string{"-I INPUT 1 -j STACKR-IN", "-I STACKR-NAT 1 -o " + exits.Iface("nx")} {
+		if !strings.Contains(after, want) {
+			t.Errorf("replay did not apply %q", want)
+		}
+	}
+}
+
+func TestReplayRetriesTheListBeforeTheFirstRestore(t *testing.T) {
+	r := &fakeRunner{}
+	s, d := lateServer(t, State{Chains: vipScript}, r)
+	d.fail = 2
+	d.set(pause("a", "10.208.1.10"), pause("b", "10.208.1.11"), replica("a", "10.208.1.130"), replica("b", "10.208.1.129"))
+	if err := s.replayState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := restores(r)
+	if len(got) != 1 || !hasLine(got[0], "-A STKR-10.208.1.10 -j DNAT --to-destination 10.208.1.130") {
+		t.Fatalf("restores: %q", got)
+	}
+	// A later replay that Docker does not answer leaves what is in.
+	d.mu.Lock()
+	d.list = ""
+	d.mu.Unlock()
+	if err := s.replayState(context.Background()); err == nil || len(restores(r)) != 1 {
+		t.Fatalf("err %v, %d restores", err, len(restores(r)))
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An app gone for good: 15 quick passes, then one look per 30 s.
+func TestLateBacksOff(t *testing.T) {
+	s, _ := lateServer(t, State{Chains: vipScript}, &fakeRunner{})
+	list := "[" + strings.Join([]string{pause("a", "10.208.1.10"), pause("b", "10.208.1.11"), replica("b", "10.208.1.129")}, ",") + "]"
+	synctest.Test(t, func(t *testing.T) {
+		var lists atomic.Int32
+		// No real socket: it would not block durably in the bubble.
+		s.docker = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			lists.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(list))}, nil
+		})}
+		s.lateEvery = 2 * time.Second
+		if err := s.replayState(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { s.lateReplicas(ctx); close(done) }()
+		defer func() { cancel(); <-done }()
+		for _, at := range []struct {
+			sleep time.Duration
+			lists int32
+		}{{31 * time.Second, 16}, {270 * time.Second, 25}} {
+			time.Sleep(at.sleep)
+			synctest.Wait()
+			if n := lists.Load(); n != at.lists {
+				t.Errorf("after %v more: %d lists, want %d", at.sleep, n, at.lists)
+			}
+		}
+	})
 }
 
 // The restore of a late replay empties the chains the exits have rules in.

@@ -119,49 +119,85 @@ func remap(chains string, cs []remapCtr) (script string, missing bool) {
 	return strings.Join(out, "\n"), missing
 }
 
-// liveChains is remap against the node's containers, stopped ones included.
-func (s *Server) liveChains(ctx context.Context, chains string) (string, bool, error) {
-	var cs []remapCtr
-	if strings.Contains(chains, "--to-destination ") {
-		f := url.QueryEscape(`{"label":["` + labelManaged + `=true"]}`)
-		req, err := http.NewRequestWithContext(ctx, "GET", "http://local/containers/json?all=true&filters="+f, nil)
-		if err != nil {
-			return "", false, err
-		}
-		resp, err := s.docker.Do(req)
-		if err != nil {
-			return "", false, fmt.Errorf("list containers: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			return "", false, fmt.Errorf("list containers: %s", resp.Status)
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&cs); err != nil {
-			return "", false, fmt.Errorf("list containers: %w", err)
-		}
+// containers is the node's containers, stopped ones included.
+func (s *Server) containers(ctx context.Context) ([]remapCtr, error) {
+	f := url.QueryEscape(`{"label":["` + labelManaged + `=true"]}`)
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://local/containers/json?all=true&filters="+f, nil)
+	resp, err := s.docker.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
 	}
-	script, missing := remap(chains, cs)
-	return script, missing, nil
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("list containers: %s", resp.Status)
+	}
+	var cs []remapCtr
+	if err := json.NewDecoder(resp.Body).Decode(&cs); err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	return cs, nil
 }
 
-// lateReplicas replays again while replicas are missing (a Docker that did not
-// answer counts), until the controller has pushed its own rules.
+// replayChains restores the saved chains with today's addresses; cs nil means
+// look them up here. Caller holds mu.
+func (s *Server) replayChains(ctx context.Context, saved string, cs []remapCtr) error {
+	if cs == nil && strings.Contains(saved, "--to-destination ") {
+		var err error
+		cs, err = s.containers(ctx)
+		for try := 1; err != nil && try < 3; try++ {
+			select {
+			case <-ctx.Done(): // the next list fails at once
+			case <-time.After(s.lateEvery):
+			}
+			cs, err = s.containers(ctx)
+		}
+		if err != nil {
+			if s.replayed || ctx.Err() != nil {
+				return err // a later try: what is in stays
+			}
+			// Even a plain worker restart drops the apps' routes until Docker
+			// answers; everything else must not wait for it.
+			slog.Warn("worker: replay without replica addresses", "err", err)
+		}
+	}
+	chains, missing := remap(saved, cs)
+	if err := s.restore(ctx, []byte(chains)); err != nil {
+		return err
+	}
+	s.savedChains, s.liveScript, s.missing, s.replayed = saved, chains, missing, true
+	return nil
+}
+
+// lateReplicas replays again until the saved chains are in with no replica
+// missing, or the controller has pushed its own rules.
 func (s *Server) lateReplicas(ctx context.Context) {
-	for {
+	for pass := 0; ; pass++ {
+		wait := s.lateEvery
+		if pass >= 15 {
+			wait *= 15 // not back soon: ask Docker less often
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(s.lateEvery):
+		case <-time.After(wait):
 		}
 		s.mu.Lock()
-		if s.pushed || !s.missing {
+		if s.pushed || s.replayed && !s.missing {
 			s.mu.Unlock()
 			return
 		}
+		var cs []remapCtr
+		again := !s.replayed
+		if !again {
+			if now, lerr := s.containers(ctx); lerr == nil {
+				script, _ := remap(s.savedChains, now)
+				cs, again = now, script != s.liveScript
+			}
+		}
 		var err error
-		if script, _, lerr := s.liveChains(ctx, s.savedChains); lerr == nil && script != s.liveScript {
+		if again {
 			// Its restore emptied the chains the exits have rules in.
-			err = errors.Join(s.replayLocked(ctx), s.reassert(ctx))
+			err = errors.Join(s.replayLocked(ctx, cs), s.reassert(ctx))
 		}
 		s.mu.Unlock()
 		if err != nil {

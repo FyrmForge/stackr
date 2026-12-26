@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/bits"
 	"net"
 	"net/http"
@@ -659,10 +658,11 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replayState(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.replayLocked(ctx)
+	return s.replayLocked(ctx, nil)
 }
 
-func (s *Server) replayLocked(ctx context.Context) error {
+// cs is the container list if the caller has one, else nil.
+func (s *Server) replayLocked(ctx context.Context, cs []remapCtr) error {
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {
@@ -692,21 +692,11 @@ func (s *Server) replayLocked(ctx context.Context) error {
 			return fmt.Errorf("ip %v: %w: %s", argv, err, out)
 		}
 	}
-	s.savedChains, s.missing = st.Chains, true
-	chains, missing, err := s.liveChains(ctx, st.Chains)
-	if err != nil {
-		if s.liveScript != "" {
-			return err // a later try: what is in stays
+	if !s.pushed { // the controller's rules are newer than the saved ones
+		if err := s.replayChains(ctx, st.Chains, cs); err != nil {
+			return err
 		}
-		// Even a plain worker restart drops the apps' routes until Docker
-		// answers; everything else must not wait for it.
-		slog.Warn("worker: replay without replica addresses", "err", err)
-		chains, missing = remap(st.Chains, nil)
 	}
-	if err := s.restore(ctx, []byte(chains)); err != nil {
-		return err
-	}
-	s.liveScript, s.missing = chains, missing
 	if st.Jumps != "" || ms != nil && len(ms.Links)+len(ms.Serves) > 0 {
 		if err := s.waitDockerUser(ctx); err != nil {
 			return err

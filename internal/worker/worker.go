@@ -117,6 +117,7 @@ type Server struct {
 	// controller's own rules are in, the saved ones must not come back.
 	savedChains, liveScript string
 	missing, pushed         bool
+	replayed                bool // the saved chains went in once
 	lateEvery               time.Duration
 }
 
