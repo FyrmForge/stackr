@@ -667,7 +667,7 @@ func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reu
 			}
 			var p tileJob
 			_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has restores
-			if job.Live(j.State) || j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
+			if j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
 				continue
 			}
 			if _, said := o.notRestored(ctx, p.Restores); len(said) > 0 {

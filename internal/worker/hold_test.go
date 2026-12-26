@@ -115,12 +115,8 @@ func TestReplayHoldsFirst(t *testing.T) {
 	if err := s2.replayState(ctx); err != nil {
 		t.Fatal(err)
 	}
-	calls := run.calls
-	if len(calls) > 0 && calls[0] == "ip rule show" { // the read that decides the hold comes first
-		calls = calls[1:]
-	}
-	if len(calls) < 3 || !slices.Equal(calls[:3], first) {
-		t.Fatalf("replay starts with %q", calls[:min(3, len(calls))])
+	if len(run.calls) < 3 || !slices.Equal(run.calls[:3], first) {
+		t.Fatalf("replay starts with %q", run.calls[:min(3, len(run.calls))])
 	}
 	if run.count(holdFlush) != 1 {
 		t.Error("replay did not lift the hold")
@@ -134,7 +130,7 @@ func TestReplayHoldsFirst(t *testing.T) {
 	if err := s4.replayState(ctx); err == nil {
 		t.Fatal("damaged state replayed")
 	}
-	if calls := run4.calls; !slices.Equal(calls[min(1, len(calls)):], first) { // after the decision read
+	if !slices.Equal(run4.calls, first) {
 		t.Fatalf("damaged state: %q", run4.calls)
 	}
 }
@@ -142,7 +138,6 @@ func TestReplayHoldsFirst(t *testing.T) {
 const (
 	suppressRule = "10000:\tfrom 10.213.1.0/24 lookup main suppress_prefixlength 0\n"
 	tableRule    = "10001:\tfrom 10.213.1.0/24 lookup 1001\n"
-	blackRule    = "10001:\tfrom 10.213.1.0/24 blackhole\n"
 )
 
 // ruleShow answers `ip rule show`.
@@ -160,40 +155,24 @@ func (r ruleShow) Run(ctx context.Context, in []byte, name string, args ...strin
 	return out, err
 }
 
-// The panel's own node brings back the interface only. After a restart the
-// kernel still routes by the last run's rules and nothing is held; after a
-// reboot, or when unsure, it holds until a push.
-func TestReplayMeshHoldsOnlyWithoutRules(t *testing.T) {
+// The panel's own node brings back the interface only, and holds until a push
+// also when the last run's rules are still there: their table may be empty.
+func TestReplayMeshAlwaysHolds(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	s, _, _ := newMeshServer(t, dir, &pingFake{})
-	forced := exitOnlySpec()
-	if err := s.ApplyMesh(ctx, forced); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	s.Stop()
-	for name, tc := range map[string]struct {
-		out  string
-		err  error
-		held bool
-	}{
-		"routed":       {suppressRule + tableRule, nil, false},
-		"blackholed":   {suppressRule + blackRule, nil, false},
-		"no rules":     {"0:\tfrom all lookup local\n", nil, true},
-		"one missing":  {suppressRule, nil, true},
-		"other source": {suppressRule + "10001:\tfrom 10.213.2.0/24 lookup 1001\n", nil, true},
-		"other table":  {suppressRule + "10001:\tfrom 10.213.1.0/24 lookup 254\n", nil, true},
-		"show fails":   {suppressRule + tableRule, errors.New("failed"), true},
-	} {
-		s2, run, _ := newMeshServer(t, dir, &pingFake{})
-		s2.cfg.Runner = ruleShow{run, tc.out, tc.err}
-		if err := s2.ReplayMesh(); err != nil {
-			t.Fatal(err)
-		}
-		if got := run.count("iptables-restore") == 1; got != tc.held || run.count(holdFlush) != 0 {
-			t.Errorf("%s: held = %v, want %v: %q", name, got, tc.held, run.calls)
-		}
-		s2.Stop()
+	s2, run2, _ := newMeshServer(t, dir, &pingFake{})
+	s2.cfg.Runner = ruleShow{run2, suppressRule + tableRule, nil}
+	if err := s2.ReplayMesh(); err != nil {
+		t.Fatal(err)
 	}
+	if run2.count("iptables-restore") != 1 || run2.count(holdFlush) != 0 {
+		t.Errorf("not held: %q", run2.calls)
+	}
+	s2.Stop()
 
 	// an env that may use the own line has no rules while it does: nothing to hold
 	own := t.TempDir()

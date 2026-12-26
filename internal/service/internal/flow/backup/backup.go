@@ -531,6 +531,8 @@ type Restore struct {
 	// TargetHalf: the target is half written already, so the backup taken
 	// before is no way back.
 	TargetHalf bool
+	// SourceHalf: the run holds half written data, so nothing is started on it.
+	SourceHalf bool
 }
 
 // StoppedError is a restore that failed after it began to write: the tiles
@@ -547,6 +549,9 @@ func (e *StoppedError) Unwrap() error { return e.Err }
 
 func (e *StoppedError) advice() string {
 	s := "The restore failed part way. Restore again from run " + e.Run
+	if e.Run == "" { // the source and what was there are both incomplete
+		s = "The restore failed part way. Restore an older backup"
+	}
 	if len(e.Tiles) == 0 {
 		return s + "."
 	}
@@ -562,6 +567,19 @@ func stopped(ts []store.Tile, run string, err error, log io.Writer) error {
 	}
 	logf(log, "%s\n", e.advice())
 	return e
+}
+
+// staysStopped logs why a restore of incomplete data started nothing again.
+func staysStopped(ts []store.Tile, log io.Writer) {
+	names := make([]string, len(ts))
+	for i, t := range ts {
+		names[i] = t.Slug
+	}
+	if n := strings.Join(names, ", "); n != "" {
+		logf(log, "%s stays stopped: this backup holds incomplete data. Restore an older backup before you start %s.\n", n, n)
+		return
+	}
+	logf(log, "This backup holds incomplete data. Restore an older backup.\n")
 }
 
 // Restore, in the order that makes every recoverable failure come first:
@@ -617,7 +635,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	// Only after a good restore: a failed one may be retried from a run in
 	// the same prefix, and pre-restore runs never prune themselves.
 	defer func() {
-		if err == nil && pre.Keep > 0 {
+		if err == nil && pre.Keep > 0 && !in.SourceHalf {
 			f.Backups.Prune(ctx, open(pre.Dest), pre.Prefix, pre.Keep, preRun.ObjectKey)
 		}
 	}()
@@ -636,9 +654,12 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	back := preRun.ID // the run a failure says to restore
 	if in.TargetHalf {
 		back = in.RunID
+		if in.SourceHalf {
+			back = ""
+		}
 	}
 	if t.dumps() {
-		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, back, half, log)
+		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, back, in.SourceHalf, half, log)
 	}
 	logf(log, "stopping holders of %s\n", t.Volume.Slug)
 	resume, err := f.Tiles.QuiesceChecked(ctx, t.Holders)
@@ -654,6 +675,10 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 		return stopped(t.Holders, back, err, log)
 	}
 	whole(half, &written, log)
+	if in.SourceHalf {
+		staysStopped(t.Holders, log)
+		return nil
+	}
 	if err := resume(); err != nil {
 		return fmt.Errorf("the data is restored, but %w", err)
 	}
@@ -671,6 +696,7 @@ func (f *Flow) restoreDump(
 	d store.BackupDest,
 	preRun store.BackupRun,
 	back string,
+	sourceHalf bool,
 	half func(*bool) error,
 	log io.Writer,
 ) error {
@@ -690,7 +716,7 @@ func (f *Flow) restoreDump(
 		// a failed load leaves the instance wiped: put the pre-restore state back
 		logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
 		if rerr := f.rollback(ctx, t, d, preRun, log); rerr != nil {
-			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from a good backup, run %s)", err, rerr, back)
+			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from a good backup)", err, rerr)
 			return stopped(t.Consumers, back, err, log)
 		}
 		whole(half, nil, log)
@@ -698,6 +724,10 @@ func (f *Flow) restoreDump(
 		return errors.Join(err, resume())
 	}
 	whole(half, &written, log)
+	if sourceHalf {
+		staysStopped(t.Consumers, log)
+		return nil
+	}
 	if err := resume(); err != nil {
 		return fmt.Errorf("the data is restored, but %w", err)
 	}
