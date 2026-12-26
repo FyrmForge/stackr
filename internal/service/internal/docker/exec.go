@@ -312,18 +312,6 @@ func (d *Client) ExecTTY(
 	if err != nil {
 		return nil, nil, nil, wrap(err)
 	}
-	att, err := d.cli.ContainerExecAttach(ctx, execID.ID, container.ExecAttachOptions{Tty: true})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	// a hijacked connection ignores ctx: close it if ctx ends before the pid
-	stop := context.AfterFunc(ctx, att.Close)
-	pid, err := readPid(att.Reader)
-	stop()
-	if err != nil {
-		att.Close()
-		return nil, nil, nil, err
-	}
 	resize = func(cols, rows uint) error {
 		// WithoutCancel keeps the resize alive past a cancelled setup; the limit
 		// stops a daemon that never answers from holding the pump.
@@ -343,12 +331,29 @@ func (d *Client) ExecTTY(
 		}
 		return 0, ErrStillRunning
 	}
-	hup := func() {
+	every := hupEvery
+	hupTry := func(pid int) bool {
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		if insp, err := d.cli.ContainerExecInspect(ctx, execID.ID); err == nil && insp.Running {
-			_, _ = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
+		insp, err := d.cli.ContainerExecInspect(ctx, execID.ID)
+		if err != nil || !insp.Running {
+			return err == nil || cerrdefs.IsNotFound(err)
 		}
+		_, err = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
+		return err == nil
+	}
+	hup := func(pid int) {
+		if hupTry(pid) {
+			return
+		}
+		go func() { // a worker that restarts does not answer for a moment
+			for range 30 {
+				time.Sleep(every)
+				if hupTry(pid) {
+					return
+				}
+			}
+		}()
 	}
 	ended := func(limit time.Duration) bool { // the exec is over, within limit
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), limit)
@@ -365,8 +370,39 @@ func (d *Client) ExecTTY(
 			}
 		}
 	}
-	return &ttyConn{Reader: att.Reader, conn: att.Conn, hup: hup, ended: ended}, resize, exit, nil
+	// The attach ignores ctx while it waits for the daemon, so one goroutine
+	// owns the shell until ready takes it, and hangs up one that comes too late.
+	var tty *ttyConn
+	ready := make(chan error)
+	go func() {
+		att, err := d.cli.ContainerExecAttach(context.WithoutCancel(ctx), execID.ID, container.ExecAttachOptions{Tty: true})
+		if err == nil {
+			var pid int
+			if pid, err = readPid(att.Reader); err != nil {
+				att.Close()
+			}
+			tty = &ttyConn{Reader: att.Reader, conn: att.Conn, hup: func() { hup(pid) }, ended: ended}
+		}
+		select {
+		case ready <- err:
+		case <-ctx.Done():
+			if err == nil {
+				_ = tty.Close()
+			}
+		}
+	}()
+	select {
+	case err := <-ready:
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return tty, resize, exit, nil
+	case <-ctx.Done():
+		return nil, nil, nil, ctx.Err()
+	}
 }
+
+var hupEvery = 2 * time.Second // between tries to hang up; tests shorten it
 
 // ttyConn reads through the attach's buffered reader (the pid line came off
 // it) and hangs the shell up on Close, once: the pump and finish both close.
