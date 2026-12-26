@@ -59,6 +59,9 @@ const NATIVE_MS = 3600000;
 // a view closed with 500 this often in a row is over the server's frame limit
 const MAX_500 = 5;
 
+// the server's frames: any other JSON is a proxy talking, no sign that the socket works
+const OPS = ["open", "event", "closed", "beat"];
+
 type Frame = {
   op?: string;
   id?: number;
@@ -89,12 +92,12 @@ function stamped(env: Env, key: string): boolean {
   }
 }
 
-// storage that throws means not remembered, never an error
-function remembered(env: Env, key: string): boolean {
+// when a remembered fallback ends; storage that throws means none, never an error
+function remembered(env: Env, key: string): number {
   try {
-    return Number(env.local.getItem(key)) > env.now();
+    return Number(env.local.getItem(key));
   } catch {
-    return false;
+    return 0;
   }
 }
 
@@ -119,14 +122,13 @@ export class Live {
   conn: Conn | null = null;
   logs: Conn | null = null;
   asked: string | null = null; // the path a reload or the bar was asked for: it asks nothing more of that sort
-  native: boolean; // the ui socket gave up: real EventSources from now on
-  logsNative: boolean; // the logs socket gave up: log views are real EventSources from now on
+  native: number; // the ui socket gave up: new streams are real EventSources until then
+  logsNative: number; // the logs socket gave up: new log views are real EventSources until then
 
   constructor(env: Env, socketUrl: string, logsUrl = socketUrl.replace("/-/live/ui", "/-/live/logs")) {
     this.env = env;
     this.socketUrl = socketUrl;
     this.logsUrl = logsUrl;
-    // read once: a verdict that expires changes nothing on an open page
     this.native = remembered(env, "live-native");
     this.logsNative = remembered(env, "live-native-logs");
   }
@@ -135,7 +137,8 @@ export class Live {
     const path = new URL(url, "http://local").pathname;
     const rides = this.env.liveWs() && WS_PATHS.some((p) => path.endsWith(p));
     const logs = path.endsWith(LOGS_PATH);
-    if (!rides || this.native || (logs && this.logsNative)) return this.env.native(url);
+    const now = this.env.now();
+    if (!rides || now < this.native || (logs && now < this.logsNative)) return this.env.native(url);
     const c = logs ? (this.logs ??= new Conn(this, this.logsUrl, true)) : (this.conn ??= new Conn(this, this.socketUrl));
     const s = new LiveSource(c, url);
     c.add(s);
@@ -155,8 +158,7 @@ export class Live {
     if (this.asked === null || this.asked === this.env.path) return;
     this.asked = null;
     this.env.bar(false);
-    // nothing is live here either; what went native is stopped and still live
-    if ((this.conn?.stopped && !this.native) || (this.logs?.stopped && !this.logsNative)) this.askReload();
+    if (this.conn?.stopped || this.logs?.stopped) this.askReload(); // nothing is live here either
   }
 
   // the page woke up or the network came back: an open socket checks how long it has been quiet
@@ -172,12 +174,14 @@ export class Live {
     this.env.reload();
   }
 
-  // five connects in a row ended without a frame: in place, the page keeps its state
+  // five connects in a row ended without a frame: in place, the page keeps its state.
+  // A stream made after the hour gets a fresh socket; the ones here stay native.
   fallback(conn: Conn): void {
-    if (conn.isLogs) this.logsNative = true;
-    else this.native = true;
+    const until = this.env.now() + NATIVE_MS;
+    if (conn.isLogs) [this.logsNative, this.logs] = [until, null];
+    else [this.native, this.conn] = [until, null];
     try {
-      this.env.local.setItem(conn.isLogs ? "live-native-logs" : "live-native", String(this.env.now() + NATIVE_MS));
+      this.env.local.setItem(conn.isLogs ? "live-native-logs" : "live-native", String(until));
     } catch {
       // not remembered
     }
@@ -274,7 +278,7 @@ export class Conn {
     } catch {
       return;
     }
-    if (typeof f?.op !== "string") return;
+    if (!OPS.includes(f?.op ?? "")) return;
     this.lastHeard = this.live.env.now();
     // a proxy can accept and drop at once: only the server speaking makes a connect count as working
     if (!this.heard) {

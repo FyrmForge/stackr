@@ -65,6 +65,7 @@ class TermPane extends HTMLElement {
     // output assumes a dark background.
     const term = new Terminal({ fontSize: 14, cursorBlink: !this.ticketed, theme: { background: "#000000" } });
     const fit = new FitAddon.FitAddon();
+    this.exit = null;
     term.loadAddon(fit);
     term.open(this);
     this.term = term;
@@ -138,7 +139,7 @@ class TermPane extends HTMLElement {
     this.retry = undefined;
     this.watch?.disconnect();
     this.watch = null;
-    if (this.ws) this.ws.onclose = null;
+    if (this.ws) this.ws.onclose = this.ws.onmessage = null;
     this.ws?.close();
     this.ws = null;
     this.term?.dispose();

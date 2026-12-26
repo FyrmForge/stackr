@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
@@ -167,5 +168,64 @@ func TestTerminalRevokedOnDisable(t *testing.T) {
 	var ce websocket.CloseError
 	if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || ce.Reason != "access ended" {
 		t.Fatalf("socket close = %v, want 1008 access ended", err)
+	}
+}
+
+// A shell that does not start within stream.SetupWait ends the request with a
+// 504 that says so.
+func TestTerminalSetupLimit(t *testing.T) {
+	old := stream.SetupWait
+	stream.SetupWait = 100 * time.Millisecond
+	t.Cleanup(func() { stream.SetupWait = old })
+	w := newWorld(t)
+	w.env.Docker.Containers = []service.Container{{
+		ID: "c-1", State: "running",
+		Labels: map[string]string{"stackr.tile": w.tile.ID, "stackr.role": "replica"},
+	}}
+	w.env.Docker.TTYHang = true
+	srv := httptest.NewServer(w.h)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	h := http.Header{"Authorization": {"Bearer " + w.owner}}
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1" + termPath
+	_, resp, _ := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
+	if resp == nil {
+		t.Fatal("no response to the upgrade")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusGatewayTimeout || !strings.Contains(string(body), "the shell did not start in time") {
+		t.Errorf("setup = %d %s, want 504 with the limit message", resp.StatusCode, body)
+	}
+}
+
+// A client that leaves while its shell is still starting ends the setup: the
+// handler returns instead of waiting for the shell.
+func TestTerminalSetupClientLeaves(t *testing.T) {
+	w := newWorld(t)
+	w.env.Docker.Containers = []service.Container{{
+		ID: "c-1", State: "running",
+		Labels: map[string]string{"stackr.tile": w.tile.ID, "stackr.role": "replica"},
+	}}
+	w.env.Docker.TTYHang = true
+	srv := httptest.NewServer(w.h)
+	ctx, cancel := context.WithCancel(context.Background())
+	h := http.Header{"Authorization": {"Bearer " + w.owner}}
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1" + termPath
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	_, _, _ = websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
+	closed := make(chan struct{})
+	go func() {
+		srv.Close() // waits for the handler
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler still waits for the shell after the client left")
 	}
 }

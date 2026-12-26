@@ -52,7 +52,7 @@ g.Terminal = class {
 await import("../ts/term-pane.ts");
 
 function connect() {
-  const el = Object.assign(new Ctor(), {
+  const el: any = Object.assign(new Ctor(), {
     isConnected: true,
     getAttribute: (k: string) => (k === "url" ? "/x" : null),
     closest: () => null,
@@ -61,6 +61,7 @@ function connect() {
     style: {},
   });
   (el.connectedCallback as () => void).call(el);
+  return el;
 }
 
 const up = () => {
@@ -86,6 +87,7 @@ test("a big paste goes in 32 KiB frames", () => {
   connect();
   up();
   type("x".repeat(70000));
+  assert.deepEqual(keys(), [], "nothing before ready");
   ready();
   assert.deepEqual(keys().map((s: string) => s.length), [32768, 32768, 4464]);
 });
@@ -102,4 +104,20 @@ test("over 1 MiB of held input is dropped whole, not in part, and the pane says 
   assert.match(shown, /paste too big, nothing was sent/);
   type("d");
   assert.deepEqual(keys(), ["d"]);
+});
+
+test("a reconnect after an exit does not show the old exit code", () => {
+  shown = "";
+  const el = connect();
+  up();
+  ready();
+  const old = ws;
+  old.onmessage({ data: '{"type":"exit","code":3}' });
+  el.disconnectedCallback();
+  el.connectedCallback();
+  up();
+  old.onmessage?.({ data: '{"type":"exit","code":7}' });
+  ws.onclose({ code: 1006 });
+  assert.match(shown, /\[disconnected\]\r\n$/);
+  assert.doesNotMatch(shown, /exit 3|exit 7/);
 });
