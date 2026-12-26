@@ -1178,6 +1178,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			AfterRun: func(j store.Job) {
 				orch.connectorLifecycleEnded(j)
 				orch.backupMoveEnded(j)
+				orch.restoreEnded(j)
 			},
 			ParamSet: func(ctx context.Context, j store.Job) (bool, error) {
 				ask, approval := hostgrant.Parse(*j.WaitingParam)
@@ -1208,7 +1209,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			// The upgrade that swapped this panel in: its row was still
 			// running when the helper stopped the old panel.
 			Survived: func(j store.Job) bool { return orch.upgradeLanded(j) || orch.movePanelLanded(j) },
-			Ended:    func(j store.Job) { seedEnded(j); orch.restoreEnded(j) },
+			Ended:    seedEnded,
 		})
 	})
 	orch.sched = build("flow/schedule", func() *schedule.Runner {
@@ -1336,6 +1337,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("start job runner: %w", err)
 	}
+	orch.bootRestores(ctx) // AfterRun sees no row the boot failed
 	orch.reconcileConnectorLifecycle(ctx)
 	if orch.sharesWanted.Load() { // a worker came back during the first node probe
 		orch.reconcileShares(ctx)

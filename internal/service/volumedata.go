@@ -264,7 +264,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 		return fmt.Errorf("wiping %s: %w", v.Slug, err)
 	}
 	_, _ = fmt.Fprintln(r.Log, "wiped")
-	return nil
+	return o.wipedRestores(ctx, v.ID)
 }
 
 func (o *Orchestrator) runVolumeDelete(ctx context.Context, r *jobs.Run, p volumeDataJob) error {
