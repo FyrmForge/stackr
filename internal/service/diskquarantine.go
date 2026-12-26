@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -639,7 +640,42 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 			return refusal
 		}
 	}
-	return nil
+	return o.notStarted(ctx, envID, tileID, reused)
+}
+
+// notStarted refuses a job that would start a tile whose deploy ended without
+// its restores done, until it was deployed since. A reused container is let be.
+func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reused bool) error {
+	rf := ranFirstOf(ctx)
+	if rf == nil || rf.since.IsZero() || reused {
+		return nil
+	}
+	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
+	for _, t := range ts {
+		if tileID != "" && t.ID != tileID {
+			continue
+		}
+		var js []store.Job
+		for _, k := range []jobs.Kind{kindDeploy, kindPromote, kindEnvSync} { // by kind: cron runs must not push it out
+			ks, kerr := o.store.Jobs.ListTouching(ctx, []string{t.ID}, string(k), 100)
+			js, err = append(js, ks...), errors.Join(err, kerr)
+		}
+		slices.SortFunc(js, func(a, b store.Job) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		for _, j := range js {
+			if j.State == job.Done {
+				break
+			}
+			var p tileJob
+			_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has restores
+			if job.Live(j.State) || j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
+				continue
+			}
+			if _, said := o.notRestored(ctx, p.Restores); len(said) > 0 {
+				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
+			}
+		}
+	}
+	return err
 }
 
 // restoreRefusal: a restore of v is running, or one left it half written and

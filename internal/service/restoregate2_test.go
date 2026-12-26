@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -344,5 +345,119 @@ func TestRebuiltEmptyDatabaseDeploysThenLoadsItsDump(t *testing.T) {
 	}
 	if got := w.wait(t, dumps[0].ID); got.State != job.Done {
 		t.Errorf("dump restore = %s %s", got.State, got.Error)
+	}
+}
+
+// emptyRestore is a restore of v that failed before it wrote anything: no half
+// written mark. It returns its job id.
+func (w *world) emptyRestore(t *testing.T, v store.Volume) string {
+	t.Helper()
+	id, at := uuid.NewString(), time.Now()
+	must(t, w.st.Jobs.Create(context.Background(), store.Job{
+		ID: id, Kind: string(kindRestore), State: job.Failed,
+		Payload: `{"target_volume_id":"` + v.ID + `"}`, LockSet: store.StringList{"volume:" + v.ID},
+		CreatedAt: at, StartedAt: &at, FinishedAt: &at,
+	}))
+	return id
+}
+
+const notStartedSaid = "api was not started. The restore of a failed. Restore it again, or deploy it yourself."
+
+// A promote and an env sync queued behind the deploy that was refused start
+// nothing on the empty volume.
+func TestPromoteBehindARefusedDeployStartsNothing(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	w.orch.SetUpgradeHeld(true)
+	queued := time.Now()
+	d, err := w.orch.deployAfter(ctx, api.ID, "", []string{w.emptyRestore(t, a)})
+	must(t, err)
+	p := w.startPromote(t, "    api:\n      image: busybox:1\n")
+	w.orch.SetUpgradeHeld(false)
+	w.ended(t, d.ID)
+	if got := w.ended(t, p.ID); got.State != job.Failed || !strings.Contains(got.Error, notStartedSaid) {
+		t.Errorf("promote = %s %q", got.State, got.Error)
+	}
+	if n := w.calls("Create"); n != 0 {
+		t.Errorf("containers created = %d, want none", n)
+	}
+	b, err := json.Marshal(envSyncJob{EnvID: w.env})
+	must(t, err)
+	for actor, at := range map[string]time.Time{"": time.Now(), "u1": queued} {
+		j := store.Job{Payload: string(b), CreatedAt: at, ActorID: actor}
+		err := w.orch.handlers()[kindEnvSync](ctx, &jobs.Run{Job: j, Log: io.Discard})
+		if err == nil || err.Error() != notStartedSaid {
+			t.Errorf("env sync by %q = %v", actor, err)
+		}
+	}
+}
+
+// After a refused (or cancelled) deploy nobody starts the app but a person,
+// and once it is started nothing holds it back.
+func TestOnlyAPersonStartsAfterARefusedDeploy(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{job.Failed, job.Cancelled} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			w, api, a, _, _ := restoreWorld(t)
+			ctx := context.Background()
+			at := time.Now().Add(-time.Minute)
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: uuid.NewString(), Kind: string(kindDeploy), State: state,
+				Payload: `{"tile_id":"` + api.ID + `","restores":["` + w.emptyRestore(t, a) + `"]}`,
+				LockSet: store.StringList{api.ID}, CreatedAt: at, FinishedAt: &at,
+			}))
+			deploy := func(ctx context.Context) Job {
+				t.Helper()
+				j, err := w.orch.Deploy(ctx, api.ID)
+				must(t, err)
+				return w.ended(t, j.ID)
+			}
+			if got := deploy(ctx); got.State != job.Failed || got.Error != notStartedSaid {
+				t.Errorf("deploy by nobody = %s %q", got.State, got.Error)
+			}
+			// a start of what is there runs on what it has
+			b, err := json.Marshal(tileJob{TileID: api.ID})
+			must(t, err)
+			err = w.orch.handlers()[kindStart](ctx, &jobs.Run{Job: store.Job{Payload: string(b), CreatedAt: time.Now()}, Log: io.Discard})
+			if err != nil && strings.Contains(err.Error(), "was not started") {
+				t.Errorf("start = %v", err)
+			}
+			w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+			if got := deploy(WithActor(ctx, "u1", "")); got.State != job.Done {
+				t.Fatalf("deploy by a person = %s %q", got.State, got.Error)
+			}
+			if got := deploy(ctx); got.State != job.Done {
+				t.Errorf("deploy by nobody after it = %s %q", got.State, got.Error)
+			}
+		})
+	}
+}
+
+// A good restore of the volume lifts it.
+func TestGoodRestoreLiftsARefusedDeploy(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	at := time.Now().Add(-time.Minute)
+	must(t, w.st.Jobs.Create(ctx, store.Job{
+		ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Failed,
+		Payload: `{"restores":["` + w.emptyRestore(t, a) + `"]}`,
+		LockSet: store.StringList{api.ID}, CreatedAt: at, FinishedAt: &at,
+	}))
+	for range 25 { // its cron keeps trying
+		must(t, w.st.Jobs.Create(ctx, store.Job{
+			ID: uuid.NewString(), Kind: string(kindRun), State: job.Failed, Payload: "{}",
+			LockSet: store.StringList{api.ID}, CreatedAt: time.Now(), FinishedAt: &at,
+		}))
+	}
+	gate := func() error { return w.orch.runGateEnv(withRanFirst(ctx, time.Now()), w.env) }
+	if err := gate(); err == nil {
+		t.Fatal("the gate passed")
+	}
+	w.restored(t, a, job.Done, time.Now())
+	if err := gate(); err != nil {
+		t.Errorf("after a good restore: %v", err)
 	}
 }
