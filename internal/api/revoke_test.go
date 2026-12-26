@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -353,7 +354,30 @@ func TestLogStreamRevoked(t *testing.T) {
 	if rs == nil {
 		t.Fatal("no response")
 	}
+	if rs.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want the stream open", rs.StatusCode)
+	}
+	// the stream is really open: its first line is out before the revoke
+	var got []byte
+	for buf := make([]byte, 256); !strings.Contains(string(got), "hello"); {
+		n, err := rs.Body.Read(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			t.Fatalf("stream ended before its first line: %v: %q", err, got)
+		}
+	}
 	at := r.disable(t)
+	// the exact end: the server cuts the body (no clean chunked end), within 5 s
+	end := make(chan error, 1)
+	go func() { _, err := io.ReadAll(rs.Body); end <- err }()
+	select {
+	case err := <-end:
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("stream ended with %v, want the server's cut (unexpected EOF)", err)
+		}
+	case <-time.After(time.Until(at.Add(5 * time.Second))):
+		t.Fatal("still open 5 s after the revoke")
+	}
 	r.cleaned(t, at)
 }
 
