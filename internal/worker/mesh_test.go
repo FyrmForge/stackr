@@ -343,13 +343,13 @@ func TestForcedExitFenceStaysThroughSwitch(t *testing.T) {
 	run.calls = nil
 	ping.down[exits.Iface("nx")] = true
 	for range 3 { // failAfter
-		s.mesh.ladders[10000].l.Tick(ctx)
+		_, _ = s.mesh.ladders[10000].l.Tick(ctx)
 	}
 	if run.count("blackhole") == 0 {
 		t.Fatalf("the ladder did not switch:\n%s", strings.Join(run.calls, "\n"))
 	}
 	ping.down[exits.Iface("nx")] = false
-	s.mesh.ladders[10000].l.Tick(ctx)
+	_, _ = s.mesh.ladders[10000].l.Tick(ctx)
 	if run.count("lookup 1001") == 0 {
 		t.Fatalf("the ladder did not switch back:\n%s", strings.Join(run.calls, "\n"))
 	}
