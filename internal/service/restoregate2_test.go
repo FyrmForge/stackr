@@ -693,3 +693,45 @@ func TestRebuildOfTwoAppsOnOneVolumeRuns(t *testing.T) {
 	w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
 	w.rebuilt(t)
 }
+
+// Another tile's deploy that is still queued counts once one of its restores
+// has failed: a deploy may run past it before it is refused itself.
+func TestLiveDeployOfAnotherTileCountsOnceItsRestoreFailed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		state   string
+		refused bool
+	}{
+		"failed":     {job.Failed, true},
+		"cancelled":  {job.Cancelled, true},
+		"queued":     {job.Queued, false},
+		"running":    {job.Running, false},
+		"superseded": {job.Superseded, false}, // the newer one may still be queued
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			api, other := w.tile(t, "api", true), w.tile(t, "other", true)
+			a := w.plain(t, "a")
+			w.mounted(t, api, a)
+			w.mounted(t, other, a)
+			w.orch.SetUpgradeHeld(true)
+			rid, at := uuid.NewString(), time.Now()
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: rid, Kind: string(kindRestore), State: c.state, Payload: `{"target_volume_id":"` + a.ID + `"}`,
+				CreatedAt: at,
+			}))
+			p, err := json.Marshal(tileJob{TileID: other.ID, Restores: []string{rid}})
+			must(t, err)
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Queued, Payload: string(p),
+				LockSet: store.StringList{other.ID}, CreatedAt: at,
+			}))
+			err = w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID)
+			if got := err != nil; got != c.refused {
+				t.Errorf("api = %v, want refused %v", err, c.refused)
+			}
+		})
+	}
+}

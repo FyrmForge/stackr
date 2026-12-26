@@ -667,8 +667,14 @@ func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reu
 			if j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
 				continue
 			}
-			// another tile counts once refused: its waiting deploy may be what loads our data
-			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || job.Terminal(j.State) && o.share(ctx, envID, vols, tileID, t.ID)) {
+			// another tile's waiting deploy may be what loads our data: only a restore that ended badly counts
+			if tileID != "" && t.ID != tileID && !job.Terminal(j.State) {
+				p.Restores = slices.DeleteFunc(p.Restores, func(id string) bool {
+					r, err := o.jobs.Get(ctx, id)
+					return err != nil || r.State != job.Failed && r.State != job.Cancelled
+				})
+			}
+			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || o.share(ctx, envID, vols, tileID, t.ID)) {
 				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
 			}
 		}
