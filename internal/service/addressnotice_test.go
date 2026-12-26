@@ -407,6 +407,81 @@ func TestNoticeKeepNeverHidesAProblemOpenedMeanwhile(t *testing.T) {
 	}
 }
 
+// settingGate holds the first read of one settings key until write closes.
+// A flag, not a sync.Once: a second read while the first waits must go on.
+type settingGate struct {
+	store.SettingStore
+	key         string
+	first       *atomic.Bool
+	read, write chan struct{}
+}
+
+func (g settingGate) Get(ctx context.Context, key string) (string, bool, error) {
+	if key == g.key && g.first.CompareAndSwap(false, true) {
+		close(g.read)
+		<-g.write
+	}
+	return g.SettingStore.Get(ctx, key)
+}
+
+// A pass has read the finished change, then an admin dismisses it while the
+// pass goes on: the pass must not open the notice for it.
+func TestNoticeDismissedWhilePassRunsNeverOpensTheNotice(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	r.finish(t, "c1", 1, r.now)
+	r.o.SettleForTest()
+
+	read, write := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	r.o.addr.seam.now = func() time.Time { // a pass asks the time after its reads, before its writes
+		if first.CompareAndSwap(false, true) {
+			close(read)
+			<-write
+		}
+		return r.now
+	}
+	ended := make(chan struct{})
+	go func() { r.o.noticePass(ctx); close(ended) }()
+	<-read
+	must(t, r.o.DismissAddressChange(ctx, r.admin, "c1"))
+	r.o.SettleForTest() // the pass that a dismiss starts ends before the old one goes on
+	close(write)
+	<-ended
+	if r.o.hasProblem(ctx, addrChangedAlert("c1")) {
+		t.Fatal("the notice opened for a change dismissed during the pass")
+	}
+}
+
+// A typed address is kept while the pass is in typedDiffers for that node:
+// the pass must not open the red problem that the keep has just closed.
+func TestNoticeKeptWhileTypedDiffersRunsNeverOpensTheRed(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
+	must(t, err)
+	r.seed(t, "w1", ipY)
+	r.o.SettleForTest()
+	g := settingGate{SettingStore: r.o.store.Settings, key: publicKey("w1"), first: new(atomic.Bool), read: make(chan struct{}), write: make(chan struct{})}
+	r.o.store.Settings = g
+	ended := make(chan struct{})
+	go func() { r.o.noticePass(ctx); close(ended) }()
+	select {
+	case <-g.read:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the pass never reached typedDiffers")
+	}
+	must(t, r.o.KeepTypedAddress(ctx, r.admin, "w1")) // kept while the pass waits in typedDiffers
+	r.o.SettleForTest()
+	close(g.write)
+	<-ended
+	if sev, _, _ := problemText(t, r.o, addrTypedAlert("w1")); sev == SevCritical {
+		t.Fatal("the red problem opened after the typed address was kept")
+	}
+}
+
 // typed puts a typed address on w1 straight in the store: no pass starts.
 func (r *addrRig) typed(t *testing.T, ip string) {
 	t.Helper()

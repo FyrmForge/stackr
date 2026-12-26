@@ -113,14 +113,9 @@ func (o *Orchestrator) noticePass(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	notes, err := o.loadNotes(ctx)
-	if err != nil {
-		slog.Warn("address: notices row unreadable", "err", err)
-		return
-	}
 	now := o.addrNow()
 	o.changeNotices(ctx, cs, now)
-	o.typedNotices(ctx, ns, notes)
+	o.typedNotices(ctx, ns)
 	o.closedNotices(ctx, ns, now)
 	o.pruneNotes(ctx)
 	o.refreshDNSProblem(ctx) // a change that waits, or stopped waiting, shows in the banner
@@ -152,6 +147,17 @@ func (o *Orchestrator) changeNotices(ctx context.Context, cs []AddressChange, no
 	for _, c := range cs {
 		key := addrChangedAlert(c.ID)
 		finished := c.DoneAt != nil && !c.Dismissed && now.Sub(*c.DoneAt) < noticeLife
+		if finished {
+			// the pass may have read the change before an admin dismissed it
+			cur, err := o.AddressChanges(ctx)
+			if err != nil {
+				continue
+			}
+			if i := slices.IndexFunc(cur, func(x AddressChange) bool { return x.ID == c.ID }); i < 0 || cur[i].Dismissed {
+				o.clearProblem(ctx, key)
+				continue
+			}
+		}
 		moved, left := moveCounts(c)
 		switch {
 		case finished && moved > 0:
@@ -247,7 +253,7 @@ func (o *Orchestrator) mailAdmins(ctx context.Context, flag string, m mailtmpl.M
 // typedNotices raises the hint on each typed node behind a router: info
 // while the typed address is what was found (or nothing was found yet), red
 // plus one mail when the internet sees another.
-func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node, notes addressNotes) {
+func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node) {
 	for _, n := range ns {
 		key := addrTypedAlert(n.ID)
 		t, err := netip.ParseAddr(n.PublicIP)
@@ -256,6 +262,12 @@ func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node, notes 
 			continue
 		}
 		found, differs, behind := o.typedDiffers(ctx, n)
+		// read after the slow typedDiffers: a keep pressed meanwhile counts
+		notes, err := o.loadNotes(ctx)
+		if err != nil {
+			slog.Warn("address: notices row unreadable", "err", err)
+			return
+		}
 		switch {
 		case !behind:
 			o.clearProblem(ctx, key)
