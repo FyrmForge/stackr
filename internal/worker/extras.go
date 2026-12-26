@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/bits"
 	"net"
 	"net/http"
@@ -538,6 +539,7 @@ func (s *Server) iptables(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	s.pushed = true
 	// A deploy makes its network before it pushes rules: Docker's rules for it
 	// went on top of ours.
 	if err := s.jumpsFirst(r.Context(), s.savedJumps()); err != nil {
@@ -657,6 +659,10 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replayState(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.replayLocked(ctx)
+}
+
+func (s *Server) replayLocked(ctx context.Context) error {
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {
@@ -686,9 +692,21 @@ func (s *Server) replayState(ctx context.Context) error {
 			return fmt.Errorf("ip %v: %w: %s", argv, err, out)
 		}
 	}
-	if err := s.restore(ctx, []byte(st.Chains)); err != nil {
+	s.savedChains, s.missing = st.Chains, true
+	chains, missing, err := s.liveChains(ctx, st.Chains)
+	if err != nil {
+		if s.liveScript != "" {
+			return err // a later try: what is in stays
+		}
+		// Even a plain worker restart drops the apps' routes until Docker
+		// answers; everything else must not wait for it.
+		slog.Warn("worker: replay without replica addresses", "err", err)
+		chains, missing = remap(st.Chains, nil)
+	}
+	if err := s.restore(ctx, []byte(chains)); err != nil {
 		return err
 	}
+	s.liveScript, s.missing = chains, missing
 	if st.Jumps != "" || ms != nil && len(ms.Links)+len(ms.Serves) > 0 {
 		if err := s.waitDockerUser(ctx); err != nil {
 			return err
