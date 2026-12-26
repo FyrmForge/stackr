@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -577,4 +579,117 @@ func TestDeployPassesItsOwnRestoreMadeGoodLater(t *testing.T) {
 	if got := w.ended(t, d.ID); got.State != job.Done {
 		t.Errorf("deploy = %s %q", got.State, got.Error)
 	}
+}
+
+// A cron has no container between runs, so a restore gives it no deploy of its
+// own: the refused deploy of a tile on the same volume holds it back.
+func TestCronWaitsWithTheRefusedDeployOnItsVolume(t *testing.T) {
+	t.Parallel()
+	for name, lift := range map[string]func(t *testing.T, w *world, r Tile, a store.Volume){
+		"a person deploys r": func(t *testing.T, w *world, r Tile, _ store.Volume) {
+			w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+			j, err := w.orch.Deploy(WithActor(context.Background(), "u1", ""), r.ID)
+			must(t, err)
+			if got := w.ended(t, j.ID); got.State != job.Done {
+				t.Fatalf("deploy = %s %q", got.State, got.Error)
+			}
+		},
+		"a good restore": func(t *testing.T, w *world, _ Tile, a store.Volume) {
+			w.restored(t, a, job.Done, time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			r := w.tile(t, "r", true)
+			a, b := w.plain(t, "a"), w.plain(t, "b")
+			w.mounted(t, r, a)
+			cron := func(name string, v store.Volume) Tile {
+				c, err := w.orch.CreateTile(ctx, Tile{
+					StackID: w.stack, EnvironmentID: w.env, Name: name,
+					Kind: tile.Cron, Schedule: "* * * * *", ImageRef: "busybox:1",
+				})
+				must(t, err)
+				w.mounted(t, c, v)
+				return c
+			}
+			rc, other := cron("rc", a), cron("other", b)
+			refused := func(restores ...string) {
+				at := time.Now().Add(-time.Minute)
+				p, err := json.Marshal(tileJob{TileID: r.ID, Restores: restores})
+				must(t, err)
+				must(t, w.st.Jobs.Create(ctx, store.Job{
+					ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Failed, Payload: string(p),
+					LockSet: store.StringList{r.ID}, CreatedAt: at, FinishedAt: &at,
+				}))
+			}
+			gate := func(c Tile) error { return w.orch.runGateTile(withRanFirst(ctx, time.Now()), c.ID) }
+			// only the other volume failed: a deploy carries the whole env's
+			refused(w.emptyRestore(t, b))
+			if err := gate(rc); err != nil {
+				t.Errorf("rc, another volume failed: %v", err)
+			}
+			refused(w.emptyRestore(t, a))
+			if err := gate(rc); err == nil || !strings.Contains(err.Error(), "The restore of a failed.") {
+				t.Errorf("rc = %v, want the refusal", err)
+			}
+			if err := gate(other); err != nil {
+				t.Errorf("the cron on another volume: %v", err)
+			}
+			lift(t, w, r, a)
+			if err := gate(rc); err != nil {
+				t.Errorf("rc after it: %v", err)
+			}
+		})
+	}
+}
+
+// rebuilt restores the env as after a lost server and waits for every deploy
+// and restore it queued: all must end done.
+func (w *world) rebuilt(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	ts, err := w.orch.tiles.List(ctx, w.env)
+	must(t, err)
+	before := time.Now()
+	_, _, err = w.orch.restoreThenDeploy(ctx, w.env, ts)
+	must(t, err)
+	js, err := w.st.Jobs.ListByState(ctx)
+	must(t, err)
+	slices.SortFunc(js, func(a, b store.Job) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	for _, j := range js {
+		if j.CreatedAt.Before(before) || j.Kind != string(kindDeploy) && j.Kind != string(kindRestore) {
+			continue
+		}
+		if got := w.ended(t, j.ID); got.State != job.Done {
+			t.Errorf("%s %s = %s %q", j.Kind, j.Payload, got.State, got.Error)
+		}
+	}
+}
+
+// The database deploys before its dump is loaded, while the app that uses it
+// already waits on that dump: the app's waiting deploy must not stop it.
+func TestRebuildOfADatabaseAndItsAppRuns(t *testing.T) {
+	t.Parallel()
+	r := newBranchRig(t)
+	ctx := context.Background()
+	_, err := r.orch.engines.Container(r.node(t, ctx), r.pg) // declares the data volume
+	must(t, err)
+	v, err := r.orch.dataVolume(ctx, r.pg)
+	must(t, err)
+	r.dumpOf(t, v)
+	r.rebuilt(t)
+}
+
+func TestRebuildOfTwoAppsOnOneVolumeRuns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	one, two := w.tile(t, "one", false), w.tile(t, "two", false)
+	v := w.plain(t, "a")
+	w.mounted(t, one, v)
+	w.mounted(t, two, v)
+	w.archived(t, v)
+	w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+	w.rebuilt(t)
 }
