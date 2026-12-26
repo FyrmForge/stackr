@@ -119,3 +119,10 @@ arrives, "after a drop" the state once the socket is back.
   to fall back.
 - After a fallback the page stays on EventSource for an hour, also when the
   network would allow WebSockets again.
+- After a fallback over plain HTTP the browser's 6 connections per host are
+  shared by all tabs: a third tab with live views can hang, as before the
+  sockets. Over HTTP/2 this limit does not apply.
+- A network that never answers the upgrade takes about 70 seconds to fall
+  back. Only an open log says "connecting" meanwhile.
+- A terminal has no fallback: a network that blocks WebSockets shows
+  "[disconnected]".
