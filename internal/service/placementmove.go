@@ -1096,6 +1096,9 @@ func (o *Orchestrator) notRestored(ctx context.Context, restores []string) (vols
 			continue
 		}
 		vol, what := "a volume", "did not finish"
+		if err == nil && o.restoredSince(ctx, j) {
+			continue
+		}
 		if err == nil {
 			switch j.State {
 			case job.Failed:
@@ -1116,6 +1119,18 @@ func (o *Orchestrator) notRestored(ctx context.Context, restores []string) (vols
 		said = append(said, "The restore of "+vol+" "+what+".")
 	}
 	return vols, said
+}
+
+// restoredSince says the newest restore of the volume j was to restore ended
+// done with good data: it may have replaced j.
+func (o *Orchestrator) restoredSince(ctx context.Context, j store.Job) bool {
+	var p restoreJob
+	if json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return false
+	}
+	js, err := o.jobRows.History(ctx, []string{"volume:" + p.TargetVolumeID}, 20)
+	i := slices.IndexFunc(js, func(n store.Job) bool { return n.Kind == string(kindRestore) })
+	return err == nil && i >= 0 && js[i].State == job.Done && !job.HalfWritten(js[i])
 }
 
 // newestBackup is the volume's newest finished backup run, nil when it has
