@@ -1394,7 +1394,8 @@ templ addDomain(v View, d DomainsView) {
 		<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
 			<span class="text-rw-accentHi">+</span> Add domain
 		</summary>
-		<form novalidate hx-post={ v.Base + "/domains?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="group/dom space-y-3 mt-3" data-dom-preview>
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate method="post" action={ templ.SafeURL(v.Base + "/domains?open=network") } hx-post={ v.Base + "/domains?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="group/dom space-y-3 mt-3" data-dom-preview>
 			<div class="flex flex-wrap gap-2 items-center">
 				if len(d.Managed) > 0 {
 					<input type="text" name="sub" value={ d.typed("sub") } aria-label="Subdomain" placeholder="subdomain" class="input !w-32 group-has-[.dns-other:checked]/dom:hidden"/>

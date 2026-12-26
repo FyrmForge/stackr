@@ -12,7 +12,18 @@ func TestHeartbeatFormPostsNatively(t *testing.T) {
 	if err := Alerts(AlertsView{HeartbeatSave: "/hb"}).Render(t.Context(), &b); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(b.String(), `action="/hb"`) {
-		t.Errorf("heartbeat form without a native action: %s", b.String())
+	if !strings.Contains(b.String(), ` method="post" action="/hb"`) {
+		t.Errorf("heartbeat form without a native post: %s", b.String())
+	}
+}
+
+// A package URL can be a signed download link.
+func TestRecipeFormPostsNatively(t *testing.T) {
+	var b strings.Builder
+	if err := recipeForm(RecipeForm{Action: "/ext"}, "Save", false).Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/ext"`) {
+		t.Errorf("recipe form without a native post: %s", b.String())
 	}
 }
