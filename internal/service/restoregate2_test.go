@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,8 +19,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -576,5 +582,306 @@ func TestDeployPassesItsOwnRestoreMadeGoodLater(t *testing.T) {
 	w.orch.SetUpgradeHeld(false)
 	if got := w.ended(t, d.ID); got.State != job.Done {
 		t.Errorf("deploy = %s %q", got.State, got.Error)
+	}
+}
+
+// A cron has no container between runs, so a restore gives it no deploy of its
+// own: the refused deploy of a tile on the same volume holds it back.
+func TestCronWaitsWithTheRefusedDeployOnItsVolume(t *testing.T) {
+	t.Parallel()
+	for name, lift := range map[string]func(t *testing.T, w *world, r Tile, a store.Volume){
+		"a person deploys r": func(t *testing.T, w *world, r Tile, _ store.Volume) {
+			w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+			j, err := w.orch.Deploy(WithActor(context.Background(), "u1", ""), r.ID)
+			must(t, err)
+			if got := w.ended(t, j.ID); got.State != job.Done {
+				t.Fatalf("deploy = %s %q", got.State, got.Error)
+			}
+		},
+		"a good restore": func(t *testing.T, w *world, _ Tile, a store.Volume) {
+			w.restored(t, a, job.Done, time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			r := w.tile(t, "r", true)
+			a, b := w.plain(t, "a"), w.plain(t, "b")
+			w.mounted(t, r, a)
+			cron := func(name string, v store.Volume) Tile {
+				c, err := w.orch.CreateTile(ctx, Tile{
+					StackID: w.stack, EnvironmentID: w.env, Name: name,
+					Kind: tile.Cron, Schedule: "* * * * *", ImageRef: "busybox:1",
+				})
+				must(t, err)
+				w.mounted(t, c, v)
+				return c
+			}
+			rc, other := cron("rc", a), cron("other", b)
+			refused := func(restores ...string) {
+				at := time.Now().Add(-time.Minute)
+				p, err := json.Marshal(tileJob{TileID: r.ID, Restores: restores})
+				must(t, err)
+				must(t, w.st.Jobs.Create(ctx, store.Job{
+					ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Failed, Payload: string(p),
+					LockSet: store.StringList{r.ID}, CreatedAt: at, FinishedAt: &at,
+				}))
+			}
+			gate := func(c Tile) error { return w.orch.runGateTile(withRanFirst(ctx, time.Now()), c.ID) }
+			// only the other volume failed: a deploy carries the whole env's
+			refused(w.emptyRestore(t, b))
+			if err := gate(rc); err != nil {
+				t.Errorf("rc, another volume failed: %v", err)
+			}
+			refused(w.emptyRestore(t, a))
+			if err := gate(rc); err == nil || !strings.Contains(err.Error(), "The restore of a failed.") {
+				t.Errorf("rc = %v, want the refusal", err)
+			}
+			if err := gate(other); err != nil {
+				t.Errorf("the cron on another volume: %v", err)
+			}
+			lift(t, w, r, a)
+			if err := gate(rc); err != nil {
+				t.Errorf("rc after it: %v", err)
+			}
+		})
+	}
+}
+
+// rebuilt restores the env as after a lost server and waits for every deploy
+// and restore it queued: all must end done.
+func (w *world) rebuilt(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	ts, err := w.orch.tiles.List(ctx, w.env)
+	must(t, err)
+	before := time.Now()
+	_, _, err = w.orch.restoreThenDeploy(ctx, w.env, ts)
+	must(t, err)
+	js, err := w.st.Jobs.ListByState(ctx)
+	must(t, err)
+	slices.SortFunc(js, func(a, b store.Job) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	for _, j := range js {
+		if j.CreatedAt.Before(before) || j.Kind != string(kindDeploy) && j.Kind != string(kindRestore) {
+			continue
+		}
+		if got := w.ended(t, j.ID); got.State != job.Done {
+			t.Errorf("%s %s = %s %q", j.Kind, j.Payload, got.State, got.Error)
+		}
+	}
+}
+
+// The database deploys before its dump is loaded, while the app that uses it
+// already waits on that dump: the app's waiting deploy must not stop it.
+func TestRebuildOfADatabaseAndItsAppRuns(t *testing.T) {
+	t.Parallel()
+	r := newBranchRig(t)
+	ctx := context.Background()
+	_, err := r.orch.engines.Container(r.node(t, ctx), r.pg) // declares the data volume
+	must(t, err)
+	v, err := r.orch.dataVolume(ctx, r.pg)
+	must(t, err)
+	r.dumpOf(t, v)
+	r.rebuilt(t)
+}
+
+func TestRebuildOfTwoAppsOnOneVolumeRuns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	one, two := w.tile(t, "one", false), w.tile(t, "two", false)
+	v := w.plain(t, "a")
+	w.mounted(t, one, v)
+	w.mounted(t, two, v)
+	w.archived(t, v)
+	w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+	w.rebuilt(t)
+}
+
+// Another tile's deploy that is still queued counts once one of its restores
+// has failed: a deploy may run past it before it is refused itself.
+func TestLiveDeployOfAnotherTileCountsOnceItsRestoreFailed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		state   string
+		refused bool
+	}{
+		"failed":     {job.Failed, true},
+		"cancelled":  {job.Cancelled, true},
+		"queued":     {job.Queued, false},
+		"running":    {job.Running, false},
+		"superseded": {job.Superseded, false}, // the newer one may still be queued
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			api, other := w.tile(t, "api", true), w.tile(t, "other", true)
+			a := w.plain(t, "a")
+			w.mounted(t, api, a)
+			w.mounted(t, other, a)
+			w.orch.SetUpgradeHeld(true)
+			rid, at := uuid.NewString(), time.Now()
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: rid, Kind: string(kindRestore), State: c.state, Payload: `{"target_volume_id":"` + a.ID + `"}`,
+				CreatedAt: at,
+			}))
+			p, err := json.Marshal(tileJob{TileID: other.ID, Restores: []string{rid}})
+			must(t, err)
+			must(t, w.st.Jobs.Create(ctx, store.Job{
+				ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Queued, Payload: string(p),
+				LockSet: store.StringList{other.ID}, CreatedAt: at,
+			}))
+			err = w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID)
+			if got := err != nil; got != c.refused {
+				t.Errorf("api = %v, want refused %v", err, c.refused)
+			}
+		})
+	}
+}
+
+// The 30 day sweep keeps restores and refused deploys: a refusal reads them.
+func TestPruneKeepsWhatARefusalReads(t *testing.T) {
+	t.Parallel()
+	for name, mark := range map[string]string{"half written": `,"half_written":true`, "not written": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			api := w.tile(t, "api", true)
+			a := w.plain(t, "a")
+			w.mounted(t, api, a)
+			at := time.Now().Add(-40 * 24 * time.Hour)
+			rid := w.oldRow(t, kindRestore, job.Failed, `{"target_volume_id":"`+a.ID+`"`+mark+`}`, "volume:"+a.ID, at)
+			p, err := json.Marshal(tileJob{TileID: api.ID, Restores: []string{rid}})
+			must(t, err)
+			w.oldRow(t, kindDeploy, job.Failed, string(p), api.ID, at.Add(time.Second))
+			gate := func() error { return w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID) }
+			before := gate()
+			if before == nil {
+				t.Fatal("no refusal to start with")
+			}
+			w.orch.pruneOld(ctx)
+			if after := gate(); after == nil || after.Error() != before.Error() {
+				t.Errorf("refusal = %v, was %v", after, before)
+			}
+		})
+	}
+}
+
+// oldRow is a job that ended at at.
+func (w *world) oldRow(t *testing.T, kind jobs.Kind, state, payload, lock string, at time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	must(t, w.st.Jobs.Create(context.Background(), store.Job{
+		ID: id, Kind: string(kind), State: state, Payload: payload,
+		LockSet: store.StringList{lock}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
+	}))
+	return id
+}
+
+// The good restore that lifted an older bad one outlives the sweep too.
+func TestPruneKeepsAGoodRestoreAfterABadOne(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	api := w.tile(t, "api", true)
+	a := w.plain(t, "a")
+	w.mounted(t, api, a)
+	at := time.Now().Add(-40 * 24 * time.Hour)
+	bad := w.oldRow(t, kindRestore, job.Failed, halfWritten, "volume:"+a.ID, at)
+	good := w.oldRow(t, kindRestore, job.Done, `{"half_written":false}`, "volume:"+a.ID, at.Add(time.Hour))
+	w.oldRow(t, kindRestore, job.Done, `{"half_written":false}`, "volume:"+a.ID, at.Add(2*time.Hour))
+	w.orch.pruneOld(ctx)
+	for _, id := range []string{bad, good} {
+		if _, err := w.st.Jobs.Get(ctx, id); err != nil {
+			t.Errorf("restore row pruned: %v", err)
+		}
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID); err != nil {
+		t.Errorf("api = %v, want it allowed", err)
+	}
+}
+
+// When the rows to keep cannot be read, the sweep deletes none.
+func TestPruneDeletesNoJobsWhenItCannotReadThem(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	old := w.oldRow(t, kindStop, job.Failed, "{}", "x", time.Now().Add(-40*24*time.Hour))
+	must(t, w.st.Jobs.Create(ctx, store.Job{ID: "broken", Kind: string(kindStop), State: job.Done, Payload: "{}", CreatedAt: time.Now()}))
+	_, err := w.st.DB().ExecContext(ctx, `UPDATE jobs SET created_at = 'x' WHERE id = 'broken'`)
+	must(t, err)
+	w.orch.pruneOld(ctx)
+	if _, err := w.st.Jobs.Get(ctx, old); err != nil {
+		t.Errorf("job pruned: %v", err)
+	}
+}
+
+// Backups of a half restored volume push no good one out.
+func TestBackupOfAHalfRestoredVolumePrunesNothing(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	local, err := w.orch.localDest(ctx)
+	must(t, err)
+	prefix := backup.Prefix(w.org, a.ID, "") + "/old"
+	old := filepath.Join(local.Endpoint, prefix, "20200101-000000-a.tar.gz.age")
+	must(t, os.MkdirAll(filepath.Dir(old), 0o755))
+	must(t, os.WriteFile(old, nil, 0o600))
+	w.restored(t, a, job.Failed, time.Now())
+	sub, err := w.orch.subject(ctx, a, "")
+	must(t, err)
+	_, err = w.orch.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: prefix, Trigger: "manual", Keep: 1}, io.Discard)
+	must(t, err)
+	if _, err := os.Stat(old); err != nil {
+		t.Errorf("the good archive: %v", err)
+	}
+}
+
+// A rebuild takes the newest backup from before the volume was half restored,
+// and with none of those it starts nothing and says why.
+func TestRebuildSkipsBackupsOfAHalfRestoredVolume(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		brokenAgo time.Duration // lostVolume's good run is an hour old
+		want      string        // the run restored, "" for none
+	}{
+		"an older good one": {30 * time.Minute, "r-data"},
+		"only bad ones":     {2 * time.Hour, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			app := w.tile(t, "app", false)
+			v := lostVolume(t, w)
+			w.restored(t, v, job.Failed, time.Now().Add(-c.brokenAgo))
+			must(t, w.st.BackupRuns.Create(ctx, store.BackupRun{
+				ID: "r-bad", Kind: "volume", VolumeID: &v.ID, DestID: "d", Status: backup.Done,
+				ObjectKey: "bad.tar.gz.age", CreatedAt: time.Now().Add(-10 * time.Minute),
+			}))
+			w.orch.SetUpgradeHeld(true)
+			_, _, err := w.orch.restoreThenDeploy(ctx, w.env, []Tile{app})
+			rs := queuedOf(t, w, kindRestore, `"run_id"`)
+			deploys := len(queuedOf(t, w, kindDeploy, app.ID))
+			if c.want != "" {
+				must(t, err)
+				if len(rs) != 1 || !strings.Contains(rs[0].Payload, c.want) {
+					t.Errorf("restores = %+v, want one of %s", rs, c.want)
+				}
+				return
+			}
+			if len(rs) != 0 || deploys != 0 || err == nil {
+				t.Errorf("restores %d, deploys %d, err %v; want none and an error", len(rs), deploys, err)
+			}
+			ps, err := w.orch.Problems(ctx)
+			must(t, err)
+			if !slices.ContainsFunc(ps, func(p Problem) bool {
+				return p.Key == "rebuildfailed."+w.env && strings.Contains(p.Message, "half restored")
+			}) {
+				t.Errorf("problems = %+v", ps)
+			}
+		})
 	}
 }

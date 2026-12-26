@@ -652,9 +652,6 @@ func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reu
 	}
 	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
 	for _, t := range ts {
-		if tileID != "" && t.ID != tileID {
-			continue
-		}
 		var js []store.Job
 		for _, k := range []jobs.Kind{kindDeploy, kindPromote, kindEnvSync} { // by kind: cron runs must not push it out
 			ks, kerr := o.store.Jobs.ListTouching(ctx, []string{t.ID}, string(k), 100)
@@ -670,12 +667,34 @@ func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reu
 			if j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
 				continue
 			}
-			if _, said := o.notRestored(ctx, p.Restores); len(said) > 0 {
+			// another tile's waiting deploy may be what loads our data: only a restore that ended badly counts
+			if tileID != "" && t.ID != tileID && !job.Terminal(j.State) {
+				p.Restores = slices.DeleteFunc(p.Restores, func(id string) bool {
+					r, err := o.jobs.Get(ctx, id)
+					return err != nil || r.State != job.Failed && r.State != job.Cancelled
+				})
+			}
+			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || o.share(ctx, envID, vols, tileID, t.ID)) {
 				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
 			}
 		}
 	}
 	return err
+}
+
+// share says a and b both use one of the env's volumes in slugs; a failed read says yes.
+func (o *Orchestrator) share(ctx context.Context, envID string, slugs []string, a, b string) bool {
+	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
+	vs = slices.DeleteFunc(vs, func(v store.Volume) bool { return !slices.Contains(slugs, v.Slug) })
+	for _, v := range vs {
+		ts, herr := o.holderRows(ctx, v)
+		cs, cerr := o.consumers(ctx, v)
+		if ids := tileIDs(append(ts, cs...)); slices.Contains(ids, a) && slices.Contains(ids, b) {
+			return true
+		}
+		err = errors.Join(err, herr, cerr)
+	}
+	return err != nil
 }
 
 // restoreRefusal: a restore of v is running, or one left it half written and

@@ -1053,6 +1053,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				t, _ := time.Parse(time.RFC3339, v)
 				return t
 			},
+			HalfWritten: orch.jobRows.HalfWrittenAt,
 		}
 	})
 	orch.container = build("flow/container", func() *container.Flow { return &container.Flow{Tiles: orch.tiles} })
