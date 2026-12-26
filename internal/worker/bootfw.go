@@ -86,9 +86,10 @@ func LoadClosed(stateDir string) ([]netip.Prefix, error) {
 }
 
 // FilterSection is the *filter table of a saved Chains script, ready for
-// iptables-restore --noflush. The nat and raw tables are left out: their
-// rules point at container addresses that are gone after a reboot, and the
-// worker replays them at start anyway. found is false when the script has no
+// iptables-restore --noflush. The nat and raw tables and the replicas' LAN
+// grants are left out: they point at container addresses another app may hold
+// after a reboot, and the worker replays them at start anyway. found is
+// false when the script has no
 // filter table at all (an error when one starts and never commits).
 func FilterSection(chains string) (section string, found bool, err error) {
 	var out []string
@@ -103,6 +104,9 @@ func FilterSection(chains string) (section string, found bool, err error) {
 		case strings.HasPrefix(l, "*"):
 			in = false
 		case in && l != "":
+			if replicaField(strings.Fields(l)) == 3 { // a replica's LAN grant
+				continue
+			}
 			out = append(out, l)
 		}
 	}
