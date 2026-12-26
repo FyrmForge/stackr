@@ -621,6 +621,7 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	}
 	return o.backup.Restore(ctx, fbackup.Restore{
 		TargetHalf:     badTarget,
+		SourceHalf:     badSource,
 		RunID:          p.RunID,
 		SourceVolumeID: p.SourceVolumeID,
 		Target:         sub,
