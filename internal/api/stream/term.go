@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/labstack/echo/v5"
 )
+
+// ErrStopped is the cause of Open's ctx when the panel is stopping.
+var ErrStopped = fmt.Errorf("panel restart: %w", context.Canceled)
 
 // TermOptions says how one terminal socket gets its shell. Exactly one of
 // Session and Open is set.
@@ -72,6 +76,7 @@ type termEnd struct {
 	close  string // the close frame's: short, it has 123 bytes at most
 	guard  bool   // the guard closes the socket
 	silent bool   // nobody to tell
+	cause  error  // for an Open still running, nil = a plain cancel
 }
 
 type pump struct {
@@ -97,7 +102,7 @@ type pump struct {
 	// main's alone
 	closed     *string
 	failed     string // why Open gave no session
-	cancelOpen context.CancelFunc
+	cancelOpen context.CancelCauseFunc
 }
 
 // Terminal runs a shell over a websocket: binary frames are the terminal's
@@ -107,7 +112,7 @@ type pump struct {
 // {"type":"exit","code":n,"reason":".."}. The caller has run its origin check.
 func Terminal(c *echo.Context, o TermOptions) error {
 	p := &pump{
-		exited: make(chan struct{}), sent: make(chan struct{}), idle: o.Idle, s: o.Session, cancelOpen: func() {},
+		exited: make(chan struct{}), sent: make(chan struct{}), idle: o.Idle, s: o.Session, cancelOpen: func(error) {},
 		lost: make(chan struct{}), sized: make(chan struct{}, 1),
 	}
 	p.lose = sync.OnceFunc(func() { close(p.lost) })
@@ -164,7 +169,7 @@ func (p *pump) finish(s *TermSession, reason string) <-chan int {
 	code, cancelOpen := make(chan int, 1), p.cancelOpen
 	go func() {
 		code <- shut(s, reason)
-		cancelOpen() // not before: the shell's exit lookup may use Open's ctx
+		cancelOpen(nil) // not before: the shell's exit lookup may use Open's ctx
 	}()
 	return code
 }
@@ -238,7 +243,7 @@ func (p *pump) run(o TermOptions) {
 				break
 			}
 			var octx context.Context
-			octx, p.cancelOpen = context.WithCancel(p.g.Context())
+			octx, p.cancelOpen = context.WithCancelCause(p.g.Context())
 			opened = make(chan opening, 1)
 			go func(ch chan<- opening) {
 				r := opening{err: errors.New("the terminal could not be opened")}
@@ -298,7 +303,7 @@ func (p *pump) why(stop context.Context) *termEnd {
 	case p.failed == "" && p.s != nil && p.idle > 0 && p.quiet() >= p.idle:
 		return &termEnd{finish: "idle", reason: "idle", status: websocket.StatusNormalClosure, close: "idle"}
 	case stop.Err() != nil:
-		return &termEnd{finish: "panel restart", reason: "panel restart", status: websocket.StatusGoingAway, close: "panel restart"}
+		return &termEnd{cause: ErrStopped, finish: "panel restart", reason: "panel restart", status: websocket.StatusGoingAway, close: "panel restart"}
 	case p.failed != "":
 		return &termEnd{finish: "open failed", reason: p.failed, status: websocket.StatusPolicyViolation, close: "not opened"}
 	case p.io.Err() != nil:
@@ -326,7 +331,7 @@ func (p *pump) end(e *termEnd, opened <-chan opening) {
 	if p.s != nil {
 		finished = p.finish(p.s, e.finish)
 	} else {
-		p.cancelOpen()
+		p.cancelOpen(e.cause)
 	}
 	if !e.silent {
 		wait, cut := time.NewTimer(cleanupWait), p.g.Context().Done()
