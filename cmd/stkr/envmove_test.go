@@ -152,3 +152,19 @@ func TestEnvMoveBackupRetentionCLI(t *testing.T) {
 		t.Fatalf("status made writes: %v", got)
 	}
 }
+
+// A kept volume that the move leaves on the source is named in the plan
+// print, and nothing is printed when no volume stays.
+func TestEnvMovePlanNamesKeptVolumes(t *testing.T) {
+	args := []string{"env", "move", "far", "--stack", "shop", "--env", "prod", "--plan"}
+	fake(t, map[string]string{"/backup-move/plan": `{"placement":"far","from_placement":"near","volumes":["uploads"],"stays":["old"],"review":"reviewed"}`})
+	code, out, errw := cli(t, args...)
+	if code != 0 || !strings.Contains(out, "Kept volumes stay on near: old.") {
+		t.Fatalf("plan with a kept volume = %d %q %q", code, out, errw)
+	}
+	fake(t, map[string]string{"/backup-move/plan": `{"placement":"far","from_placement":"near","volumes":["uploads"],"stays":[],"review":"reviewed"}`})
+	code, out, errw = cli(t, args...)
+	if code != 0 || strings.Contains(out, "Kept volumes") {
+		t.Fatalf("plan without kept volumes = %d %q %q", code, out, errw)
+	}
+}

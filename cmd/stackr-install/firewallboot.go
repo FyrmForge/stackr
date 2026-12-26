@@ -47,23 +47,31 @@ WantedBy=multi-user.target
 `, filepath.Dir(state), joinInstaller, state)
 }
 
-// ensureFirewallBoot installs the unit for the state file at state, once:
-// an unchanged unit is left alone. daemon-reload and enable only follow a
-// write; the unit is not started (the node's rules are already live).
+// ensureFirewallBoot installs the unit for the state file at state. Every
+// real run reloads and enables, so a run cut short after the write is
+// finished by the next; the unit is not started (the node's rules are already
+// live).
 func (r runner) ensureFirewallBoot(ctx context.Context, state string) error {
 	want := firewallUnit(state)
-	if old, err := os.ReadFile(fwUnitPath); err == nil && string(old) == want {
-		return nil
-	}
 	if r.dry {
-		r.say("  would write", fwUnitPath, "to restore stackr's firewall before Docker at boot")
+		if old, err := os.ReadFile(fwUnitPath); err != nil || string(old) != want {
+			r.say("  would write", fwUnitPath, "to restore stackr's firewall before Docker at boot")
+		}
 		return nil
 	}
-	if err := writeAtomic(fwUnitPath, []byte(want), 0o644); err != nil {
-		return err
+	return installUnit(ctx, fwUnitPath, want, func(ctx context.Context, args ...string) error {
+		return r.run(ctx, "systemctl", args...)
+	})
+}
+
+func installUnit(ctx context.Context, path, want string, systemctl func(context.Context, ...string) error) error {
+	if old, err := os.ReadFile(path); err != nil || string(old) != want {
+		if err := writeAtomic(path, []byte(want), 0o644); err != nil {
+			return err
+		}
 	}
 	for _, c := range [][]string{{"daemon-reload"}, {"enable", fwUnitName}} {
-		if err := r.run(ctx, "systemctl", c...); err != nil {
+		if err := systemctl(ctx, c...); err != nil {
 			return err
 		}
 	}
@@ -158,13 +166,17 @@ const (
 
 // hookBoot puts the jump to STACKR-FWD into DOCKER-USER, which it creates when
 // Docker has not yet: Docker adopts an existing DOCKER-USER and leaves its
-// rules alone.
-func hookBoot(ctx context.Context, run runFn) error {
+// rules alone. held puts it under the exit hold, which is rule 1.
+func hookBoot(ctx context.Context, run runFn, held bool) error {
 	_ = run(ctx, "", "iptables", "-w", "5", "-N", "DOCKER-USER") // exists when Docker ran first
 	if run(ctx, "", "iptables", "-w", "5", "-C", "DOCKER-USER", "-j", fwChain) == nil {
 		return nil
 	}
-	return run(ctx, "", "iptables", "-w", "5", "-I", "DOCKER-USER", "1", "-j", fwChain)
+	pos := "1"
+	if held {
+		pos = "2"
+	}
+	return run(ctx, "", "iptables", "-w", "5", "-I", "DOCKER-USER", pos, "-j", fwChain)
 }
 
 // hookIn puts the jump to STACKR-IN into INPUT, the rule the panel's first
@@ -181,11 +193,20 @@ func hookIn(ctx context.Context, script string, run runFn) error {
 }
 
 // applyBoot restores script and hooks STACKR-FWD into DOCKER-USER.
-func applyBoot(ctx context.Context, script string, run runFn) error {
+func applyBoot(ctx context.Context, script string, run runFn, held bool) error {
 	if err := run(ctx, script, "iptables-restore", "-w", "5", "--noflush"); err != nil {
 		return err
 	}
-	return hookBoot(ctx, run)
+	return hookBoot(ctx, run, held)
+}
+
+// holdBoot puts the exit hold of the mesh saved next to state in place.
+func holdBoot(ctx context.Context, state string, run runFn) (bool, error) {
+	spec, err := worker.SavedMesh(filepath.Dir(state))
+	if err != nil {
+		return false, err
+	}
+	return worker.PutHold(ctx, run, spec, true)
 }
 
 // firewallBoot puts the filter chains in place and hooks them into
@@ -195,10 +216,16 @@ func applyBoot(ctx context.Context, script string, run runFn) error {
 // spins or is killed leaves the fallback. When the file is missing or broken
 // the fallback is all that goes in; one that cannot be applied within
 // bootDeadline is tried again under its own deadline. The worker's first real
-// apply also flushes the fallback.
-func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) error {
+// apply also flushes the fallback. Before all of that, and whatever the saved
+// table says, the forced exit ranges are held.
+func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) (err error) {
 	rctx, cancel := context.WithTimeout(ctx, bootDeadline)
 	defer cancel()
+	held, herr := holdBoot(rctx, state, run)
+	if herr != nil {
+		_, _ = fmt.Fprintln(out, "FORCED EXIT APPS ARE NOT HELD until stackr applies their exits:", herr)
+		defer func() { err = errors.Join(err, herr) }()
+	}
 	script, why := bootScript(rctx, state, run)
 	if script == "" && why == nil {
 		return nil
@@ -207,7 +234,7 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackDeadline)
 	defer fcancel()
 	if why == nil {
-		ferr := applyBoot(fctx, fallback, run)
+		ferr := applyBoot(fctx, fallback, run, held)
 		if ferr != nil {
 			_, _ = fmt.Fprintln(out, "applying the fail-closed fallback failed:", ferr)
 		}
@@ -216,8 +243,8 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 		case err == nil && ferr == nil:
 			return hookIn(rctx, script, run)
 		case err == nil: // the saved rules are in: only the jump may be missing
-			if herr := hookBoot(rctx, run); herr != nil {
-				return herr
+			if jerr := hookBoot(rctx, run, held); jerr != nil {
+				return jerr
 			}
 			return hookIn(rctx, script, run)
 		case ferr == nil:
@@ -231,12 +258,12 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 	} else {
 		_, _ = fmt.Fprintln(out, "saved rules not usable, closing published ports until stackr applies its own:", why)
 	}
-	err := applyBoot(rctx, fallback, run)
+	err = applyBoot(rctx, fallback, run, held)
 	if err == nil {
 		return nil
 	}
 	_, _ = fmt.Fprintln(out, "applying the fallback failed, trying again:", err)
-	return applyBoot(fctx, fallback, run)
+	return applyBoot(fctx, fallback, run, held)
 }
 
 // firewallBootCmd is `stackr-install firewall-boot --state <applied.json>`,

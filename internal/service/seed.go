@@ -165,12 +165,13 @@ func (o *Orchestrator) runSeed(ctx context.Context, r *jobs.Run, p seedJob) (err
 		return err
 	}
 	o.ensureMesh(ctx)
+	ctx = jobCtx(ctx, r.Job)
 	ids := []string{p.TileID, p.SliceID}
 	if p.Source.Kind == "slice" {
 		ids = ids[1:] // a branch goes onto an instance that is already running
 	}
 	for _, id := range ids {
-		if err := o.deploy.Redeploy(ctx, id, r.Log, r.Swap); err != nil {
+		if err := o.deploy.Redeploy(o.guarded(ctx, id), id, r.Log, r.Swap); err != nil {
 			o.downAfterFailedDeploy(ctx, id, err)
 			return o.parkOnApproval(ctx, r, err)
 		}

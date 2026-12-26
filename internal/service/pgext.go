@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -808,6 +809,10 @@ func (o *Orchestrator) runPGExt(ctx context.Context, r *jobs.Run, p pgExtJob) er
 	if !ok {
 		return errors.New("the change is no longer pending")
 	}
+	// the restart asks the gate of a deploy queued when this job was
+	ctx = jobCtx(ctx, r.Job)
+	ranFirstOf(ctx).person = true // started before: its resume after a panel restart has no actor
+	ctx = startguard.With(ctx, func() error { return o.runGateTile(ctx, t.ID) })
 	return o.applyPGExt(ctx, t, m, st, r.Log)
 }
 

@@ -13,6 +13,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -126,6 +127,7 @@ func (a *Access) Require(v authz.Verb) echo.MiddlewareFunc {
 				return HTTPError(err)
 			}
 			acting(c, p)
+			a.follow(c, p, func(u *service.Principal) error { return authz.Can(u.Access, v, r) })
 			if s.Org != nil && s.Org.SetupDoneAt == nil && !setupOpen(c) {
 				return SetupPending{
 					Slug:  s.Org.Slug,
@@ -177,9 +179,43 @@ func (a *Access) Authed() echo.MiddlewareFunc {
 				return HTTPError(err)
 			}
 			acting(c, p)
+			a.follow(c, p, func(u *service.Principal) error { return authz.Self(u.Access) })
 			return next(c)
 		}
 	}
+}
+
+// follow stores what an open stream needs to run this gate again: the
+// credential and may, on values taken now.
+func (a *Access) follow(c *echo.Context, p *service.Principal, may func(*service.Principal) error) {
+	var token string
+	if p.KeyID != "" {
+		token, _ = strings.CutPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ")
+		token = strings.TrimSpace(token)
+	} else if ck, err := c.Cookie(a.orch.Sessions().CookieName()); err == nil {
+		token = ck.Value
+	}
+	key, read := a.orch.AccessRead(p, token)
+	userID, orch := p.User.ID, a.orch
+	stream.SetRights(c, stream.Rights{
+		Key:     key,
+		Changes: func() (func() <-chan struct{}, func()) { return orch.AccessChanges(userID) },
+		Read: func(ctx context.Context) (any, error) {
+			u, err := read(ctx)
+			return u, revoked(err)
+		},
+		May: []func(context.Context, any) error{func(_ context.Context, who any) error {
+			return revoked(may(who.(*service.Principal)))
+		}},
+	})
+}
+
+// revoked marks a refusal for the stream; any other error is a failed check.
+func revoked(err error) error {
+	if errors.Is(err, errs.ErrNotFound) || errors.Is(err, errs.ErrRefused) {
+		return fmt.Errorf("%w: %w", stream.ErrRevoked, err)
+	}
+	return err
 }
 
 // LoginFirst sends an anonymous page load to the login page, which comes

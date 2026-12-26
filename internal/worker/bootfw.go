@@ -1,14 +1,17 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/exits"
 	"github.com/FyrmForge/stackr/internal/mesh"
 )
 
@@ -136,4 +139,93 @@ func BootFallback(pool string, closed ...netip.Prefix) string {
 	}
 	w.WriteString("COMMIT\n")
 	return w.String()
+}
+
+// HoldChain keeps the env ranges of a forced exit off the internet from boot
+// until the worker has put the exit rules back.
+const HoldChain = "STACKR-EXITHOLD"
+
+// SavedMesh is the last applied mesh spec in stateDir, nil when none was
+// applied.
+func SavedMesh(stateDir string) (*MeshSpec, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, MeshFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var spec MeshSpec
+	if err == nil {
+		err = json.Unmarshal(b, &spec)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &spec, nil
+}
+
+// HasSavedMesh reports a saved mesh with something in it: an empty spec, the
+// one that takes a node's mesh away, does not count.
+func HasSavedMesh(stateDir string) (bool, error) {
+	m, err := SavedMesh(stateDir)
+	if m == nil {
+		return false, err
+	}
+	return len(m.Peers)+len(m.Links)+len(m.Serves)+len(m.Ladders)+len(m.NoUplink) > 0, nil
+}
+
+// holdScript drops what the ladder sources send to the internet. Replies of
+// published ports and private destinations pass, as with exits.Fence. "" when
+// spec holds nothing.
+func holdScript(spec *MeshSpec) string {
+	if spec == nil || !spec.Hold {
+		return ""
+	}
+	var sources []string
+	for _, l := range spec.Ladders {
+		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
+			continue // may use the own line: nothing to leak
+		}
+		for _, src := range l.Subject.Sources {
+			// one bad range would fail the whole restore
+			if p, err := netip.ParsePrefix(src); err == nil && p.Addr().Is4() {
+				sources = append(sources, p.Masked().String())
+			}
+		}
+	}
+	if len(sources) == 0 {
+		return ""
+	}
+	slices.Sort(sources)
+	var w strings.Builder
+	w.WriteString("*filter\n:" + HoldChain + " - [0:0]\n-A " + HoldChain + " -m conntrack --ctstate DNAT -j RETURN\n")
+	for _, d := range exits.Refused {
+		w.WriteString("-A " + HoldChain + " -d " + d + " -j RETURN\n")
+	}
+	for _, src := range slices.Compact(sources) {
+		w.WriteString("-A " + HoldChain + " -s " + src + " -j DROP\n")
+	}
+	w.WriteString("COMMIT\n")
+	return w.String()
+}
+
+// PutHold fills HoldChain from spec and jumps to it from DOCKER-USER, which
+// create makes when Docker has not yet. Safe to repeat. held is false when
+// spec holds nothing.
+func PutHold(ctx context.Context, run func(ctx context.Context, stdin, name string, args ...string) error, spec *MeshSpec, create bool) (held bool, err error) {
+	script := holdScript(spec)
+	if script == "" {
+		return false, nil
+	}
+	if err := run(ctx, script, "iptables-restore", "-w", "5", "--noflush"); err != nil {
+		return false, err
+	}
+	if create {
+		_ = run(ctx, "", "iptables", "-w", "5", "-N", "DOCKER-USER") // exists when Docker ran first
+	}
+	if run(ctx, "", "iptables", "-w", "5", "-C", "DOCKER-USER", "-j", HoldChain) == nil {
+		return true, nil
+	}
+	if err := run(ctx, "", "iptables", "-w", "5", "-I", "DOCKER-USER", "1", "-j", HoldChain); err != nil {
+		return false, err
+	}
+	return true, nil
 }

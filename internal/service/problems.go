@@ -18,8 +18,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // Problems: every check reconciles an open-problem row, problem.<key> (the
@@ -318,6 +320,27 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
+	case "exitgone": // exitgone.<env id>, exitgone.default: the env has no exit left, or the default exit is gone
+		if rest == "default" {
+			return "/-/admin/traffic", "Open traffic", true
+		}
+		return o.envLink(ctx, rest)
+	case "exitstale": // the default exit is stale: fixed on the traffic screen
+		return "/-/admin/traffic", "Open traffic", true
+	case "legacymove": // legacymove.<move id>
+		m, err := o.store.Moves.Get(ctx, rest)
+		if err != nil {
+			return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+		}
+		return o.envLink(ctx, m.EnvID)
+	case "restore": // restore.<volume id>
+		v, err := o.volumes.Get(ctx, rest)
+		if err != nil {
+			return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+		}
+		return "/" + o.scopePath(ctx, v.ScopeKind, v.ScopeID) + "?drawer=" + v.ID + "&tab=backups", "Open backups", true
+	case "rebuildfailed": // rebuildfailed.<env id>
+		return o.envLink(ctx, rest)
 	case "ingress": // ingress.blocked.<host>
 		// a host closed because Tailscale has no connection: connecting it fixes that
 		if b, bound, err := o.tsBindingOf(ctx); err == nil && (!bound || b.State == tsActive && b.ConnectorID == "") {
@@ -357,6 +380,15 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 	return "/-/admin/alerts", "Open alerts", true
 }
 
+// envLink is an env's problem link: the env page. ok is false once the env
+// is gone; a failed read keeps the row, since some are raised only once.
+func (o *Orchestrator) envLink(ctx context.Context, envID string) (href, text string, ok bool) {
+	if _, err := o.store.Environments.Get(ctx, envID); err != nil {
+		return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+	}
+	return "/" + o.scopePath(ctx, ScopeEnv, envID), "Open env", true
+}
+
 // scheduleLink is a volume schedule's problem link: the Storage row of the
 // first tile that mounts the volume, else its env. ok is false once the
 // schedule or its volume is gone.
@@ -380,6 +412,85 @@ func (o *Orchestrator) volumeLink(ctx context.Context, v Volume) (href, text str
 		return "/" + o.scopePath(ctx, ScopeEnv, ts[0].EnvironmentID) + "?drawer=" + ts[0].ID + "&tab=settings&open=storage", "Open storage", true
 	}
 	return "/" + o.scopePath(ctx, v.ScopeKind, v.ScopeID), "Open env", true
+}
+
+// restoreEnded keeps a half written volume's problem as a restore job ends.
+func (o *Orchestrator) restoreEnded(j store.Job) {
+	var p restoreJob
+	if j.Kind != string(kindRestore) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return
+	}
+	o.restoreProblem(context.Background(), p.TargetVolumeID)
+}
+
+// restoreProblem opens or clears the problem of the volume's restores.
+func (o *Orchestrator) restoreProblem(ctx context.Context, volumeID string) {
+	key := "alert.restore." + volumeID
+	js, err := o.jobRows.Restores(ctx, volumeID)
+	if err != nil {
+		return
+	}
+	i := slices.IndexFunc(js, job.HalfWritten)
+	if i < 0 {
+		o.clearProblem(ctx, key)
+		return
+	}
+	v, err := o.volumes.Get(ctx, volumeID)
+	if err != nil || js[i].FinishedAt == nil {
+		return
+	}
+	ts, _ := o.holderRows(ctx, v) // the names are best effort
+	cs, _ := o.consumers(ctx, v)
+	where := v.Slug + " in " + o.scopePath(ctx, v.ScopeKind, v.ScopeID)
+	msg := "The restore of " + where + " failed part way. Its data is incomplete. Restore it again"
+	if js[i].State == job.Done { // it put a backup of bad data back
+		msg = where + " was restored from a backup of incomplete data. Restore an older backup"
+	}
+	if ts = append(ts, cs...); len(ts) > 0 {
+		var apps []string
+		for _, t := range ts {
+			apps = append(apps, t.Slug)
+		}
+		msg += " before you start " + strings.Join(apps, ", ")
+	}
+	o.updateProblem(ctx, key, SevCritical, msg+".", func(r *problemRow) {
+		if at := *js[i].FinishedAt; at.After(r.DismissedAt) { // a newer half write
+			r.Since, r.Dismissed, r.DismissedAt = at, false, time.Time{}
+		}
+	})
+}
+
+// wipedRestores ends the half written state of a wiped volume. The time stays
+// on the row: a backup taken before it still holds that data.
+func (o *Orchestrator) wipedRestores(ctx context.Context, volumeID string) error {
+	js, err := o.jobRows.Restores(ctx, volumeID)
+	for _, j := range js {
+		if job.HalfWritten(j) {
+			var m map[string]any
+			_ = json.Unmarshal([]byte(j.Payload), &m) // HalfWritten read it
+			m[job.HalfWrittenKey] = time.Now().UTC()
+			b, _ := json.Marshal(m)
+			j.Payload = string(b)
+			err = errors.Join(err, o.jobRows.SetLock(ctx, j)) // writes the row
+		}
+	}
+	o.restoreProblem(ctx, volumeID)
+	return err
+}
+
+// bootRestores is restoreEnded for the rows the runner never ran to an end:
+// the boot failed them, or the panel died before the problem was written.
+func (o *Orchestrator) bootRestores(ctx context.Context) {
+	js, err := o.jobRows.List(ctx, job.Failed, job.Done, job.Cancelled, job.Superseded)
+	if err != nil {
+		slog.Warn("problems: restores not read", "err", err)
+		return
+	}
+	for _, j := range js {
+		if j.Kind == string(kindRestore) && job.HalfWritten(j) {
+			o.restoreEnded(j)
+		}
+	}
 }
 
 // downAlertKey is the problem of a tile whose deploy failed and left it with

@@ -29,6 +29,7 @@ type fakeDisk struct {
 	dropped  []string
 	modes    []volume.UseMode
 	usageOn  []string // node of each Usage call
+	noAnswer bool     // Usage succeeds with no entry
 }
 
 func (d *fakeDisk) State(_ context.Context, node string) (volume.DiskState, error) {
@@ -63,6 +64,9 @@ func (d *fakeDisk) Usage(_ context.Context, node string, m volume.UseMode, names
 	d.modes = append(d.modes, m)
 	d.usageOn = append(d.usageOn, node)
 	out := map[string]volume.Use{}
+	if d.noAnswer {
+		return out, d.usageErr
+	}
 	for _, n := range names {
 		u, ok := d.use[n]
 		if !ok {
@@ -596,5 +600,15 @@ func TestWhereReturnsRowReadErrors(t *testing.T) {
 	r.d.foldErr, r.d.stateErr = nil, boom
 	if _, _, err := r.l.Where(ctx, r.v); !errors.Is(err, boom) {
 		t.Errorf("state read error = %v, want %v", err, boom)
+	}
+}
+
+// A disk that answers without the volume has not said it holds anything.
+func TestUsageWithNoAnswerIsUnknown(t *testing.T) {
+	r := newRig(t, volume.DiskReady)
+	r.d.rows[r.name] = true
+	r.d.noAnswer = true
+	if c, err := r.l.ReadContents(ctx, r.v); c != volume.ContentsUnknown || err == nil {
+		t.Errorf("ReadContents = %v, %v; want unknown with a reason", c, err)
 	}
 }

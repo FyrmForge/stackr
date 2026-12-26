@@ -205,8 +205,16 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 			v.Offers = append(v.Offers, ui.Offer{Name: o.Name, Tags: strings.Join(o.Tags, ", "), Public: o.Public, Online: o.Online, Usable: o.Usable, Why: o.Why})
 		}
 	}
+	ps, err := h.orch.Placements(ctx)
+	if err != nil {
+		return v, err
+	}
+	gone := map[string]bool{}
+	for _, p := range ps {
+		gone[p.Name] = p.NodeForgotten
+	}
 	for _, r := range pv.Rungs {
-		v.Rungs = append(v.Rungs, ui.Rung{NodeID: r.NodeID, Name: r.Name, State: r.State, Detail: r.Detail, Own: r.Own, Up: r.Up, Down: r.Down})
+		v.Rungs = append(v.Rungs, ui.Rung{NodeID: r.NodeID, Name: r.Name, State: r.State, Detail: r.Detail, Own: r.Own, Gone: gone[r.Name], Up: r.Up, Down: r.Down})
 	}
 	if kind == service.ScopeOrg || kind == service.ScopeStack {
 		progress, err := h.orch.PinProgress(ctx, kind, id)

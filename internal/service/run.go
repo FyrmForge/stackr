@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -64,6 +65,8 @@ type ranFirst struct {
 	mu    sync.Mutex
 	ids   map[string]bool
 	since time.Time
+	// person: the job is a person's own ask, see jobCtx.
+	person bool
 }
 
 // withRanFirst marks ctx as one deploy's: runFirst records into it, afterDeploy skips what it holds.
@@ -71,6 +74,14 @@ type ranFirst struct {
 // a deploy run from after that counts as run too.
 func withRanFirst(ctx context.Context, since time.Time) context.Context {
 	return context.WithValue(ctx, ranFirstKey{}, &ranFirst{ids: map[string]bool{}, since: since})
+}
+
+// jobCtx is withRanFirst for job j, noting whether a person asked for it:
+// only that may start on a volume a restore left half written.
+func jobCtx(ctx context.Context, j store.Job) context.Context {
+	ctx = withRanFirst(ctx, j.CreatedAt)
+	ranFirstOf(ctx).person = j.ActorID != ""
+	return ctx
 }
 
 func ranFirstOf(ctx context.Context) *ranFirst {
@@ -95,6 +106,11 @@ func (o *Orchestrator) runFirst(ctx context.Context, tileID string, log io.Write
 	if err := o.deploy.AwaitIdle(ctx, t, o.run.Busy, log); err != nil {
 		return err
 	}
+	// the function's own gate, not the dependent's: it holds no lock here
+	gate := func() error { return o.runGateTile(ctx, tileID) }
+	if err := gate(); err != nil {
+		return err
+	}
 	r, ok, err := o.run.Queue(ctx, tileID, lrun.Deploy)
 	if err != nil {
 		return err
@@ -102,7 +118,7 @@ func (o *Orchestrator) runFirst(ctx context.Context, tileID string, log io.Write
 	if !ok {
 		return errs.Conflictf("a run of this tile is still going; try again when it ends")
 	}
-	if err = o.run.Do(ctx, r.ID, log); err != nil {
+	if err = o.run.Do(startguard.With(ctx, gate), r.ID, log); err != nil {
 		// Do parks on an unset param with the row still queued. A no-op for
 		// a row it already closed.
 		if _, ferr := o.runs.Finish(context.WithoutCancel(ctx), r.ID, nil, lrun.Cancelled, err.Error()); ferr != nil {

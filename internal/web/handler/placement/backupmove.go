@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
@@ -60,7 +61,7 @@ func (h *handler) reviewBackupMove(c *echo.Context, req service.BackupEnvMoveRev
 	}
 	w := ui.BackupMoveReview{
 		Env: middleware.ScopeOf(c).Env.Name, From: plan.FromPlacement, To: plan.ToPlacement,
-		Destination: plan.DestinationLabel, Volumes: plan.Volumes, Action: base(c) + "/move/start",
+		Destination: plan.DestinationLabel, Volumes: plan.Volumes, Stays: strings.Join(plan.Stays, ", "), Action: base(c) + "/move/start",
 		Vals: confirmVals(vals, ui.DNSView{}),
 	}
 	// The choice itself is part of the review. Switching it reads and shows a
@@ -343,22 +344,19 @@ func (h *handler) MoveEvents(c *echo.Context) error {
 		resource.StackID = s.Stack.ID
 	}
 	kind, id := scopeOf(c)
-	cookie, _ := c.Cookie(h.orch.Sessions().CookieName())
 	mode, seen := c.QueryParam("view"), c.QueryParam("seen")
 	moveID, releaseID := c.QueryParam("move_id"), c.QueryParam("release")
 	pinAccess, logAccess := authz.Can(p.Access, write, resource) == nil, authz.Can(p.Access, "deployment.read", resource) == nil
 	var previous stream.HTML
+	// the viewer as the stream's check last read them
+	var latest atomic.Pointer[service.Principal]
+	latest.Store(p)
+	stream.Also(c, func(_ context.Context, who any) error {
+		latest.Store(who.(*service.Principal))
+		return nil
+	})
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
-		if cookie != nil {
-			session, err := h.orch.Sessions().ValidateSession(ctx, cookie.Value)
-			if err != nil || session == nil {
-				return nil, stream.ErrEnd
-			}
-		}
-		viewer, err := h.orch.SessionPrincipal(ctx, p.User.ID)
-		if err != nil || authz.Can(viewer.Access, "org.read", resource) != nil {
-			return nil, stream.ErrEnd
-		}
+		viewer := latest.Load()
 		if s.Env == nil {
 			progress, err := h.orch.PinProgress(ctx, kind, id)
 			if err != nil || progress.Revision == seen {

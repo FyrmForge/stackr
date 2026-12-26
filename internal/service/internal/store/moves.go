@@ -79,5 +79,6 @@ func (s moves) ListByEnv(ctx context.Context, envID string) ([]EnvMove, error) {
 }
 
 func (s moves) ListUnfinished(ctx context.Context) ([]EnvMove, error) {
-	return s.many(ctx, "phase NOT IN ('done', 'rolled_back')")
+	// A row closed by the upgrade keeps its phase; finished_at is its end.
+	return s.many(ctx, "phase NOT IN ('done', 'rolled_back') AND finished_at IS NULL")
 }

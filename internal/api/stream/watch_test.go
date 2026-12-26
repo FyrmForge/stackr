@@ -15,6 +15,7 @@ func TestWatchPollEndsWithViewer(t *testing.T) {
 	PollEvery = 5 * time.Millisecond
 	ctx, away := context.WithCancel(context.Background())
 	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil).WithContext(ctx), httptest.NewRecorder())
+	allow(c)
 	started, ended := make(chan struct{}), make(chan error, 1)
 	go func() {
 		_ = Watch(c, func(ctx context.Context) ([]Msg, error) {
@@ -42,6 +43,7 @@ func TestWatchEndsOnErrEnd(t *testing.T) {
 	PollEvery = 5 * time.Millisecond
 	rec := httptest.NewRecorder()
 	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), rec)
+	allow(c)
 	n := 0
 	err := Watch(c, func(context.Context) ([]Msg, error) {
 		if n++; n == 1 {

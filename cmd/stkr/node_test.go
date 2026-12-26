@@ -832,3 +832,19 @@ func TestPinFollowsBatch(t *testing.T) {
 		})
 	}
 }
+
+// forget lists the apps that lose their internet before the confirm.
+func TestNodeForgetPrintsNoInternet(t *testing.T) {
+	r := fake(t, map[string]string{"/nodes/nas": nodeJSON, "/forget-plan": `{"lost":[],"no_internet":["acme/shop/prod"],"default_exit":true}`, "/forget": `{"node":"nas","lost":[]}`})
+	code, _, errw := cli(t, "node", "forget", "nas")
+	if code != 3 || !strings.Contains(errw, "These apps lose their internet: acme/shop/prod.") || !strings.Contains(errw, "Apps on the default exit have no internet until you pick another.") || len(writes(r)) != 0 {
+		t.Errorf("no -y = %d %q, writes %v", code, errw, writes(r))
+	}
+}
+
+func TestDefaultsShowADeadExit(t *testing.T) {
+	fake(t, map[string]string{"/admin/node-defaults": `{"ingress":"home","exit":"h9","exit_gone":true}`})
+	if code, out, errw := cli(t, "ingress", "get", "--default"); code != 0 || !strings.Contains(out, "h9 (gone, apps on it have no internet)") {
+		t.Errorf("code %d\n%s%s", code, out, errw)
+	}
+}

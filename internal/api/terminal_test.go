@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -114,5 +115,48 @@ func TestTerminalRefusesBeforeExec(t *testing.T) {
 		if strings.HasPrefix(c.String(), "ExecTTY") {
 			t.Errorf("exec ran: %s", c)
 		}
+	}
+}
+
+// A user switched off while a terminal is open loses it: the shell ends and
+// the socket closes.
+func TestTerminalRevokedOnDisable(t *testing.T) {
+	w := newWorld(t)
+	w.env.Docker.Containers = []service.Container{{
+		ID: "c-1", State: "running",
+		Labels: map[string]string{"stackr.tile": w.tile.ID, "stackr.role": "replica"},
+	}}
+	user := w.env.User(t, "gone@x", false)
+	w.env.Member(t, w.acme, user, "owner")
+	key := w.env.APIKey(t, user, w.acme)
+
+	srv := httptest.NewServer(w.h)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1"+termPath,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	shell := w.env.Docker.TTYServer
+
+	if err := w.env.Orch.DisableUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	revoked := time.Now()
+
+	// the shell's side ends
+	_ = shell.SetReadDeadline(revoked.Add(5 * time.Second))
+	if _, err := shell.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("shell is still open 5 s after the revoke: %v", err)
+	}
+	rctx, rcancel := context.WithDeadline(ctx, revoked.Add(5*time.Second))
+	defer rcancel()
+	_, _, err = ws.Read(rctx)
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || ce.Reason != "access ended" {
+		t.Fatalf("socket close = %v, want 1008 access ended", err)
 	}
 }

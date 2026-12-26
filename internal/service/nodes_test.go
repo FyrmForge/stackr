@@ -281,6 +281,7 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 			}
 			return c.PutLease(ctx, l)
 		}
+		o.mesh.nodes = fakeMeshNodes() // the mesh reaches each node through a fake, as a real one does
 		o.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
 		if nv, ok := o.vip.(*nodeVIPs); ok { // the tile leaf still holds this one: a worker table for it too
 			nv.Attach("w1", vipStub{})

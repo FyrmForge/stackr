@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -40,9 +41,17 @@ type VolumeStore interface {
 	// DeleteIfOrphaned deletes the row only while it is still orphaned since at;
 	// false when a restore (or a re-orphan) got there first.
 	DeleteIfOrphaned(ctx context.Context, id string, at time.Time) (bool, error)
+	// TakeBack writes the orphan read as the live row next, only while it is
+	// still orphaned as read, on the node read, and its env has not left that
+	// node; false otherwise.
+	TakeBack(ctx context.Context, read, next Volume) (bool, error)
 	// RepointNode moves every volume pinned to node from onto node to (an
 	// adopt hands a dead node's orphans to the adopting node). Idempotent.
 	RepointNode(ctx context.Context, from, to string) error
+	// PinKept notes nodeID on the env's kept (orphaned) volumes that name no
+	// node yet, so they are still found after the env changes server. except
+	// lists volume names that move with the env. A no-op when nodeID is "".
+	PinKept(ctx context.Context, envID, nodeID string, except ...string) error
 }
 
 var volumesT = newTable[Volume]("volumes", nil)
@@ -70,9 +79,39 @@ func (s volumes) RepointNode(ctx context.Context, from, to string) error {
 	return mapErr(err)
 }
 
+func (s volumes) PinKept(ctx context.Context, envID, nodeID string, except ...string) error {
+	q := `UPDATE volumes SET node_id = ? WHERE scope_kind = 'env' AND scope_id = ? AND orphaned_at IS NOT NULL AND node_id = ''`
+	args := []any{nodeID, envID}
+	if len(except) > 0 {
+		q += " AND name NOT IN (?" + strings.Repeat(",?", len(except)-1) + ")"
+		for _, n := range except {
+			args = append(args, n)
+		}
+	}
+	_, err := s.q.ExecContext(ctx, q, args...)
+	return mapErr(err)
+}
+
+// stampedAt matches orphaned_at in UTC seconds (all writers stamp UTC): a
+// trigger stamps CURRENT_TIMESTAMP, a Go write keeps more.
+const stampedAt = `replace(substr(orphaned_at, 1, 19), 'T', ' ') = ?`
+
+func stamp(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") }
+
+func (s volumes) TakeBack(ctx context.Context, read, next Volume) (bool, error) {
+	res, err := s.q.ExecContext(ctx, `UPDATE volumes SET orphaned_at = NULL, node_id = ?, instance_id = ?, from_instance = ?
+		WHERE id = ? AND node_id = ? AND `+stampedAt+` AND (node_id = '' OR NOT EXISTS (
+			SELECT 1 FROM environments e WHERE volumes.scope_kind = 'env' AND e.id = volumes.scope_id AND e.node_id NOT IN ('', volumes.node_id)))`,
+		next.NodeID, next.InstanceID, next.FromInstance, read.ID, read.NodeID, stamp(*read.OrphanedAt))
+	if err != nil {
+		return false, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s volumes) DeleteIfOrphaned(ctx context.Context, id string, at time.Time) (bool, error) {
-	// Compared in UTC seconds (all writers stamp UTC): a trigger stamps CURRENT_TIMESTAMP, a Go write keeps more.
-	res, err := s.q.ExecContext(ctx, `DELETE FROM volumes WHERE id = ? AND replace(substr(orphaned_at, 1, 19), 'T', ' ') = ?`, id, at.UTC().Format("2006-01-02 15:04:05"))
+	res, err := s.q.ExecContext(ctx, `DELETE FROM volumes WHERE id = ? AND `+stampedAt, id, stamp(at))
 	if err != nil {
 		return false, mapErr(err)
 	}

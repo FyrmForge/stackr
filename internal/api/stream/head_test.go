@@ -33,7 +33,7 @@ func TestHeadReturnsAtOnce(t *testing.T) {
 	}
 	e := echo.NewWithConfig(echo.Config{Router: echo.NewRouter(echo.RouterConfig{AutoHandleHEAD: true})}) // as hamr's server
 	for name, rt := range routes {
-		e.GET("/"+name, rt.h)
+		e.GET("/"+name, func(c *echo.Context) error { allow(c); return rt.h(c) })
 	}
 	srv := httptest.NewServer(e)
 	defer func() { srv.CloseClientConnections(); srv.Close() }()

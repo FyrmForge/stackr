@@ -317,6 +317,48 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	}
 }
 
+// A kept volume that the move leaves on the source is named in the review.
+func TestBackupEnvironmentMoveReviewNamesKeptVolumes(t *testing.T) {
+	b, envID := occupiedMoveBrowser(t)
+	const route = "/acme/shop/dev/-/placement"
+	review := func() string {
+		rec := b.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("review = %d\n%s", rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if body := review(); strings.Contains(body, "Kept volumes stay on") {
+		t.Fatalf("a review without kept volumes names some\n%s", body)
+	}
+	ctx := t.Context()
+	// A kept volume needs a storage node to stay on.
+	nodes, err := b.env.Store.Nodes.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nodes {
+		if n.Name == "internal-worker-id" {
+			n.Tags = `["storage"]`
+			if err := b.env.Store.Nodes.Update(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	v, err := b.env.Store.Volumes.Get(ctx, b.env.Volume(t, "env", envID, "old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	v.OrphanedAt = &now
+	if err := b.env.Store.Volumes.Update(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	if body := review(); !regexp.MustCompile(`Kept volumes stay on [^<]*: old\.`).MatchString(body) {
+		t.Fatalf("review lacks the kept volume\n%s", body)
+	}
+}
+
 // Pinning an env that holds data opens the backup move review. Its start
 // keeps the pin intent, so the move saves the pin; without it the review fails.
 func TestBackupEnvironmentPinMoveSavesPin(t *testing.T) {

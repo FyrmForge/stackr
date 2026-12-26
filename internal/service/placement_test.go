@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/authz"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 )
 
 func TestPlacement(t *testing.T) {
@@ -111,17 +112,27 @@ func TestEnvMoveStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
-	admin := &Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
 	if ms, err := n.orch.EnvMoveStatus(ctx, n.dev.ID); err != nil || ms != nil {
 		t.Fatalf("status before any move = %+v, %v", ms, err)
 	}
-	if _, err := n.startMove(admin, n.dev.ID, "w1", true); err != nil {
+	if _, err := n.orch.moveFlow().Begin(ctx, move.Request{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1", Live: true}); err != nil {
 		t.Fatal(err)
 	}
 	ms, err := n.orch.EnvMoveStatus(ctx, n.dev.ID)
 	must(t, err)
 	if ms == nil || ms.To != "w1" || len(ms.Steps) != 5 || ms.Steps[0].Label != "Copy while running" {
 		t.Errorf("status = %+v", ms)
+	}
+
+	// closed at the upgrade: it keeps its phase, but nothing is moving
+	m := ms.Move
+	m.Phase = move.Syncing
+	must(t, n.st.Moves.Update(ctx, m))
+	must(t, n.orch.closeLegacyMove(ctx, ms.Move.ID))
+	ms, err = n.orch.EnvMoveStatus(ctx, n.dev.ID)
+	must(t, err)
+	if ms.Active || ms.Steps[0].State != "failed" || ms.Steps[0].Detail == "" {
+		t.Errorf("closed status = active %v, steps %+v", ms.Active, ms.Steps)
 	}
 }
 

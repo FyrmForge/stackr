@@ -77,6 +77,13 @@ type Flow struct {
 	// VIP, or the network of a standby on the consumer's node. nil = none.
 	ReadTarget func(ctx context.Context, e store.Environment, instanceID string) (host, network string, err error)
 
+	// had is whether the last good listing of a tile on a node had a running
+	// replica (tile id + node id); missed is the tiles the last proxy build
+	// could not list. Both serve a build whose node does not answer.
+	memMu  sync.Mutex
+	had    map[string]bool
+	missed map[string]error
+
 	gateCache  sync.Map // domain id -> gateVerdict (Gates)
 	allowCache sync.Map // domain id -> allowVerdict (AllowProblems)
 
@@ -773,18 +780,18 @@ func (f *Flow) route(ctx context.Context, t store.Tile, e store.Environment) err
 		if err := f.Tiles.DropPause(ctx, t, e.Network); err != nil {
 			return err
 		}
-		if f.Sync == nil {
-			return nil
-		}
-		return f.Sync(ctx)
-	}
-	if err := f.routeVIP(ctx, t, e); err != nil {
+	} else if err := f.routeVIP(ctx, t, e); err != nil {
 		return err
 	}
 	if f.Sync == nil {
 		return nil
 	}
-	return f.Sync(ctx)
+	if err := f.Sync(ctx); err != nil {
+		return err
+	}
+	// The tile being deployed is never served from memory: a rollout must not
+	// remove the old replica on a guess.
+	return f.missedErr(t.ID)
 }
 
 // routeVIP reads the grants and sets the VIP as one step under VIPLock.

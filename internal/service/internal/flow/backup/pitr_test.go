@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -127,6 +128,35 @@ func TestBaseBackupRecordsWalStartAndPrunesTheWindow(t *testing.T) {
 	}
 	if rs, _ := w.f.Backups.Bases(ctx, root, w.dest.ID, time.Time{}); len(rs) != 2 {
 		t.Errorf("%d base rows left, want 2", len(rs))
+	}
+}
+
+// A base of a half written volume, or of one that cannot be asked about, drops
+// nothing from the window.
+func TestBaseOfAHalfWrittenVolumePrunesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		half bool
+		err  error
+	}{"half written": {half: true}, "not readable": {err: errors.New("no database")}} {
+		t.Run(name, func(t *testing.T) {
+			w := setup(t)
+			w.f.HalfWritten = func(context.Context, string, time.Time) (bool, error) { return c.half, c.err }
+			root := bk.PITRRoot("o1", w.vol.ID)
+			w.fake.ExecFn = func(cmd []string) string {
+				if slices.Contains(cmd, "walfile") {
+					return seg3 + "\n"
+				}
+				return string(tarGz(t, "base_backup", "pgdata"))
+			}
+			old := w.oldBase(t, root, 30, seg1)
+			w.oldBase(t, root, 20, seg2)
+			sub := Subject{Volume: w.vol, Engine: w.api, Base: true, Dump: []string{"pg_basebackup"}, WalStart: []string{"psql", "walfile"}}
+			_, err := w.f.Backup(ctx, sub, Spec{Dest: w.dest, Prefix: root + "/base", Trigger: "manual", PITRDays: 7}, io.Discard)
+			must(t, err)
+			if keys, _ := open(w.dest).List(ctx, root+"/"); !slices.Contains(keys, old) {
+				t.Errorf("the old base was pruned: %v", keys)
+			}
+		})
 	}
 }
 

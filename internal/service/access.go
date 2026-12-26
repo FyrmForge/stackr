@@ -6,7 +6,9 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/org"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/user"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -133,7 +135,8 @@ func (o *Orchestrator) Resolve(ctx context.Context, org, stack, env, tile string
 
 // DisableUser turns the account off and closes all its access (B16).
 func (o *Orchestrator) DisableUser(ctx context.Context, userID string) error {
-	return o.users.SetActive(ctx, userID, false)
+	defer o.accessChanged(userID) // after the commit
+	return o.userTx(ctx, func(u *user.Leaf) error { return u.SetActive(ctx, userID, false) })
 }
 
 // EnableUser turns the account back on. Only the flag returns: the sessions
@@ -145,20 +148,48 @@ func (o *Orchestrator) EnableUser(ctx context.Context, userID string) error {
 // SetAdmin grants or takes the stackr admin role. Taking it closes the
 // user's sessions and keys (B16).
 func (o *Orchestrator) SetAdmin(ctx context.Context, userID string, admin bool) error {
-	return o.users.SetAdmin(ctx, userID, admin)
+	defer o.accessChanged(userID)
+	return o.userTx(ctx, func(u *user.Leaf) error { return u.SetAdmin(ctx, userID, admin) })
+}
+
+// userTx runs fn on the user leaf in one transaction: the row, the last admin
+// check and the closed access hold or fail together.
+func (o *Orchestrator) userTx(ctx context.Context, fn func(*user.Leaf) error) error {
+	return o.store.Tx(ctx, func(tx store.Tx) error { return fn(user.New(tx.Users, tx.Sessions, tx.APIKeys)) })
+}
+
+// standingTx changes a membership (change answers the old role and the new,
+// "" = gone) and closes what the drop takes (B16), in one transaction, then
+// signals.
+func (o *Orchestrator) standingTx(
+	ctx context.Context,
+	orgID, userID string,
+	change func(*org.Leaf) (from, to string, err error),
+) (from string, err error) {
+	err = o.store.Tx(ctx, func(tx store.Tx) error {
+		var to string
+		if from, to, err = change(org.New(tx.Orgs, tx.OrgMembers, tx.Invites)); err != nil {
+			return err
+		}
+		if closeIt, scope := authz.StandingChanged(orgID, from, to); closeIt {
+			return user.New(tx.Users, tx.Sessions, tx.APIKeys).CloseAccess(ctx, userID, scope)
+		}
+		return nil
+	})
+	if err == nil {
+		o.accessChanged(userID)
+	}
+	return from, err
 }
 
 // RemoveMember takes a user out of an org and applies the revoke rule.
 func (o *Orchestrator) RemoveMember(ctx context.Context, orgID, userID string) error {
-	role, err := o.orgs.RemoveMember(ctx, orgID, userID)
+	role, err := o.standingTx(ctx, orgID, userID, func(l *org.Leaf) (string, string, error) {
+		role, err := l.RemoveMember(ctx, orgID, userID)
+		return role, "", err
+	})
 	if errors.Is(err, errs.ErrNotFound) {
 		return errs.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if closeIt, scope := authz.StandingChanged(orgID, role, ""); closeIt {
-		err = o.users.CloseAccess(ctx, userID, scope)
 	}
 	return o.noted(ctx, err, securitylog.MemberRemove, "user", userID, "org="+orgID+" role="+role)
 }

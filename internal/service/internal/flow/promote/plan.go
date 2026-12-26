@@ -1226,6 +1226,17 @@ func (f *Flow) planRecords(ctx context.Context, p *Plan, w *work, name string, d
 	return strings.Join(notes, "; "), nil
 }
 
+// blockKeptElsewhere blocks the plan when taking v back would be refused:
+// its data is on another server.
+func (f *Flow) blockKeptElsewhere(ctx context.Context, p *Plan, v store.Volume) (bool, error) {
+	err := f.D.Volumes.CheckHere(ctx, v)
+	if _, refused := errs.IsConflict(err); !refused {
+		return false, err
+	}
+	p.block("%s", err)
+	return true, nil
+}
+
 // planInstance: an operated tile's allow list and env pairs against its
 // instance row. Either moving is a plan row and a row write on apply,
 // never a redeploy: the instance runs the same either way.
@@ -1245,6 +1256,16 @@ func (f *Flow) planInstance(
 			return err
 		}
 		have = m
+	} else {
+		// a database added again takes its kept data volume back, which the
+		// file never names; its volumes stay together, so the first will do
+		v, err := f.D.Volumes.BySlug(ctx, volume.Scope{Kind: "env", ID: w.e.ID}, name+"-data")
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return err
+		}
+		if blocked, err := f.blockKeptElsewhere(ctx, p, v); err != nil || blocked {
+			return err
+		}
 	}
 	if err := deploy.ExtPlanError(tc.Engine, tc.Preload, tc.Extensions); err != nil {
 		p.block("tile %s: %v", name, err)
@@ -2147,6 +2168,11 @@ func (f *Flow) planVolumes(ctx context.Context, p *Plan, w *work) error {
 			p.add(Change{Kind: "volume", New: n})
 			changed = true
 		case v.OrphanedAt != nil:
+			if blocked, err := f.blockKeptElsewhere(ctx, p, v); err != nil {
+				return err
+			} else if blocked {
+				continue
+			}
 			p.RetainedVolumeChange = true
 			p.add(Change{Kind: "volume", New: n, Note: "re-adopts the orphaned volume and its data"})
 			changed = true

@@ -62,7 +62,7 @@ func restore(ctx context.Context, args []string, out io.Writer) error {
 	if d := os.Getenv("STACKR_DATA_DIR"); d != "" {
 		dataDir = d
 	}
-	if err := preflight(ctx, runner{out: out}, false); err != nil {
+	if err := restorePreflight(ctx, runner{out: out}); err != nil {
 		return err
 	}
 	in, err := installspec.Load(dataDir)
@@ -97,10 +97,19 @@ func restore(ctx context.Context, args []string, out io.Writer) error {
 	if fi, err := f.Stat(); err == nil {
 		info.size = fi.Size()
 	}
+	if err := masterKeyReadable(dataDir, stage); err != nil {
+		return fmt.Errorf("read the master key (nothing changed): %w", err)
+	}
 	keyWarn := masterKeyChange(dataDir, stage, info.masterGen)
 	if keyWarn != "" {
 		_, _ = fmt.Fprintln(out, "Warning:", keyWarn)
 	}
+	archive := markerBody(info.size, archiveName)
+	j, err := paneldb.ReadJournal(dataDir)
+	if err != nil {
+		return err
+	}
+	keyReplaced, keyRotate := keyDecision(j, archive, keyWarn != "", *rotate)
 	dg := "" // --image pulls what it names
 	if *image == "" {
 		v, err := checkVersion(ver, "")
@@ -128,6 +137,9 @@ func restore(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	if err := beginRestore(dataDir, stamp); err != nil {
+		return err
+	}
+	if err := recordKeyDecision(dataDir, archive, keyReplaced, keyRotate); err != nil {
 		return err
 	}
 	for _, role := range []string{"upgrader", "panel"} {
@@ -169,25 +181,17 @@ func restore(ctx context.Context, args []string, out io.Writer) error {
 	}
 	// A master key waiting to replace the old one belongs to the box that was
 	// replaced; the restored database is sealed with the archive's key.
-	if err := os.Remove(filepath.Join(dataDir, installspec.KeyNextFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := settleNextKey(dataDir, keyReplaced, keyRotate); err != nil {
 		return err
 	}
-	if keyWarn != "" {
+	if keyReplaced {
 		// The box's generation note is the replaced key's; the archive's
 		// stamp is the restored key's (0 = an archive from before the stamp).
 		if err := writeMasterGen(dataDir, info.masterGen); err != nil {
 			return err
 		}
 	}
-	if keyWarn != "" && *rotate {
-		// The first boot re-seals everything under a fresh key (rotation).
-		raw := make([]byte, 32)
-		if _, err := rand.Read(raw); err != nil {
-			return err
-		}
-		if err := installspec.WriteKeyFile(filepath.Join(dataDir, installspec.KeyNextFile), []byte(hex.EncodeToString(raw)+"\n")); err != nil {
-			return err
-		}
+	if keyReplaced && keyRotate {
 		r.say("  the panel re-seals every secret under a new master key on its first boot")
 	}
 	// Certificates are re-issuable (rate limits aside), the database is not:
@@ -503,6 +507,72 @@ func masterKeyChange(dataDir, stage string, thisGen int) string {
 	// No rotation on this box: most likely a fresh install, whose own key
 	// sealed nothing worth keeping.
 	return "The backup brings its own master key; it replaces the key this box was installed with."
+}
+
+// masterKeyReadable is the error masterKeyChange hides: a box key or archive
+// key that cannot be read. A box with no key yet is no error.
+func masterKeyReadable(dataDir, stage string) error {
+	if _, err := os.ReadFile(filepath.Join(dataDir, installspec.KeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_, err := os.ReadFile(filepath.Join(stage, installspec.KeyFile))
+	return err
+}
+
+// restorePreflight is preflight for a restore; tests replace it, as they have
+// no root and no Docker.
+var restorePreflight = func(ctx context.Context, r runner) error { return preflight(ctx, r, false) }
+
+// keyDecision is what this restore does about the master key. A journal of
+// the same archive keeps the decision it recorded, whatever this run's flags
+// say; another archive, or a journal from before the decision was recorded,
+// decides fresh from this run.
+func keyDecision(j paneldb.Journal, archive string, replaced, rotate bool) (bool, bool) {
+	if j.KeyDecided && sameArchive(j.Archive, archive) {
+		return j.KeyReplaced, j.KeyRotate
+	}
+	return replaced, rotate
+}
+
+// sameArchive compares two marker bodies (size, then S3 key). A local copy of
+// an S3 archive has no key, so when either side has none only the size counts.
+func sameArchive(recorded, now string) bool {
+	rs, rk, _ := strings.Cut(recorded, "\n")
+	ns, nk, _ := strings.Cut(now, "\n")
+	rk, nk = strings.Trim(rk, "\n"), strings.Trim(nk, "\n")
+	return rs == ns && (rk == "" || nk == "" || rk == nk)
+}
+
+// recordKeyDecision writes the master key decision into move.journal, before
+// anything is stopped or moved. It holds no key material.
+func recordKeyDecision(dataDir, archive string, replaced, rotate bool) error {
+	j, err := paneldb.ReadJournal(dataDir)
+	if err != nil {
+		return err
+	}
+	j.KeyDecided, j.KeyReplaced, j.KeyRotate, j.Archive = true, replaced, rotate, archive
+	return paneldb.WriteJournal(dataDir, j)
+}
+
+// settleNextKey sets the master.key.next a restore leaves: none when the box
+// key stays, and a fresh one when the first boot must rotate. A restore whose
+// marker is there already passed its moves, so a next key it kept stays.
+func settleNextKey(dataDir string, replaced, rotate bool) error {
+	next := filepath.Join(dataDir, installspec.KeyNextFile)
+	if !replaced && exists(filepath.Join(dataDir, installspec.RestoredMarker)) {
+		return nil
+	}
+	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if !replaced || !rotate {
+		return nil
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	return installspec.WriteKeyFile(next, []byte(hex.EncodeToString(raw)+"\n"))
 }
 
 // writeMasterGen sets keys/master.gen to the restored key's generation, so

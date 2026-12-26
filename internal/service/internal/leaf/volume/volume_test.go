@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,5 +169,167 @@ func TestOldCopy(t *testing.T) {
 		if got := volume.OldCopy(c.v); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// nodeRecorder notes which node each volume removal was sent to.
+type nodeRecorder struct {
+	*dockerfake.Fake
+	removedOn []string
+}
+
+func (r *nodeRecorder) RemoveVolume(ctx context.Context, name string) error {
+	node, _ := docker.NodeFrom(ctx)
+	r.removedOn = append(r.removedOn, node)
+	return r.Fake.RemoveVolume(ctx, name)
+}
+
+// A kept volume is only taken back on the server that holds it.
+func TestKeptVolumeOnAnotherServerIsRefused(t *testing.T) {
+	st := servicetest.Store(t)
+	here := "a"
+	l := volume.New(st.Volumes, dockerfake.New()).
+		WithNode(func(context.Context, string, string) (string, error) { return here, nil })
+	v, _, err := l.Declare(ctx, env, "data", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := l.Orphan(ctx, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.NodeID = "b"
+	if err := st.Volumes.Update(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.Declare(ctx, env, "data", nil); !isConflict(err) {
+		t.Errorf("declare = %v", err)
+	}
+	if _, err := l.Restore(ctx, o); !isConflict(err) {
+		t.Errorf("restore = %v", err)
+	}
+	here = "b"
+	if _, err := l.Restore(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := l.Get(ctx, v.ID); got.OrphanedAt != nil || got.NodeID != "" {
+		t.Errorf("taken back = %+v", got)
+	}
+}
+
+// DeleteOrphan removes on the server the row names now, not the one it named
+// when the caller read it.
+func TestDeleteOrphanUsesTheServerReadUnderTheLock(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := &nodeRecorder{Fake: dockerfake.New()}
+	l := volume.New(st.Volumes, fake).
+		WithNode(func(context.Context, string, string) (string, error) { return "a", nil })
+	v, _, err := l.Declare(ctx, env, "data", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Orphan(ctx, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := snap
+	moved.NodeID = "b"
+	if err := st.Volumes.Update(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.DeleteOrphan(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fake.removedOn, []string{"b"}) {
+		t.Errorf("removed on %v, want b", fake.removedOn)
+	}
+}
+
+// Unknown is a read that failed or a size Docker cannot tell: it is neither
+// empty nor data, and HoldsData counts it as data.
+func TestReadContentsThreeWay(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := dockerfake.New()
+	l := volume.New(st.Volumes, fake)
+	v, _, _ := l.Declare(ctx, env, "data", nil)
+	if _, err := l.Ensure(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		size int64
+		err  error
+		want volume.Contents
+	}{
+		{0, nil, volume.ContentsEmpty},
+		{10, nil, volume.ContentsData},
+		{-1, nil, volume.ContentsUnknown},
+		{0, errors.New("daemon down"), volume.ContentsUnknown},
+		{0, docker.ErrNotFound, volume.ContentsEmpty},
+	} {
+		fake.Volumes = []docker.VolumeInfo{{Name: v.Name, SizeBytes: c.size}}
+		fake.Err = map[string]error{"InspectVolume": c.err}
+		got, err := l.ReadContents(ctx, v)
+		if got != c.want || l.HoldsData(ctx, v) != (c.want != volume.ContentsEmpty) || (got == volume.ContentsUnknown) != (err != nil) {
+			t.Errorf("size %d err %v: ReadContents = %v, %v", c.size, c.err, got, err)
+		}
+	}
+}
+
+// The env changes server between the check and the write of a take back: the
+// write is refused, or the volume would follow the env and come back empty.
+func TestTakeBackRefusedWhenTheNodeChangedMeanwhile(t *testing.T) {
+	for name, pinned := range map[string]bool{"not yet pinned": false, "pinned to the old server": true} {
+		t.Run(name, func(t *testing.T) {
+			st := servicetest.Store(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now().UTC()
+			must(st.Orgs.Create(ctx, store.Org{ID: "o1", Name: "o", Slug: "o", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
+			must(st.Stacks.Create(ctx, store.Stack{ID: "s1", OrgID: "o1", Name: "s", Slug: "s", Settings: "{}", CreatedAt: now}))
+			must(st.Environments.Create(ctx, store.Environment{
+				ID: env.ID, StackID: "s1", NodeID: "a", Name: "e", Slug: "e", Type: "static",
+				Settings: "{}", Network: "n", FromKind: "branch", FromBranch: "main", CreatedAt: now,
+			}))
+			race := false
+			rebuild := func() {
+				if race {
+					race = false
+					must(st.Volumes.PinKept(ctx, env.ID, "a"))
+					must(st.Environments.SetNode(ctx, env.ID, "b"))
+				}
+			}
+			l := volume.New(st.Volumes, dockerfake.New()).
+				WithNode(func(context.Context, string, string) (string, error) {
+					if pinned {
+						defer rebuild() // after the answer: the check still sees "a"
+					}
+					return "a", nil
+				}).
+				WithMoving(func(context.Context, string) (bool, error) {
+					if !pinned {
+						rebuild()
+					}
+					return false, nil
+				})
+			v, _, err := l.Declare(ctx, env, "data", nil)
+			must(err)
+			o, err := l.Orphan(ctx, v)
+			must(err)
+			if pinned {
+				o.NodeID = "a"
+				must(st.Volumes.Update(ctx, o))
+			}
+			race = true
+			if _, _, err := l.Declare(ctx, env, "data", nil); !isConflict(err) {
+				t.Errorf("declare = %v, want a conflict", err)
+			}
+			if got, err := l.Get(ctx, v.ID); err != nil || got.OrphanedAt == nil || got.NodeID != "a" {
+				t.Errorf("row = %+v, %v; want still kept on a", got, err)
+			}
+		})
 	}
 }

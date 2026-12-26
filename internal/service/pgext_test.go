@@ -13,7 +13,9 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -816,5 +818,24 @@ func TestPGExtDeployJobPoolerFails(t *testing.T) {
 	ms, _ = o.members.List(r.ctx, r.inst.ID)
 	if p, _ := opmember.PrimaryOf(ms); p.State != opmember.Running {
 		t.Errorf("primary state = %q, want running", p.State)
+	}
+}
+
+// A change queued before a restore of the data failed restarts nothing.
+func TestPGExtQueuedBeforeAFailedRestoreChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newPGExtRig(t)
+	old := r.rows(t)
+	r.queue(t, pgExtVals{Image: pgStock, Extensions: []string{"vector"}})
+	v, _, err := r.orch.volumes.Declare(r.ctx, volume.Scope{Kind: "env", ID: r.pg.EnvironmentID}, r.pg.Slug+"-data", &r.inst.ID)
+	must(t, err)
+	queued := time.Now().Add(-time.Hour)
+	r.restored(t, v, job.Failed, queued.Add(time.Minute))
+	err = r.orch.runPGExt(context.Background(), &jobs.Run{Job: store.Job{CreatedAt: queued}, Log: io.Discard}, pgExtJob{TileID: r.pg.ID})
+	if err == nil || !strings.Contains(err.Error(), "incomplete after this was queued") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if got := r.rows(t); !got.equal(old) {
+		t.Errorf("rows = %+v, want the old %+v", got, old)
 	}
 }

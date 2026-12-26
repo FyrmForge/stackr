@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -60,6 +61,7 @@ func forwardRig(t *testing.T) (ws func() *websocket.Conn, hc *halfConn, far <-ch
 	e.GET("/", func(c *echo.Context) error {
 		ctx.Set[any](c, ctx.SubjectKey, &service.Principal{})
 		middleware.SetScope(c, service.Scope{Tile: &service.Tile{}})
+		stream.SetRights(c, stream.Rights{Read: func(context.Context) (any, error) { return nil, nil }})
 		return ep.Handle(c)
 	})
 	srv := httptest.NewServer(e)

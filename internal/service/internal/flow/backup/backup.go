@@ -53,6 +53,9 @@ type Flow struct {
 	// backing up volumes that came back empty, and newest-N would push the
 	// good archives out.
 	PruneHold func(ctx context.Context) time.Time
+	// HalfWritten says the volume was half written at t: a good backup taken
+	// then prunes nothing.
+	HalfWritten func(ctx context.Context, volumeID string, t time.Time) (bool, error)
 
 	mu      sync.Mutex
 	running map[string]bool // volume id → claimed
@@ -212,8 +215,8 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		// Window retention, never count: the archive's WAL sits beside it. A
 		// failed base never reaches here, so a broken schedule cannot eat
 		// the archive.
-		if f.pruneHeld(ctx, sp.Prefix, r.ID) {
-			logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
+		if f.pruneHeld(ctx, sp.Prefix, r) {
+			logf(log, "not pruning yet: a half restored volume, or the first backup since a panel restore\n")
 		} else if n, err := f.PruneWindow(ctx, sp.Dest, path.Dir(sp.Prefix), sp.PITRDays, time.Now(), log); err != nil {
 			logf(log, "pruning the archive: %v\n", err)
 		} else if n > 0 {
@@ -229,8 +232,8 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	if sp.moveID != "" {
 		return f.stuckResult(ctx, r.ID, s, stuck)
 	}
-	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r.ID) {
-		logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
+	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r) {
+		logf(log, "not pruning yet: a half restored volume, or the first backup since a panel restore\n")
 	} else if sp.Trigger != bk.PreRestore {
 		var protect []string
 		if digest != nil {
@@ -255,18 +258,23 @@ func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck e
 		return r, nil
 	}
 	e := &SavedPausedError{error: pausedErr(s, "the backup is saved, but ", stuck)}
+	var down *tile.NotStartedError
+	if errors.As(stuck, &down) {
+		e.Names = down.NotStarted()
+		return r, e
+	}
 	for _, t := range s.Holders {
 		e.Names = append(e.Names, t.Slug)
 	}
 	return r, e
 }
 
-// SavedPausedError is a good archive whose app could not be unpaused: the run
-// is done and restorable, only the pause is left to look at. A failed run's
-// advisory is never this type.
+// SavedPausedError is a good archive whose app could not be unpaused, or
+// started again after a stop: the run is done and restorable, only the app is
+// left to look at. A failed run's advisory is never this type.
 type SavedPausedError struct {
 	error
-	Names []string // the holders that may still be paused
+	Names []string // the holders that may still be paused or stopped
 }
 
 func (e *SavedPausedError) Unwrap() error { return e.error }
@@ -275,6 +283,10 @@ func (e *SavedPausedError) Unwrap() error { return e.error }
 func pausedErr(s Subject, prefix string, stuck error) error {
 	if stuck == nil {
 		return nil
+	}
+	var down *tile.NotStartedError
+	if errors.As(stuck, &down) { // names its tiles itself
+		return fmt.Errorf("%s%w", prefix, down)
 	}
 	var names []string
 	for _, t := range s.Holders {
@@ -294,12 +306,17 @@ func (f *Flow) walSegment(ctx context.Context, t store.Tile, argv []string) (str
 	return seg, err
 }
 
-func (f *Flow) pruneHeld(ctx context.Context, prefix, runID string) bool {
+func (f *Flow) pruneHeld(ctx context.Context, prefix string, r store.BackupRun) bool {
+	if f.HalfWritten != nil && r.VolumeID != nil {
+		if half, err := f.HalfWritten(ctx, *r.VolumeID, r.CreatedAt); half || err != nil {
+			return true
+		}
+	}
 	if f.PruneHold == nil {
 		return false
 	}
 	since := f.PruneHold(ctx)
-	return !since.IsZero() && f.Backups.FirstSince(ctx, prefix, since, runID)
+	return !since.IsZero() && f.Backups.FirstSince(ctx, prefix, since, r.ID)
 }
 
 // write produces the archive and uploads it: streamed for a live copy or a
@@ -478,11 +495,15 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 		logf(log, "copying %s live (a torn copy is possible)\n", s.Volume.Slug)
 	case sp.Mode == bk.Stop:
 		logf(log, "stopping holders of %s\n", s.Volume.Slug)
-		resume, err := f.Tiles.Quiesce(ctx, s.Holders)
+		resume, err := f.Tiles.QuiesceChecked(ctx, s.Holders)
 		if err != nil {
 			return err
 		}
-		defer resume()
+		defer func() {
+			if rerr := resume(); rerr != nil { // the app is down: the job must say so
+				*stuck = rerr
+			}
+		}()
 	default:
 		logf(log, "pausing holders of %s\n", s.Volume.Slug)
 		thaw, ferr := f.Tiles.Freeze(ctx, s.Holders)
@@ -511,12 +532,69 @@ type Restore struct {
 	// refused, a Stop before it ends the restore with nothing touched. An
 	// error means a newer job took over; the restore ends untouched. nil = none.
 	Swap func() error
+	// Half saves that the volume is half written (true), has good data again
+	// (false), or was rolled back to what it was (nil). It must outlive the
+	// process. A nil func saves nothing.
+	Half func(*bool) error
+	// TargetHalf: the target is half written already, so the backup taken
+	// before is no way back.
+	TargetHalf bool
+	// SourceHalf: the run holds half written data, so nothing is started on it.
+	SourceHalf bool
+}
+
+// StoppedError is a restore that failed after it began to write: the tiles
+// stay stopped, and Run (the pre-restore backup) is the way back.
+type StoppedError struct {
+	Tiles []string // slugs
+	Run   string
+	Err   error
+}
+
+func (e *StoppedError) Error() string { return e.advice() + " Cause: " + e.Err.Error() }
+
+func (e *StoppedError) Unwrap() error { return e.Err }
+
+func (e *StoppedError) advice() string {
+	s := "The restore failed part way. Restore again from run " + e.Run
+	if e.Run == "" { // the source and what was there are both incomplete
+		s = "The restore failed part way. Restore an older backup"
+	}
+	if len(e.Tiles) == 0 {
+		return s + "."
+	}
+	names := strings.Join(e.Tiles, ", ")
+	return names + " stays stopped. " + s + ", then start " + names + "."
+}
+
+// stopped also logs the way back: a cancelled or capped job keeps no error text.
+func stopped(ts []store.Tile, run string, err error, log io.Writer) error {
+	e := &StoppedError{Run: run, Err: err}
+	for _, t := range ts {
+		e.Tiles = append(e.Tiles, t.Slug)
+	}
+	logf(log, "%s\n", e.advice())
+	return e
+}
+
+// staysStopped logs why a restore of incomplete data started nothing again.
+func staysStopped(ts []store.Tile, log io.Writer) {
+	names := make([]string, len(ts))
+	for i, t := range ts {
+		names[i] = t.Slug
+	}
+	if n := strings.Join(names, ", "); n != "" {
+		logf(log, "%s stays stopped: this backup holds incomplete data. Restore an older backup before you start %s.\n", n, n)
+		return
+	}
+	logf(log, "This backup holds incomplete data. Restore an older backup.\n")
 }
 
 // Restore, in the order that makes every recoverable failure come first:
 // claim the target, check the run, download, verify (and, for a
 // whole-instance dump, vet it), back the target up (the way back), then
-// stop, wipe and untar (or load the dump), start.
+// stop, wipe and untar (or load the dump), start. A restore that fails after
+// the wipe starts nothing (StoppedError).
 func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err error) {
 	t := in.Target
 	if !f.claim(t.Volume.ID) {
@@ -565,7 +643,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	// Only after a good restore: a failed one may be retried from a run in
 	// the same prefix, and pre-restore runs never prune themselves.
 	defer func() {
-		if err == nil && pre.Keep > 0 {
+		if err == nil && pre.Keep > 0 && !in.SourceHalf && !in.TargetHalf {
 			f.Backups.Prune(ctx, open(pre.Dest), pre.Prefix, pre.Keep, preRun.ObjectKey)
 		}
 	}()
@@ -577,25 +655,100 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 			return err
 		}
 	}
-	if t.dumps() {
-		if err := f.load(ctx, t, plain, log); err != nil {
-			// a failed load leaves the instance wiped: put the pre-restore state back
-			logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
-			if rerr := f.rollback(ctx, t, pre.Dest, preRun, log); rerr != nil {
-				return fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from the backup taken before, run %s)", err, rerr, preRun.ID)
-			}
-			return fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)
+	half := in.Half
+	if half == nil {
+		half = func(*bool) error { return nil }
+	}
+	back := preRun.ID // the run a failure says to restore
+	if in.TargetHalf {
+		back = in.RunID
+		if in.SourceHalf {
+			back = ""
 		}
-		return nil
+	}
+	if t.dumps() {
+		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, back, in.SourceHalf, half, log)
 	}
 	logf(log, "stopping holders of %s\n", t.Volume.Slug)
-	resume, err := f.Tiles.Quiesce(ctx, t.Holders)
+	resume, err := f.Tiles.QuiesceChecked(ctx, t.Holders)
 	if err != nil {
 		return err
 	}
-	defer resume()
 	logf(log, "restoring into %s\n", t.Volume.Slug)
-	return f.Volumes.Untar(ctx, t.Volume, plain)
+	// no defer: an app must never start on a half unpacked volume
+	if err := half(&writing); err != nil {
+		return errors.Join(err, resume())
+	}
+	if err := f.Volumes.Untar(ctx, t.Volume, plain); err != nil {
+		return stopped(t.Holders, back, err, log)
+	}
+	whole(half, &written, log)
+	if in.SourceHalf {
+		staysStopped(t.Holders, log)
+		return nil
+	}
+	if err := resume(); err != nil {
+		return fmt.Errorf("the data is restored, but %w", err)
+	}
+	return nil
+}
+
+// restoreDump loads the dump with the instance's consumers stopped: an app
+// writing while the load runs breaks it after the wipe (duplicate keys, a
+// primary key never built). They start again only after a good load or a good
+// rollback.
+func (f *Flow) restoreDump(
+	ctx context.Context,
+	t Subject,
+	plain io.Reader,
+	d store.BackupDest,
+	preRun store.BackupRun,
+	back string,
+	sourceHalf bool,
+	half func(*bool) error,
+	log io.Writer,
+) error {
+	resume := func() error { return nil }
+	if len(t.Consumers) > 0 {
+		logf(log, "stopping the tiles that use %s\n", t.Engine.Slug)
+		r, err := f.Tiles.QuiesceChecked(ctx, t.Consumers)
+		if err != nil {
+			return err
+		}
+		resume = r
+	}
+	if err := half(&writing); err != nil {
+		return errors.Join(err, resume())
+	}
+	if err := f.load(ctx, t, plain, log); err != nil {
+		// a failed load leaves the instance wiped: put the pre-restore state back
+		logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
+		if rerr := f.rollback(ctx, t, d, preRun, log); rerr != nil {
+			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from a good backup)", err, rerr)
+			return stopped(t.Consumers, back, err, log)
+		}
+		whole(half, nil, log)
+		err = fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)
+		return errors.Join(err, resume())
+	}
+	whole(half, &written, log)
+	if sourceHalf {
+		staysStopped(t.Consumers, log)
+		return nil
+	}
+	if err := resume(); err != nil {
+		return fmt.Errorf("the data is restored, but %w", err)
+	}
+	return nil
+}
+
+var writing, written = true, false // what Half is told
+
+// whole takes the half written mark away. A mark that stays only refuses more.
+func whole(half func(*bool) error, to *bool, log io.Writer) {
+	if err := half(to); err != nil {
+		logf(log, "warning: the volume stays marked as half restored: %v\n", err)
+	}
 }
 
 // rollback loads the pre-restore dump back over a half-loaded instance.
@@ -614,21 +767,11 @@ func (f *Flow) rollback(ctx context.Context, t Subject, d store.BackupDest, pre 
 	return f.load(ctx, t, plain, log)
 }
 
-// load streams the dump into the engine with its consumers stopped: an app
-// writing while the load runs breaks it after the wipe (duplicate keys, a
-// primary key never built). They start again on every path.
+// load streams the dump into the engine.
 func (f *Flow) load(ctx context.Context, t Subject, plain io.Reader, log io.Writer) error {
 	gz, err := gzip.NewReader(plain)
 	if err != nil {
 		return err
-	}
-	if len(t.Consumers) > 0 {
-		logf(log, "stopping the tiles that use %s\n", t.Engine.Slug)
-		resume, err := f.Tiles.Quiesce(ctx, t.Consumers)
-		if err != nil {
-			return err
-		}
-		defer resume()
 	}
 	logf(log, "loading the dump into %s\n", t.Engine.Slug)
 	out, wait, err := f.Tiles.Stream(ctx, t.Engine, t.Load, gz)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -232,5 +234,171 @@ func TestFirewallBootUnreadableClosedListFailsClosed(t *testing.T) {
 	got := fallbackScript(state, &logs)
 	if !strings.Contains(got, "-A STACKR-FWD -s "+mesh.Supernet.String()+" -j DROP\n") || !strings.Contains(logs.String(), "not usable") {
 		t.Fatalf("unreadable closed list: script %q, log %q", got, logs.String())
+	}
+}
+
+// A unit that was written but never reloaded or enabled is finished by the
+// next run, although the file did not change.
+func TestFirewallUnitRetriesSystemctl(t *testing.T) {
+	for _, broken := range []string{"daemon-reload", "enable stackr-firewall.service"} {
+		path := filepath.Join(t.TempDir(), "stackr-firewall.service")
+		var calls []string
+		fail := true
+		systemctl := func(_ context.Context, args ...string) error {
+			c := strings.Join(args, " ")
+			calls = append(calls, c)
+			if fail && c == broken {
+				return errors.New("failed")
+			}
+			return nil
+		}
+		if err := installUnit(context.Background(), path, "unit", systemctl); err == nil {
+			t.Fatalf("%s: the failure was swallowed", broken)
+		}
+		fail, calls = false, nil
+		if err := installUnit(context.Background(), path, "unit", systemctl); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(calls, "|"); got != "daemon-reload|enable stackr-firewall.service" {
+			t.Errorf("after a failed %s the next run did %q", broken, got)
+		}
+	}
+}
+
+// ipt is DOCKER-USER and stackr's chains, enough of iptables to see order.
+type ipt map[string][]string
+
+func (f ipt) run(_ context.Context, stdin, name string, args ...string) error {
+	if name == "iptables-restore" {
+		if strings.Contains(strings.Join(args, " "), "--test") {
+			return nil
+		}
+		for _, l := range strings.Split(stdin, "\n") {
+			if c, ok := strings.CutPrefix(l, ":"); ok {
+				c, _, _ = strings.Cut(c, " ")
+				f[c] = []string{}
+			} else if r, ok := strings.CutPrefix(l, "-A "); ok {
+				c, r, _ := strings.Cut(r, " ")
+				f[c] = append(f[c], r)
+			}
+		}
+		return nil
+	}
+	op, chain, rest := args[2], args[3], args[4:]
+	rules, ok := f[chain]
+	switch op {
+	case "-N":
+		if ok {
+			return errors.New("exists")
+		}
+		f[chain] = []string{}
+	case "-C":
+		if !slices.Contains(rules, strings.Join(rest, " ")) {
+			return errors.New("no rule")
+		}
+	case "-I":
+		pos, err := strconv.Atoi(rest[0])
+		if err != nil || pos-1 > len(rules) {
+			return errors.New("index too big")
+		}
+		f[chain] = slices.Insert(rules, pos-1, strings.Join(rest[1:], " "))
+	}
+	return nil
+}
+
+func meshState(t *testing.T, state, mesh string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(state), worker.MeshFile), []byte(mesh), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const heldMesh = `{"hold":true,"Ladders":[{"Subject":{"Sources":["10.213.1.0/24"],"PrefBase":10000}},{"Subject":{"Sources":["10.213.2.0/24"],"PrefBase":10002}}]}`
+
+// A saved mesh with hold drops its ladder sources' internet before Docker
+// starts, whatever the saved filter table says.
+func TestFirewallBootHoldsExits(t *testing.T) {
+	for name, state := range map[string]string{
+		"saved rules":     saveState(t, savedChains),
+		"no filter table": saveState(t, "*nat\n:STACKR-VIP - [0:0]\nCOMMIT\n"),
+		"no state file":   filepath.Join(t.TempDir(), "applied.json"),
+	} {
+		meshState(t, state, heldMesh)
+		f := ipt{}
+		if err := firewallBoot(context.Background(), state, f.run, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if u := f["DOCKER-USER"]; len(u) == 0 || u[0] != "-j STACKR-EXITHOLD" {
+			t.Fatalf("%s: DOCKER-USER = %q, want the hold first", name, u)
+		}
+		hold := f["STACKR-EXITHOLD"]
+		want := []string{
+			"-m conntrack --ctstate DNAT -j RETURN", "-d 10.0.0.0/8 -j RETURN", "-d 172.16.0.0/12 -j RETURN",
+			"-d 192.168.0.0/16 -j RETURN", "-d 100.64.0.0/10 -j RETURN", "-d 169.254.0.0/16 -j RETURN",
+			"-s 10.213.1.0/24 -j DROP", "-s 10.213.2.0/24 -j DROP",
+		}
+		if !slices.Equal(hold, want) {
+			t.Fatalf("%s: hold = %q", name, hold)
+		}
+		user := slices.Clone(f["DOCKER-USER"])
+		if err := firewallBoot(context.Background(), state, f.run, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%s again: %v", name, err)
+		}
+		if !slices.Equal(f["DOCKER-USER"], user) || !slices.Equal(f["STACKR-EXITHOLD"], want) {
+			t.Fatalf("%s: a second run changed the rules: %q %q", name, f["DOCKER-USER"], f["STACKR-EXITHOLD"])
+		}
+	}
+}
+
+// A mesh saved by a worker that cannot lift a hold holds nothing.
+func TestFirewallBootNoHold(t *testing.T) {
+	for name, mesh := range map[string]string{
+		"old worker": `{"Ladders":[{"Subject":{"Sources":["10.213.1.0/24"],"PrefBase":10000}}]}`,
+		"no ladders": `{"hold":true}`,
+	} {
+		state := saveState(t, "*nat\nCOMMIT\n")
+		meshState(t, state, mesh)
+		var calls []call
+		if err := firewallBoot(context.Background(), state, fakeRun(&calls, nil), &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("%s: commands = %v", name, calls)
+		}
+	}
+}
+
+// A hold that cannot go in is reported and never costs the saved rules.
+func TestFirewallBootHoldFailureKeepsRules(t *testing.T) {
+	state := saveState(t, savedChains)
+	meshState(t, state, heldMesh)
+	f := ipt{}
+	run := func(ctx context.Context, stdin, name string, args ...string) error {
+		if strings.Contains(stdin, "STACKR-EXITHOLD") {
+			return errors.New("no hold")
+		}
+		return f.run(ctx, stdin, name, args...)
+	}
+	var out bytes.Buffer
+	if err := firewallBoot(context.Background(), state, run, &out); err == nil || !strings.Contains(out.String(), "no hold") {
+		t.Fatalf("err = %v, log = %q", err, out.String())
+	}
+	if !slices.Equal(f["DOCKER-USER"], []string{"-j STACKR-FWD"}) || len(f["STACKR-PUB"]) == 0 {
+		t.Fatalf("rules = %v", f)
+	}
+}
+
+// A mesh.json that cannot be read holds nothing, says so, and never costs the
+// saved rules.
+func TestFirewallBootCorruptMeshKeepsRules(t *testing.T) {
+	state := saveState(t, savedChains)
+	meshState(t, state, `{"hold":tr`)
+	f := ipt{}
+	var out bytes.Buffer
+	if err := firewallBoot(context.Background(), state, f.run, &out); err == nil || !strings.Contains(out.String(), "NOT HELD") {
+		t.Fatalf("err = %v, log = %q", err, out.String())
+	}
+	if !slices.Equal(f["DOCKER-USER"], []string{"-j STACKR-FWD"}) || len(f["STACKR-PUB"]) == 0 || f["STACKR-EXITHOLD"] != nil {
+		t.Fatalf("rules = %v", f)
 	}
 }

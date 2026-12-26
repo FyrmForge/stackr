@@ -83,7 +83,9 @@ type JobStore interface {
 	// ListRecent is ListByState cut to the newest limit rows (0 = no cap).
 	ListRecent(ctx context.Context, limit int, states ...string) ([]Job, error)
 	// ListTouching is the newest jobs whose lock set holds any of tileIDs,
-	// optionally of one kind ("" = any), newest first, at most limit.
+	// optionally of one kind, newest first, at most limit. With no kind, backup
+	// jobs are left out: they lock the apps they stop, but are not the app's own
+	// jobs. The lock checks read lock_set, not this.
 	ListTouching(ctx context.Context, tileIDs []string, kind string, limit int) ([]Job, error)
 	// NewestFailedUnhealed is the newest failed job of kind with a lock-set
 	// entry LIKE lockLike that no later done job of that kind with the same
@@ -99,11 +101,18 @@ type JobStore interface {
 	ParkIfRunning(ctx context.Context, id, param, payload, dispatchReview string) error
 	Delete(ctx context.Context, id string) error
 	// ListFinishedBefore lists prune candidates that finished before t, oldest first.
-	// Jobs that still own a pause are needed for retry or resolution.
+	// Jobs that still own a pause are needed for retry or resolution. Restores
+	// and deploys whose restores did not end done are never candidates.
 	ListFinishedBefore(ctx context.Context, t time.Time, limit int) ([]Job, error)
 	// ListFinishedAfter is the jobs that finished after t, newest first.
 	ListFinishedAfter(ctx context.Context, t time.Time) ([]Job, error)
 }
+
+// Job kinds the leaves and the service name.
+const (
+	JobKindBackup  = "backup"
+	JobKindRestore = "restore"
+)
 
 var jobsT = newTable[Job]("jobs", nil)
 
@@ -148,9 +157,12 @@ func (s jobs) ListRecent(ctx context.Context, limit int, states ...string) ([]Jo
 	return s.many(ctx, where, args...)
 }
 
+// ponytail: restores and refused deploys stay for good, a refusal reads them;
+// they are pressed by hand. A stored verdict would replace this.
 func (s jobs) ListFinishedBefore(ctx context.Context, t time.Time, limit int) ([]Job, error) {
 	return s.many(ctx, `finished_at IS NOT NULL AND finished_at < ?
 		AND NOT EXISTS (SELECT 1 FROM job_pauses WHERE job_id = jobs.id)
+		AND kind <> 'restore' AND NOT (state <> 'done' AND payload LIKE '%"restores":%')
 		ORDER BY finished_at LIMIT ?`, t, limit)
 }
 
@@ -184,6 +196,10 @@ func (s jobs) ListTouching(ctx context.Context, tileIDs []string, kind string, l
 	if kind != "" {
 		where += " AND kind = ?"
 		args = append(args, kind)
+	} else {
+		// in SQL, so a LIMIT is not filled by backups alone
+		where += " AND kind <> ?"
+		args = append(args, JobKindBackup)
 	}
 	return s.many(ctx, where+" ORDER BY created_at DESC LIMIT ?", append(args, limit)...)
 }

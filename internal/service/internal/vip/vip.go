@@ -46,6 +46,10 @@ type Table struct {
 	// apply.
 	Flush func(ctx context.Context, cuts []worker.Cut) error
 	cuts  []worker.Cut
+	// granted are the lan grants the applied rules hold. A grant a change takes
+	// away is cut (lanRevokeCuts). Nil before the first apply, so a table built
+	// after a restart cuts nothing.
+	granted []grant
 	// built is set once a Rebuild or Merge has been applied. Until then Set,
 	// Remove and Allow only record their state: a ruleset rendered from the
 	// zero base would flush STACKR-FWD. The first Rebuild or Merge renders it.
@@ -268,8 +272,10 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	if err := t.Restore(ctx, withFwdCleared(Render(t.vips, next, withEarly), withEarly)); err != nil {
 		return err
 	}
+	now := grants(next, early)
 	t.cuts = append(t.cuts, tightened(t.base, base)...)
-	t.vips, t.base, t.early = next, base, early
+	t.cuts = append(t.cuts, lanRevokeCuts(t.granted, now, merged(next, early), base)...)
+	t.vips, t.base, t.early, t.granted = next, base, early, now
 	t.built, t.committed = true, true
 	if t.Save != nil {
 		wb := base
@@ -396,6 +402,33 @@ func Render(prev, next map[string]Entry, base Base) string {
 		b.WriteString(renderFilter(next, base))
 	}
 	return b.String()
+}
+
+// lanRevokeCuts are the cuts for the grants a change took away: one per grant,
+// from the replica to its range and port. Only replicas still in the table
+// (live) are cut. Own keeps the cluster ranges, so a worker that does not read
+// Dst cuts the replica's flows outside them.
+func lanRevokeCuts(before, now []grant, live map[string]Entry, b Base) []worker.Cut {
+	inTable := map[string]bool{}
+	for _, e := range live {
+		for _, r := range e.Replicas {
+			inTable[r] = true
+		}
+	}
+	kept := map[grant]bool{}
+	for _, g := range now {
+		kept[g] = true
+	}
+	seen := map[grant]bool{}
+	var out []worker.Cut
+	for _, g := range before {
+		if kept[g] || seen[g] || !inTable[g.rep] {
+			continue
+		}
+		seen[g] = true
+		out = append(out, worker.Cut{Src: g.rep, Dst: g.dst.String(), DstPort: g.port, Own: b.clusterNets()})
+	}
+	return out
 }
 
 func (t *Table) flush(ctx context.Context) error {

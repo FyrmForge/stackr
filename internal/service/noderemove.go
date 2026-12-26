@@ -13,6 +13,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -68,6 +69,11 @@ func (o *Orchestrator) removeGuards(ctx context.Context, n store.Node) error {
 	if err := o.exitGuard(ctx, n); err != nil {
 		return err
 	}
+	if x, _, err := defaultExit(ctx, o.store); err != nil {
+		return err
+	} else if x == n.ID {
+		return errs.Conflictf("%s is the default exit. Set another default exit (or clear it) first.", n.Name)
+	}
 	if di, err := o.DefaultIngress(ctx); err != nil {
 		return err
 	} else if di == n.ID {
@@ -104,12 +110,10 @@ func (o *Orchestrator) runRemoveNode(ctx context.Context, r *jobs.Run, p nodeJob
 	nctx := docker.WithNode(ctx, n.ID)
 	stopped, err := o.stopNodeContainers(nctx, r.Log)
 	if err != nil {
-		o.startContainers(nctx, stopped, r.Log)
-		return err
+		return errors.Join(err, o.startContainers(nctx, stopped, r.Log))
 	}
 	fail := func(err error) error {
-		o.startContainers(nctx, stopped, r.Log)
-		return fmt.Errorf("%w; %s not removed", err, n.Name)
+		return errors.Join(fmt.Errorf("%w; %s not removed", err, n.Name), o.startContainers(nctx, stopped, r.Log))
 	}
 	subs, err := o.nodeSubjects(nctx, n)
 	if err != nil {
@@ -151,34 +155,62 @@ func (o *Orchestrator) runRemoveNode(ctx context.Context, r *jobs.Run, p nodeJob
 	return o.dropNode(ctx, by, n, auditNodeRemove, false)
 }
 
-// stopNodeContainers stops what runs on the node (the host helper aside) and
-// returns the ids it stopped, in order.
-func (o *Orchestrator) stopNodeContainers(ctx context.Context, log io.Writer) ([]string, error) {
+// stopNodeContainers stops what runs or restarts on the node (the host helper
+// aside) and returns what it stopped, in order. A paused one is a backup's, so
+// it refuses before it stops anything.
+//
+// The tile leaf's quiesce has these rules, but it stops on the env's own node,
+// and a node with an env on it is never removed.
+func (o *Orchestrator) stopNodeContainers(ctx context.Context, log io.Writer) ([]docker.Container, error) {
 	cs, err := o.docker.List(ctx, map[string]string{docker.LabelManaged: "true"})
 	if err != nil {
 		return nil, err
 	}
-	var stopped []string
+	cs = slices.DeleteFunc(cs, func(c docker.Container) bool {
+		role := c.Labels[installspec.LabelRole]
+		return role == "host-helper" || role == diskHelperRole
+	})
 	for _, c := range cs {
-		if role := c.Labels[installspec.LabelRole]; c.State != "running" || role == "host-helper" || role == diskHelperRole {
+		if c.State == "paused" {
+			return nil, errs.Conflictf("%s is paused by a backup. Try again when it is done.", c.Name)
+		}
+	}
+	var stopped []docker.Container
+	for _, c := range cs {
+		if c.State != "running" && c.State != "restarting" {
 			continue
 		}
 		_, _ = fmt.Fprintf(log, "stopping %s\n", c.Name)
 		if err := o.docker.Stop(ctx, c.ID); err != nil {
 			return stopped, fmt.Errorf("stopping %s: %w", c.Name, err)
 		}
-		stopped = append(stopped, c.ID)
+		stopped = append(stopped, c)
 	}
 	return stopped, nil
 }
 
-func (o *Orchestrator) startContainers(ctx context.Context, ids []string, log io.Writer) {
+// startContainers starts them again; what did not is a *tile.NotStartedError.
+func (o *Orchestrator) startContainers(ctx context.Context, cs []docker.Container, log io.Writer) error {
 	ctx = context.WithoutCancel(ctx)
-	for _, id := range ids {
-		if err := o.docker.Start(ctx, id); err != nil {
-			_, _ = fmt.Fprintf(log, "could not start %s again: %v\n", id, err)
+	var names []string
+	var failed []error
+	for _, c := range cs {
+		if err := o.docker.Start(ctx, c.ID); err != nil {
+			_, _ = fmt.Fprintf(log, "could not start %s again: %v\n", c.Name, err)
+			name := c.Name
+			if t, terr := o.store.Tiles.Get(ctx, c.Labels[tile.LabelTile]); terr == nil {
+				name = t.Slug
+			}
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+			failed = append(failed, fmt.Errorf("starting %s: %w", c.ID, err))
 		}
 	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return &tile.NotStartedError{Tiles: names, Err: errors.Join(failed...)}
 }
 
 // nodeSubjects is one backup subject per stackr Docker volume on the node.

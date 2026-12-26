@@ -4,6 +4,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -276,14 +277,23 @@ func (l *Leaf) History(ctx context.Context, tileIDs []string, limit int) ([]stor
 	return l.jobs.ListTouching(ctx, tileIDs, "", limit)
 }
 
-// Last is the newest job touching the tile, in any state: what the
-// orchestrator layers over tile.State (DECIDE 8). ok=false: none yet.
+// Last is the newest job touching the tile, in any state, except a restore:
+// what the orchestrator layers over tile.State (DECIDE 8). A restore is read
+// on its own (liveJob, LastShown), so it is skipped here.
+// ponytail: looks at the newest 20; a tile with 20 restores in a row reads as
+// having none. Restores are pressed by hand, so backups never fill it.
+// ok=false: none yet.
 func (l *Leaf) Last(ctx context.Context, tileID string) (store.Job, bool, error) {
-	js, err := l.jobs.ListTouching(ctx, []string{tileID}, "", 1)
-	if err != nil || len(js) == 0 {
+	js, err := l.jobs.ListTouching(ctx, []string{tileID}, "", 20)
+	if err != nil {
 		return store.Job{}, false, err
 	}
-	return js[0], true, nil
+	for _, j := range js {
+		if j.Kind != store.JobKindRestore {
+			return j, true, nil
+		}
+	}
+	return store.Job{}, false, nil
 }
 
 // LastShown is Last for display: the node-wide disk jobs lock every tile on
@@ -315,6 +325,64 @@ func (l *Leaf) LastDone(ctx context.Context, tileID, kind string) (store.Job, bo
 		return store.Job{}, false, err
 	}
 	return js[i], true, err
+}
+
+// HalfWrittenKey is the payload mark a restore job carries from before it
+// writes its volume until the data is good again. A wipe puts its own time
+// there instead of the true.
+const HalfWrittenKey = "half_written"
+
+// HalfWritten says restore job j ended with its volume left half written.
+func HalfWritten(j store.Job) bool {
+	half, ok := halfMark(j)
+	return Terminal(j.State) && ok && half // done too: it put half written data back
+}
+
+// wrote says restore job j ended with good data in place, app up or not.
+func wrote(j store.Job) bool {
+	half, ok := halfMark(j)
+	return Terminal(j.State) && (ok && !half || !ok && j.State == Done)
+}
+
+func halfMark(j store.Job) (half, ok bool) {
+	half, ok = markValue(j).(bool)
+	return half, ok
+}
+
+func markValue(j store.Job) any {
+	var p map[string]any
+	_ = json.Unmarshal([]byte(j.Payload), &p) // unreadable = no mark
+	return p[HalfWrittenKey]
+}
+
+// HalfWrittenAt says the volume was half written at t, by the restores that had
+// ended by then.
+func (l *Leaf) HalfWrittenAt(ctx context.Context, volumeID string, t time.Time) (bool, error) {
+	js, err := l.jobs.ListTouching(ctx, []string{"volume:" + volumeID}, store.JobKindRestore, 20)
+	for _, j := range js { // newest first
+		if j.FinishedAt == nil || j.FinishedAt.After(t) {
+			continue
+		}
+		if s, ok := markValue(j).(string); ok { // wiped since: half written until then
+			wiped, perr := time.Parse(time.RFC3339Nano, s)
+			return t.Before(wiped), errors.Join(err, perr)
+		}
+		if HalfWritten(j) || wrote(j) {
+			return HalfWritten(j), err
+		}
+	}
+	return false, err
+}
+
+// Restores are the volume's restores that are running or left it half written,
+// newest first. One that got good data in place clears the older ones.
+// ponytail: looks at the newest 20 rows.
+func (l *Leaf) Restores(ctx context.Context, volumeID string) ([]store.Job, error) {
+	js, err := l.jobs.ListTouching(ctx, []string{"volume:" + volumeID}, store.JobKindRestore, 20)
+	if i := slices.IndexFunc(js, wrote); i >= 0 {
+		js = js[:i]
+	}
+	return slices.DeleteFunc(js, func(j store.Job) bool { return j.State != Running && !HalfWritten(j) }), err
 }
 
 // MaxChunk caps one poll's slice of the log.

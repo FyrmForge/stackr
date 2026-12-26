@@ -148,7 +148,16 @@ type Journal struct {
 	// a rollback may start.
 	Image        string   `json:"image,omitempty"`
 	Predecessors []string `json:"predecessors,omitempty"`
-	Time         string   `json:"time,omitempty"`
+	// KeyDecided: a restore recorded its master key decision for the archive
+	// named in Archive (its size and object key, as the restored marker has
+	// them). KeyReplaced: the archive's key replaces the box's. KeyRotate: the
+	// first boot rotates it. Journals from before these fields have KeyDecided
+	// false and decide fresh. No key material is recorded.
+	KeyDecided  bool   `json:"key_decided,omitempty"`
+	KeyReplaced bool   `json:"key_replaced,omitempty"`
+	KeyRotate   bool   `json:"key_rotate,omitempty"`
+	Archive     string `json:"archive,omitempty"`
+	Time        string `json:"time,omitempty"`
 }
 
 // ReadJournal reads the journal; none on disk means phase none.

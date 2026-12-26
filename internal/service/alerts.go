@@ -862,7 +862,10 @@ func (o *Orchestrator) backupResult(ctx context.Context, key, nodeID, subject st
 	msg := what + " failing: " + err.Error()
 	var de *fbackup.DestError
 	var sp *fbackup.SavedPausedError
+	var down *tile.NotStartedError
 	switch {
+	case errors.As(err, &sp) && errors.As(err, &down):
+		msg = what + " saved, but " + strings.Join(sp.Names, ", ") + " did not start again."
 	case errors.As(err, &sp):
 		msg = what + " saved, but " + strings.Join(sp.Names, ", ") + " may still be paused."
 	case errors.As(err, &de) && de.DestID == "" && de.Text != "":

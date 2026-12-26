@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -9,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // redeploys is how a plan apply finds out what became of the deploys its
@@ -82,14 +85,26 @@ func (q *redeploys) await(ctx context.Context, o *Orchestrator, log io.Writer) e
 // has containers, or a deploy that worked was followed by one that failed
 // and left it with none. A tile that never ran, a run-to-completion tile
 // and a slice are not redeployed, nor is a tile whose env's node is
-// forgotten: nothing of it runs, and only a repoint brings it back.
+// forgotten: nothing of it runs, and only a repoint brings it back. Nor is
+// one a failed restore left stopped: a person starts that one.
 func (o *Orchestrator) reachedByRedeploy(ctx context.Context, t Tile) (bool, error) {
 	if o.envForgotten(ctx, t.EnvironmentID) {
 		return false, nil
 	}
 	cs, err := o.tiles.Replicas(ctx, t)
-	if err != nil || len(cs) > 0 {
-		return len(cs) > 0, err
+	if err != nil {
+		return false, err
+	}
+	up := slices.ContainsFunc(cs, func(c docker.Container) bool {
+		return c.State == "running" || c.State == "restarting" || c.State == "paused"
+	})
+	if !up {
+		if left, err := o.leftByRestore(ctx, t.ID); left || err != nil {
+			return false, err
+		}
+	}
+	if len(cs) > 0 {
+		return true, nil
 	}
 	if t.Kind == tile.Slice || tile.RunToCompletion(t.Kind) {
 		return false, nil
@@ -100,6 +115,54 @@ func (o *Orchestrator) reachedByRedeploy(ctx context.Context, t Tile) (bool, err
 	}
 	_, ok, err = o.jobRows.LastDone(ctx, t.ID, string(kindDeploy))
 	return ok, err
+}
+
+// leftByRestore: since the last job that ran the tile and worked, a restore
+// touching it left a volume half written, or the last failed deploy waited for
+// a restore that did not end done.
+func (o *Orchestrator) leftByRestore(ctx context.Context, tileID string) (bool, error) {
+	js, err := o.jobRows.History(ctx, []string{tileID}, 50)
+	if err != nil {
+		return false, err
+	}
+	var sawDeploy bool
+	for _, j := range js { // newest first
+		switch jobs.Kind(j.Kind) {
+		case kindDeploy, kindStart, kindRestart, kindPromote, kindEnvSync:
+			if j.State == job.Done {
+				return false, nil
+			}
+			if j.Kind != string(kindDeploy) || j.State != job.Failed || sawDeploy {
+				continue
+			}
+			sawDeploy = true
+			var p tileJob
+			if err := json.Unmarshal([]byte(j.Payload), &p); err != nil {
+				return false, err
+			}
+			if vols, _ := o.notRestored(ctx, p.Restores); len(vols) > 0 {
+				return true, nil
+			}
+		case kindRestore:
+			if !job.HalfWritten(j) {
+				continue
+			}
+			for _, k := range j.LockSet {
+				v, ok := strings.CutPrefix(k, "volume:")
+				if !ok {
+					continue
+				}
+				rs, err := o.jobRows.Restores(ctx, v)
+				if err != nil {
+					return false, err
+				}
+				if slices.ContainsFunc(rs, func(r store.Job) bool { return r.ID == j.ID }) {
+					return true, nil // no later restore cleared it
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 // CollectRedeploys puts a collector on ctx: after the call, the returned func

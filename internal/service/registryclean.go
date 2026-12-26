@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
@@ -51,21 +51,29 @@ type registryCleanJob struct {
 	By string `json:"by"`
 }
 
-// lastRegistryClean is the newest sweep's result.
-// ponytail: in memory, so an admin view after a restart shows none until the
-// next sweep; the security log row has it either way.
-type lastRegistryClean struct {
-	mu  sync.Mutex
-	res RegistryClean
-	ok  bool
-}
+// registryCleanKey is the settings row holding the newest sweep's result as
+// JSON, good or failed. It is written in the same transaction as the security
+// log row.
+const registryCleanKey = "registry.clean.last"
 
-// LastRegistryClean is the newest sweep's result since the panel started; ok
-// is false before the first one.
-func (o *Orchestrator) LastRegistryClean() (RegistryClean, bool) {
-	o.regCleaned.mu.Lock()
-	defer o.regCleaned.mu.Unlock()
-	return o.regCleaned.res, o.regCleaned.ok
+// LastRegistryClean is the newest sweep's result; ok is false before the first
+// one and when the row cannot be read or parsed. Either way the admin view
+// still loads, so the problem is logged, not returned.
+func (o *Orchestrator) LastRegistryClean(ctx context.Context) (RegistryClean, bool) {
+	v, ok, err := o.store.Settings.Get(ctx, registryCleanKey)
+	if err != nil {
+		slog.Warn("registry sweep: last result not read", "error", err)
+		return RegistryClean{}, false
+	}
+	if !ok {
+		return RegistryClean{}, false
+	}
+	var res RegistryClean
+	if err := json.Unmarshal([]byte(v), &res); err != nil {
+		slog.Warn("registry sweep: last result not parsed", "error", err)
+		return RegistryClean{}, false
+	}
+	return res, true
 }
 
 // CleanRegistryNow queues a sweep ("Clean up now"). It returns at once with
@@ -127,16 +135,20 @@ func (o *Orchestrator) runRegistryClean(ctx context.Context, r *jobs.Run, p regi
 		res.Errors = append(res.Errors, sweepErr.Error())
 	}
 	res.Took = time.Since(res.At)
-	o.regCleaned.mu.Lock()
-	o.regCleaned.res, o.regCleaned.ok = res, true
-	o.regCleaned.mu.Unlock()
 	_, _ = fmt.Fprintf(r.Log, "%s\n", res.summary())
 	if err := o.store.Tx(ctx, func(tx store.Tx) error {
-		return audit(tx).Append(ctx, securitylog.Event{
+		if err := audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.RegistryClean, ActorID: p.By, TargetKind: "registry", Detail: res.summary(),
-		})
+		}); err != nil {
+			return err
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		return tx.Settings.Set(ctx, registryCleanKey, string(b))
 	}); err != nil {
-		slog.Warn("registry sweep: security log not written", "error", err)
+		slog.Warn("registry sweep: result not written", "error", err)
 	}
 	return sweepErr
 }
