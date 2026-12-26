@@ -735,3 +735,81 @@ func TestLiveDeployOfAnotherTileCountsOnceItsRestoreFailed(t *testing.T) {
 		})
 	}
 }
+
+// The 30 day sweep keeps restores and refused deploys: a refusal reads them.
+func TestPruneKeepsWhatARefusalReads(t *testing.T) {
+	t.Parallel()
+	for name, mark := range map[string]string{"half written": `,"half_written":true`, "not written": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			ctx := context.Background()
+			api := w.tile(t, "api", true)
+			a := w.plain(t, "a")
+			w.mounted(t, api, a)
+			at := time.Now().Add(-40 * 24 * time.Hour)
+			rid := w.oldRow(t, kindRestore, job.Failed, `{"target_volume_id":"`+a.ID+`"`+mark+`}`, "volume:"+a.ID, at)
+			p, err := json.Marshal(tileJob{TileID: api.ID, Restores: []string{rid}})
+			must(t, err)
+			w.oldRow(t, kindDeploy, job.Failed, string(p), api.ID, at.Add(time.Second))
+			gate := func() error { return w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID) }
+			before := gate()
+			if before == nil {
+				t.Fatal("no refusal to start with")
+			}
+			w.orch.pruneOld(ctx)
+			if after := gate(); after == nil || after.Error() != before.Error() {
+				t.Errorf("refusal = %v, was %v", after, before)
+			}
+		})
+	}
+}
+
+// oldRow is a job that ended at at.
+func (w *world) oldRow(t *testing.T, kind jobs.Kind, state, payload, lock string, at time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	must(t, w.st.Jobs.Create(context.Background(), store.Job{
+		ID: id, Kind: string(kind), State: state, Payload: payload,
+		LockSet: store.StringList{lock}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
+	}))
+	return id
+}
+
+// The good restore that lifted an older bad one outlives the sweep too.
+func TestPruneKeepsAGoodRestoreAfterABadOne(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	api := w.tile(t, "api", true)
+	a := w.plain(t, "a")
+	w.mounted(t, api, a)
+	at := time.Now().Add(-40 * 24 * time.Hour)
+	bad := w.oldRow(t, kindRestore, job.Failed, halfWritten, "volume:"+a.ID, at)
+	good := w.oldRow(t, kindRestore, job.Done, `{"half_written":false}`, "volume:"+a.ID, at.Add(time.Hour))
+	w.oldRow(t, kindRestore, job.Done, `{"half_written":false}`, "volume:"+a.ID, at.Add(2*time.Hour))
+	w.orch.pruneOld(ctx)
+	for _, id := range []string{bad, good} {
+		if _, err := w.st.Jobs.Get(ctx, id); err != nil {
+			t.Errorf("restore row pruned: %v", err)
+		}
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, time.Now()), api.ID); err != nil {
+		t.Errorf("api = %v, want it allowed", err)
+	}
+}
+
+// When the rows to keep cannot be read, the sweep deletes none.
+func TestPruneDeletesNoJobsWhenItCannotReadThem(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	old := w.oldRow(t, kindStop, job.Failed, "{}", "x", time.Now().Add(-40*24*time.Hour))
+	must(t, w.st.Jobs.Create(ctx, store.Job{ID: "broken", Kind: string(kindStop), State: job.Done, Payload: "{}", CreatedAt: time.Now()}))
+	_, err := w.st.DB().ExecContext(ctx, `UPDATE jobs SET created_at = 'x' WHERE id = 'broken'`)
+	must(t, err)
+	w.orch.pruneOld(ctx)
+	if _, err := w.st.Jobs.Get(ctx, old); err != nil {
+		t.Errorf("job pruned: %v", err)
+	}
+}
