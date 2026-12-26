@@ -711,6 +711,7 @@ func TestLiveDeployOfAnotherTileCountsOnceItsRestoreFailed(t *testing.T) {
 		"queued":     {job.Queued, false},
 		"running":    {job.Running, false},
 		"superseded": {job.Superseded, false}, // the newer one may still be queued
+		"row gone":   {"", true},              // the lookup fails
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -722,10 +723,12 @@ func TestLiveDeployOfAnotherTileCountsOnceItsRestoreFailed(t *testing.T) {
 			w.mounted(t, other, a)
 			w.orch.SetUpgradeHeld(true)
 			rid, at := uuid.NewString(), time.Now()
-			must(t, w.st.Jobs.Create(ctx, store.Job{
-				ID: rid, Kind: string(kindRestore), State: c.state, Payload: `{"target_volume_id":"` + a.ID + `"}`,
-				CreatedAt: at,
-			}))
+			if c.state != "" {
+				must(t, w.st.Jobs.Create(ctx, store.Job{
+					ID: rid, Kind: string(kindRestore), State: c.state, Payload: `{"target_volume_id":"` + a.ID + `"}`,
+					CreatedAt: at,
+				}))
+			}
 			p, err := json.Marshal(tileJob{TileID: other.ID, Restores: []string{rid}})
 			must(t, err)
 			must(t, w.st.Jobs.Create(ctx, store.Job{
