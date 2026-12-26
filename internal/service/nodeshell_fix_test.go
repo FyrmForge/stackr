@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -582,6 +583,22 @@ func TestNodeShellPanelStopDuringTheOpen(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, ShellPanelRestart)
 			}
 		})
+	}
+}
+
+// The terminal socket stops before the panel closes: its cause alone says so.
+func TestNodeShellSocketStopDuringTheOpen(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t, installPanel())
+	w.fake.PullFor = time.Minute
+	ctx, cancel := context.WithCancelCause(context.Background())
+	steer(w).pull = func() { cancel(fmt.Errorf("panel restart: %w", context.Canceled)) } // stream.ErrStopped
+	_, err := openCtx(t, w, by, ctx, nil)
+	if !refusedAs(err, ShellPanelRestart) {
+		t.Fatalf("err = %v, want %q", err, ShellPanelRestart)
+	}
+	if es := events(t, w, securitylog.NodeShellRefused); len(es) != 1 || es[0].Detail != "panel restart, w1" {
+		t.Errorf("refused rows = %+v", es)
 	}
 }
 

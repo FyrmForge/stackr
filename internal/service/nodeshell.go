@@ -132,8 +132,12 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 		if ctx.Err() == nil {
 			return reason, err
 		}
-		if c := context.Cause(ctx); !errors.Is(c, context.Canceled) {
+		c := context.Cause(ctx)
+		if !errors.Is(c, context.Canceled) {
 			return ShellAccessEnded, c
+		}
+		if strings.HasPrefix(c.Error(), ShellPanelRestart) { // stream.ErrStopped, not importable here
+			return ShellPanelRestart, gone
 		}
 		select {
 		case <-o.stopNodes:
