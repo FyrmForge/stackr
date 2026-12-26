@@ -455,8 +455,11 @@ Pass the form struct and errors map:
 
 ```
 templ createForm(c *echo.Context, f CreateForm, errors map[string]string) {
+    // templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
     <form
         id="create-form"
+        method="post"
+        action="/things"
         hx-post="/things"
         hx-swap="outerHTML"
         hx-target="#create-form"
@@ -506,6 +509,11 @@ Put the ignore comment on the line above it:
 // templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
 <form method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action }>
 ```
+
+- A form with a file input also needs `enctype="multipart/form-data"`, or only
+  the file's name is sent.
+- A form whose buttons do the posting gets `method="dialog"` and no `action`:
+  a native submit then sends nothing.
 
 ### Flash Messages
 
