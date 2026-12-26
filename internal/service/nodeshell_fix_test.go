@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -876,17 +875,13 @@ func TestNodeShellHelperGivesUpAfter90Seconds(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			beat := filepath.Join(dir, "beat")
-			loop := strings.NewReplacer(shellBeatFile, beat, "sleep 5", "sleep 0.05", "-lt 18", "-lt 3", "-lt 5760", "-lt "+c.rounds).Replace(shellBeatLoop)
+			round := "sleep 0.05"
+			if c.touch { // the panel's touch, in the loop itself: a stall never misses one
+				round += "; : > " + beat
+			}
+			loop := strings.NewReplacer(shellBeatFile, beat, "sleep 5", round, "-lt 18", "-lt 3", "-lt 5760", "-lt "+c.rounds).Replace(shellBeatLoop)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			if c.touch { // the panel's touch, every 10 ms
-				go func() {
-					for ctx.Err() == nil {
-						_ = os.WriteFile(beat, nil, 0o600)
-						time.Sleep(10 * time.Millisecond)
-					}
-				}()
-			}
 			err := exec.CommandContext(ctx, "sh", "-c", loop).Run()
 			if ended := ctx.Err() == nil; ended != c.ends {
 				t.Errorf("ended = %v (%v), want %v", ended, err, c.ends)

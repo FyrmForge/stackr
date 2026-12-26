@@ -33,9 +33,12 @@ func TestNodeShellOpenFocusOnlyWhenAsked(t *testing.T) {
 		if err := NodeShellRow(v).Render(t.Context(), &b); err != nil {
 			t.Fatal(err)
 		}
-		s := b.String()
-		tag := s[strings.Index(s, "data-open"):]
-		return tag[:strings.Index(tag, ">")]
+		_, tag, found := strings.Cut(b.String(), "data-open")
+		if !found {
+			t.Fatal("no Open shell button")
+		}
+		tag, _, _ = strings.Cut(tag, ">")
+		return tag
 	}
 	base := NodeShellView{ID: "n1", Name: "h1", Action: "/x"}
 	if got := button(base); strings.Contains(got, "autofocus") {
