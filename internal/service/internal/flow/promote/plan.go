@@ -1033,7 +1033,7 @@ func (f *Flow) planDomains(
 		want[key] = true
 		for _, o := range all {
 			if domKey(o.Host, o.Path) == key && o.TileID != old.ID {
-				p.block("tile %s: %s is already routed to another tile", name, key)
+				p.block("tile %s: %s is already routed to another tile. Moved in two promotes, it takes the domain's default unless the new row names tile_ingress", name, key)
 			}
 		}
 		row, ok := findDomain(have, key)

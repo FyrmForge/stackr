@@ -559,6 +559,15 @@ func TestPathSwapDirectNamedOpens(t *testing.T) {
 			gone:   []string{`mon /a ingress="tailscale"`},
 		})
 	})
+	t.Run("kept row beside a new direct row", func(t *testing.T) {
+		t.Parallel()
+		runSwap(t, swapCase{
+			zone:   "edge",
+			opens:  true,
+			stored: []swapTile{{slug: "mon", rows: []swapRow{{swapHost, "/a", "tailscale"}}}},
+			file:   []swapTile{{slug: "mon", rows: []swapRow{{swapHost, "/a", ""}, {swapHost, "/b", "direct"}}}},
+		})
+	})
 	t.Run("pr env is blocked", func(t *testing.T) {
 		t.Parallel()
 		c := swapCase{
