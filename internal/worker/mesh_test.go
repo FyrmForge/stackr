@@ -409,12 +409,79 @@ func TestForcedFenceFailedRestoreKeepsOld(t *testing.T) {
 		t.Fatal("apply did not fail")
 	}
 	wantNoFenceRemoval(t, run)
-	s.cfg.Runner = spy
+	s.cfg.Runner, spy.scripts = spy, nil
 	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err != nil {
 		t.Fatal(err)
 	}
-	if fence := fenceScript(spy); !strings.Contains(fence, "10.213.2.0/24 -o eth0") {
-		t.Errorf("retry did not fence the new env:\n%s", fence)
+	if fence := fenceScript(spy); !strings.Contains(fence, "10.213.2.0/24 -o eth0") || fenceRestores(spy) != 1 {
+		t.Errorf("retry did not restore the new fence:\n%s", fence)
+	}
+}
+
+// stuckFenceJump answers the read back of DOCKER-USER with the fence jump
+// while *stuck is set, as a jump the kernel would not let go of.
+type stuckFenceJump struct {
+	Runner
+	stuck *bool
+}
+
+func (f stuckFenceJump) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if *f.stuck && slicesHas(args, "-S") {
+		return []byte("-A DOCKER-USER -j STACKR-FENCE\n"), nil
+	}
+	return f.Runner.Run(ctx, in, name, args...)
+}
+
+// failJump fails the fence's jump into DOCKER-USER while *on is set.
+type failJump struct {
+	Runner
+	on *bool
+}
+
+func (f failJump) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if *f.on && slicesHas(args, "-I") && slicesHas(args, "DOCKER-USER") && slicesHas(args, exits.FenceChain) {
+		return nil, errors.New("failed")
+	}
+	return f.Runner.Run(ctx, in, name, args...)
+}
+
+// A fence jump that stays after the removal fails the apply, and the next
+// apply with the same spec runs the removal again.
+func TestFenceRemovalChecksJump(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	stuck := true
+	s.cfg.Runner = stuckFenceJump{Runner: spy, stuck: &stuck}
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err == nil {
+		t.Fatal("a jump that stayed passed the removal")
+	}
+	stuck = false
+	run.calls = nil
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("-X STACKR-FENCE") != 1 {
+		t.Errorf("removal not run again:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// The restore works and the jump fails: the old spec is applied again and its
+// block is restored, not skipped as unchanged.
+func TestFenceJumpFailureRetriesOldBlock(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	failing := true
+	s.cfg.Runner = failJump{Runner: spy, on: &failing}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	failing = false
+	s.cfg.Runner, spy.scripts = spy, nil
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if fence := fenceScript(spy); !strings.Contains(fence, "10.213.1.0/24 -o eth0") || strings.Contains(fence, "10.213.2.0") {
+		t.Errorf("old block not restored:\n%s", fence)
 	}
 }
 

@@ -112,8 +112,10 @@ type meshState struct {
 	// iface, the newest entry of each.
 	dirty map[string]interface{ Down() []exits.Step }
 	reMu  sync.Mutex
-	// fence is the applied exits.Fence; zero = none.
-	fence exits.Fence
+	// fence is the applied exits.Fence; zero = none. fenceSure says the kernel
+	// holds exactly that fence: false after a restart or a failed step.
+	fence     exits.Fence
+	fenceSure bool
 	// legacyGone is set once the pre-stackr0 wg0 was checked for.
 	legacyGone bool
 }
@@ -554,14 +556,17 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 // the ladders, so the blackhole is up before the fence is. The chain is
 // replaced by one restore, so a range is never without its drop in between.
 func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []string) error {
-	// the first apply of a process does not know the fence the last one left
-	fresh := s.mesh.applied == nil
 	if len(noUplink) == 0 {
-		if (!fresh && len(s.mesh.fence.Sources) == 0) || s.cfg.Runner == nil {
+		if (s.mesh.fenceSure && len(s.mesh.fence.Sources) == 0) || s.cfg.Runner == nil {
 			return nil // no commands, nothing to take down
 		}
+		s.mesh.fenceSure = false
 		_ = exits.Apply(ctx, run, exits.Fence{}.Down())
-		s.mesh.fence = exits.Fence{}
+		// read back: a jump that stayed would keep the old block in place
+		if out, _ := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-S", "DOCKER-USER"); strings.Contains(string(out), "-j "+exits.FenceChain) {
+			return fmt.Errorf("fence: the jump is still in place")
+		}
+		s.mesh.fence, s.mesh.fenceSure = exits.Fence{}, true
 		return nil
 	}
 	up, err := s.uplink(ctx)
@@ -569,20 +574,21 @@ func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []str
 		return err
 	}
 	want := exits.Fence{Sources: noUplink, Uplink: up}
-	if !fresh && reflect.DeepEqual(want, s.mesh.fence) {
+	if s.mesh.fenceSure && reflect.DeepEqual(want, s.mesh.fence) {
 		return nil
 	}
 	script, jump, err := want.Up()
 	if err != nil {
 		return err
 	}
+	s.mesh.fenceSure = false
 	if out, err := s.cfg.Runner.Run(ctx, []byte(script), "iptables-restore", "-w", "5", "--noflush"); err != nil {
 		return fmt.Errorf("fence: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	if err := exits.Apply(ctx, run, []exits.Step{jump}); err != nil {
 		return err
 	}
-	s.mesh.fence = want
+	s.mesh.fence, s.mesh.fenceSure = want, true
 	return nil
 }
 
