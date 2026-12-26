@@ -115,8 +115,12 @@ func TestReplayHoldsFirst(t *testing.T) {
 	if err := s2.replayState(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(run.calls) < 3 || !slices.Equal(run.calls[:3], first) {
-		t.Fatalf("replay starts with %q", run.calls[:min(3, len(run.calls))])
+	calls := run.calls
+	if len(calls) > 0 && calls[0] == "ip rule show" { // the read that decides the hold comes first
+		calls = calls[1:]
+	}
+	if len(calls) < 3 || !slices.Equal(calls[:3], first) {
+		t.Fatalf("replay starts with %q", calls[:min(3, len(calls))])
 	}
 	if run.count(holdFlush) != 1 {
 		t.Error("replay did not lift the hold")
@@ -130,7 +134,7 @@ func TestReplayHoldsFirst(t *testing.T) {
 	if err := s4.replayState(ctx); err == nil {
 		t.Fatal("damaged state replayed")
 	}
-	if !slices.Equal(run4.calls, first) {
+	if calls := run4.calls; !slices.Equal(calls[min(1, len(calls)):], first) { // after the decision read
 		t.Fatalf("damaged state: %q", run4.calls)
 	}
 }

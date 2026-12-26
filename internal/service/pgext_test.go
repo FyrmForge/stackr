@@ -832,7 +832,7 @@ func TestPGExtQueuedBeforeAFailedRestoreChangesNothing(t *testing.T) {
 	queued := time.Now().Add(-time.Hour)
 	r.restored(t, v, job.Failed, queued.Add(time.Minute))
 	err = r.orch.runPGExt(context.Background(), &jobs.Run{Job: store.Job{CreatedAt: queued}, Log: io.Discard}, pgExtJob{TileID: r.pg.ID})
-	if err == nil || !strings.Contains(err.Error(), "failed after this was queued") {
+	if err == nil || !strings.Contains(err.Error(), "incomplete after this was queued") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
 	if got := r.rows(t); !got.equal(old) {

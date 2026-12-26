@@ -528,6 +528,9 @@ type Restore struct {
 	// (false), or was rolled back to what it was (nil). It must outlive the
 	// process. A nil func saves nothing.
 	Half func(*bool) error
+	// TargetHalf: the target is half written already, so the backup taken
+	// before is no way back.
+	TargetHalf bool
 }
 
 // StoppedError is a restore that failed after it began to write: the tiles
@@ -630,8 +633,12 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	if half == nil {
 		half = func(*bool) error { return nil }
 	}
+	back := preRun.ID // the run a failure says to restore
+	if in.TargetHalf {
+		back = in.RunID
+	}
 	if t.dumps() {
-		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, half, log)
+		return f.restoreDump(ctx, t, plain, pre.Dest, preRun, back, half, log)
 	}
 	logf(log, "stopping holders of %s\n", t.Volume.Slug)
 	resume, err := f.Tiles.QuiesceChecked(ctx, t.Holders)
@@ -644,7 +651,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 		return errors.Join(err, resume())
 	}
 	if err := f.Volumes.Untar(ctx, t.Volume, plain); err != nil {
-		return stopped(t.Holders, preRun.ID, err, log)
+		return stopped(t.Holders, back, err, log)
 	}
 	whole(half, &written, log)
 	if err := resume(); err != nil {
@@ -663,6 +670,7 @@ func (f *Flow) restoreDump(
 	plain io.Reader,
 	d store.BackupDest,
 	preRun store.BackupRun,
+	back string,
 	half func(*bool) error,
 	log io.Writer,
 ) error {
@@ -682,8 +690,8 @@ func (f *Flow) restoreDump(
 		// a failed load leaves the instance wiped: put the pre-restore state back
 		logf(log, "the load failed, rolling back to run %s\n", preRun.ID)
 		if rerr := f.rollback(ctx, t, d, preRun, log); rerr != nil {
-			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from the backup taken before, run %s)", err, rerr, preRun.ID)
-			return stopped(t.Consumers, preRun.ID, err, log)
+			err = fmt.Errorf("%w (the instance may be half restored and the rollback failed too: %v; restore it from a good backup, run %s)", err, rerr, back)
+			return stopped(t.Consumers, back, err, log)
 		}
 		whole(half, nil, log)
 		err = fmt.Errorf("%w (rolled back to the state before the restore, run %s)", err, preRun.ID)

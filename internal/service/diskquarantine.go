@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -498,6 +500,9 @@ func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID
 		return nil
 	}
 	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return errs.Refusedf("The server %s runs on was removed. Move it to another server first.", e.Slug)
+	}
 	if err != nil {
 		return err
 	}
@@ -517,8 +522,9 @@ func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID
 // runGateTile is the storage gate for anything that starts the tile's
 // containers (start, restart, a manual run, and a job that was queued before
 // the disk failed): it refuses a tile whose env has data on a failed disk,
-// or one that mounts a volume a restore is in the way of.
-func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
+// or one that mounts a volume a restore is in the way of. reused is a start
+// or restart of the containers as they are (see restoreGate).
+func (o *Orchestrator) runGateTile(ctx context.Context, tileID string, reused ...bool) error {
 	t, err := o.store.Tiles.Get(ctx, tileID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil // gone: the job's own lookup says so
@@ -526,7 +532,7 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 	if err != nil {
 		return err
 	}
-	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, false); err != nil {
+	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, slices.Contains(reused, true)); err != nil {
 		return err
 	}
 	// an operated primary that failed over runs on its member's node, on the
@@ -561,6 +567,12 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 		}
 	}
 	return o.envGate(ctx, t.EnvironmentID)
+}
+
+// guarded is ctx with tileID's gate run right before its container starts,
+// for a job that deploys outside the deploy job.
+func (o *Orchestrator) guarded(ctx context.Context, tileID string) context.Context {
+	return startguard.With(ctx, func() error { return o.runGateTile(ctx, tileID) })
 }
 
 // gatedSwap is a job's swap marker with the storage gate in front of it: the
@@ -628,12 +640,48 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 			return refusal
 		}
 	}
-	return nil
+	return o.notStarted(ctx, envID, tileID, reused)
+}
+
+// notStarted refuses a job that would start a tile whose deploy ended without
+// its restores done, until it was deployed since. A reused container is let be.
+func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reused bool) error {
+	rf := ranFirstOf(ctx)
+	if rf == nil || rf.since.IsZero() || reused {
+		return nil
+	}
+	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
+	for _, t := range ts {
+		if tileID != "" && t.ID != tileID {
+			continue
+		}
+		var js []store.Job
+		for _, k := range []jobs.Kind{kindDeploy, kindPromote, kindEnvSync} { // by kind: cron runs must not push it out
+			ks, kerr := o.store.Jobs.ListTouching(ctx, []string{t.ID}, string(k), 100)
+			js, err = append(js, ks...), errors.Join(err, kerr)
+		}
+		slices.SortFunc(js, func(a, b store.Job) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		for _, j := range js {
+			if j.State == job.Done {
+				break
+			}
+			var p tileJob
+			_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has restores
+			if job.Live(j.State) || j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
+				continue
+			}
+			if _, said := o.notRestored(ctx, p.Restores); len(said) > 0 {
+				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
+			}
+		}
+	}
+	return err
 }
 
 // restoreRefusal: a restore of v is running, or one left it half written and
-// ended after the calling job was queued. A job queued later is a person's
-// decision.
+// the calling job is not a person's, queued after that. Outside a job (the
+// verb's own check, a change that puts good data in place) only a running
+// one refuses.
 func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
 	js, err := o.jobRows.Restores(ctx, v.ID)
 	if err != nil || len(js) == 0 {
@@ -643,8 +691,13 @@ func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error
 		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
 	}
 	rf, at := ranFirstOf(ctx), js[0].FinishedAt
-	if rf != nil && !rf.since.IsZero() && at != nil && !at.Before(rf.since) {
-		return errs.Refusedf("The restore of %s failed after this was queued. Check it, then start again.", v.Slug)
+	switch {
+	case rf == nil || rf.since.IsZero():
+		return nil
+	case at != nil && !at.Before(rf.since):
+		return errs.Refusedf("A restore left the data of %s incomplete after this was queued. Check it, then start again.", v.Slug)
+	case !rf.person:
+		return errs.Refusedf("The data of %s is incomplete, so nothing starts it on its own. Restore it again, or deploy it yourself.", v.Slug)
 	}
 	return nil
 }

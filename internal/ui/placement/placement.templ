@@ -482,7 +482,7 @@ templ exits(v View) {
 				}
 			</ol>
 		}
-		if v.editable() && (len(v.Spare) > 0 || !v.OwnListed) {
+		if v.editable() && v.Scope != "tile" && (len(v.Spare) > 0 || !v.OwnListed) {
 			<form hx-post={ v.Base + "/exits/add" } hx-target={ target() } hx-swap="outerHTML" class="mt-3 flex flex-wrap items-center gap-2">
 				<label for="exit-add" class="sr-only">Add exit</label>
 				<select id="exit-add" name="placement" class="input w-auto max-w-full">
@@ -496,7 +496,17 @@ templ exits(v View) {
 				<button type="submit" class="btn btn-ghost btn-sm">Add exit</button>
 			</form>
 		}
-		<p class="mt-2 text-xs text-rw-faint" data-hint>Tried top to bottom. Never falls back unless listed.</p>
+		if v.Scope == "tile" {
+			<p class="mt-2 text-xs text-rw-faint" data-hint>
+				if v.exitsSet() {
+					This list is not used. Remove it and set the exit on the environment.
+				} else {
+					Set the exit on the environment.
+				}
+			</p>
+		} else {
+			<p class="mt-2 text-xs text-rw-faint" data-hint>Tried top to bottom. Never falls back unless listed.</p>
+		}
 		</div>
 	}
 }

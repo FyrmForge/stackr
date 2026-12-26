@@ -61,15 +61,23 @@ func TestMeshGateRefusesForcedEnvNeverRuled(t *testing.T) {
 	}
 }
 
-// Rules that landed in an earlier apply hold: a later failed apply does not refuse.
-func TestMeshGateKeepsEnvRuledByEarlierApply(t *testing.T) {
+// A failed apply may have changed the node's rules: the deploy after it tries
+// the apply again, and is refused when that fails too.
+func TestMeshGateRetriesAfterFailedApply(t *testing.T) {
 	t.Parallel()
 	n, fakes := gateFix(t)
 	must(t, n.m.Sync(context.Background(), "", true))
 	fakes["w1"].fail = errors.New("wg down")
 	_ = n.m.Sync(context.Background(), "", true)
-	if err := gateDeploy(t, n); errors.Is(err, errs.ErrRefused) {
-		t.Fatalf("deploy refused: %v", err)
+	if err := gateDeploy(t, n); !errors.Is(err, errs.ErrRefused) {
+		t.Fatalf("deploy after a failed apply: %v", err)
+	}
+	if c := gateCreates(n); c != 0 {
+		t.Fatalf("containers created: %d", c)
+	}
+	fakes["w1"].fail = nil
+	if err := gateDeploy(t, n); err != nil {
+		t.Fatalf("deploy after the retry: %v", err)
 	}
 	if c := gateCreates(n); c == 0 {
 		t.Fatal("no container created")
