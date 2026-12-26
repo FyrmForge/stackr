@@ -172,15 +172,11 @@ func HasSavedMesh(stateDir string) (bool, error) {
 	return len(m.Peers)+len(m.Links)+len(m.Serves)+len(m.Ladders)+len(m.NoUplink) > 0, nil
 }
 
-// holdScript drops what the ladder sources send to the internet. Replies of
-// published ports and private destinations pass, as with exits.Fence. "" when
-// spec holds nothing.
-func holdScript(spec *MeshSpec) string {
-	if spec == nil || !spec.Hold {
-		return ""
-	}
+// forcedSources are the IPv4 env ranges of the ladders that may not use the
+// own line, sorted, without duplicates. A ladder with no rung is forced too.
+func forcedSources(ladders []LadderSpec) []string {
 	var sources []string
-	for _, l := range spec.Ladders {
+	for _, l := range ladders {
 		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
 			continue // may use the own line: nothing to leak
 		}
@@ -191,16 +187,27 @@ func holdScript(spec *MeshSpec) string {
 			}
 		}
 	}
+	slices.Sort(sources)
+	return slices.Compact(sources)
+}
+
+// holdScript drops what the ladder sources send to the internet. Replies of
+// published ports and private destinations pass, as with exits.Fence. "" when
+// spec holds nothing.
+func holdScript(spec *MeshSpec) string {
+	if spec == nil || !spec.Hold {
+		return ""
+	}
+	sources := forcedSources(spec.Ladders)
 	if len(sources) == 0 {
 		return ""
 	}
-	slices.Sort(sources)
 	var w strings.Builder
 	w.WriteString("*filter\n:" + HoldChain + " - [0:0]\n-A " + HoldChain + " -m conntrack --ctstate DNAT -j RETURN\n")
 	for _, d := range exits.Refused {
 		w.WriteString("-A " + HoldChain + " -d " + d + " -j RETURN\n")
 	}
-	for _, src := range slices.Compact(sources) {
+	for _, src := range sources {
 		w.WriteString("-A " + HoldChain + " -s " + src + " -j DROP\n")
 	}
 	w.WriteString("COMMIT\n")

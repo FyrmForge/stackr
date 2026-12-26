@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 )
 
 // Step is one command as argv, never a shell line. Check, when set, runs
@@ -389,13 +390,13 @@ func (v Serve) Down() []Step {
 	return s
 }
 
-// Fence keeps the env ranges of a node without egress off its own uplink: the
-// ladder blackholes their internet, and this drops whatever still tries to
-// leave by the uplink. Private and link-local destinations return from the
-// chain first, so LAN and private traffic keeps flowing, and so do replies of
-// connections that came in through a published port (DNAT). Exit links and
-// stackr0 are other interfaces and never meet the DROP.
-// ponytail: IPv4 only; env networks have no IPv6 today.
+// Fence keeps the env ranges of a node without egress, and of forced exits,
+// off the own uplink: whatever of theirs still tries to leave by the uplink is
+// dropped, whatever the ip rules say. Private and link-local destinations
+// return from the chain first, so LAN and private traffic keeps flowing, and
+// so do replies of connections that came in through a published port (DNAT).
+// Exit links and stackr0 are other interfaces and never meet the DROP.
+// ponytail: IPv4 only, one uplink interface; env networks have no IPv6 today.
 type Fence struct {
 	Sources []string // env subnets
 	Uplink  string   // interface of the default route
@@ -404,23 +405,26 @@ type Fence struct {
 // FenceChain is the filter chain DOCKER-USER jumps into.
 const FenceChain = "STACKR-FENCE"
 
-// Up flushes and refills the chain and adds the jump once.
-func (f Fence) Up() ([]Step, error) {
+// Up returns the iptables-restore script that fills FenceChain (feed it with
+// --noflush: the declaration empties the chain in the same step) and the jump
+// from DOCKER-USER, added once.
+func (f Fence) Up() (string, Step, error) {
 	if err := prefixes(f.Sources); err != nil {
-		return nil, err
+		return "", Step{}, err
 	}
 	if err := ifaceName(f.Uplink); err != nil {
-		return nil, err
+		return "", Step{}, err
 	}
-	s := []Step{quiet(ipt("filter", "-N", FenceChain)...), cmd(ipt("filter", "-F", FenceChain)...),
-		cmd(ipt("filter", "-A", FenceChain, "-m", "conntrack", "--ctstate", "DNAT", "-j", "RETURN")...)}
+	var w strings.Builder
+	w.WriteString("*filter\n:" + FenceChain + " - [0:0]\n-A " + FenceChain + " -m conntrack --ctstate DNAT -j RETURN\n")
 	for _, src := range f.Sources {
 		for _, d := range Refused {
-			s = append(s, cmd(ipt("filter", "-A", FenceChain, "-s", src, "-d", d, "-j", "RETURN")...))
+			w.WriteString("-A " + FenceChain + " -s " + src + " -d " + d + " -j RETURN\n")
 		}
-		s = append(s, cmd(ipt("filter", "-A", FenceChain, "-s", src, "-o", f.Uplink, "-j", "DROP")...))
+		w.WriteString("-A " + FenceChain + " -s " + src + " -o " + f.Uplink + " -j DROP\n")
 	}
-	return append(s, once("filter", "DOCKER-USER", "1", "-j", FenceChain)), nil
+	w.WriteString("COMMIT\n")
+	return w.String(), once("filter", "DOCKER-USER", "1", "-j", FenceChain), nil
 }
 
 // Down removes the jump and the chain.

@@ -40,9 +40,10 @@ type MeshSpec struct {
 	Links   []exits.Link
 	Serves  []exits.Serve
 	Ladders []LadderSpec
-	// NoUplink are the env subnets of a node without egress: the worker drops
-	// whatever of theirs would leave by the uplink (exits.Fence). Empty from
-	// an old controller = no fence.
+	// NoUplink are the env subnets of a node without egress. Together with the
+	// ranges of forced exits (forcedSources) the worker drops whatever of theirs
+	// would leave by the uplink (exits.Fence). An old controller sends none, so
+	// only the forced ranges are fenced then.
 	NoUplink []string `json:",omitempty"`
 	// Controller is the controller's mesh listener,
 	// https://<controller transit>:<panel port>, where the node cert renews
@@ -473,7 +474,8 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		// them before its new ladder has routed it.
 		_ = exits.Apply(ctx, run, staleRules(prev.Ladders, spec.Ladders))
 	}
-	if err := s.meshFence(ctx, run, spec.NoUplink); err != nil {
+	fenced := slices.Sorted(slices.Values(slices.Concat(spec.NoUplink, forcedSources(spec.Ladders))))
+	if err := s.meshFence(ctx, run, slices.Compact(fenced)); err != nil {
 		return err
 	}
 	// Last: every exit rule is in, so the boot hold can go.
@@ -549,33 +551,38 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 }
 
 // meshFence brings the uplink fence to the wanted env subnets. It runs after
-// the ladders, so the blackhole is up before the fence is.
+// the ladders, so the blackhole is up before the fence is. The chain is
+// replaced by one restore, so a range is never without its drop in between.
 func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []string) error {
-	var want exits.Fence
-	if len(noUplink) > 0 {
-		up, err := s.uplink(ctx)
-		if err != nil {
-			return err
+	// the first apply of a process does not know the fence the last one left
+	fresh := s.mesh.applied == nil
+	if len(noUplink) == 0 {
+		if (!fresh && len(s.mesh.fence.Sources) == 0) || s.cfg.Runner == nil {
+			return nil // no commands, nothing to take down
 		}
-		want = exits.Fence{Sources: slices.Sorted(slices.Values(noUplink)), Uplink: up}
-	}
-	if reflect.DeepEqual(want, s.mesh.fence) {
+		_ = exits.Apply(ctx, run, exits.Fence{}.Down())
+		s.mesh.fence = exits.Fence{}
 		return nil
 	}
-	if len(s.mesh.fence.Sources) > 0 {
-		_ = exits.Apply(ctx, run, s.mesh.fence.Down())
+	up, err := s.uplink(ctx)
+	if err != nil {
+		return err
 	}
-	s.mesh.fence = exits.Fence{}
-	if len(want.Sources) > 0 {
-		steps, err := want.Up()
-		if err == nil {
-			err = exits.Apply(ctx, run, steps)
-		}
-		if err != nil {
-			return err
-		}
-		s.mesh.fence = want
+	want := exits.Fence{Sources: noUplink, Uplink: up}
+	if !fresh && reflect.DeepEqual(want, s.mesh.fence) {
+		return nil
 	}
+	script, jump, err := want.Up()
+	if err != nil {
+		return err
+	}
+	if out, err := s.cfg.Runner.Run(ctx, []byte(script), "iptables-restore", "-w", "5", "--noflush"); err != nil {
+		return fmt.Errorf("fence: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if err := exits.Apply(ctx, run, []exits.Step{jump}); err != nil {
+		return err
+	}
+	s.mesh.fence = want
 	return nil
 }
 
@@ -606,11 +613,11 @@ func (s *Server) reassert(ctx context.Context) error {
 		steps = append(steps, checked(up)...)
 	}
 	if len(s.mesh.fence.Sources) > 0 {
-		up, err := s.mesh.fence.Up()
+		_, jump, err := s.mesh.fence.Up()
 		if err != nil {
 			return err
 		}
-		steps = append(steps, checked(up)...)
+		steps = append(steps, checked([]exits.Step{jump})...)
 	}
 	return exits.Apply(ctx, s.exitRunner(), steps)
 }

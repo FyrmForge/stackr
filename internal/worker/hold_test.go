@@ -93,7 +93,7 @@ type failOn struct {
 
 func (f failOn) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
 	out, err := f.Runner.Run(ctx, in, name, args...)
-	if strings.Contains(name+" "+strings.Join(args, " "), f.sub) {
+	if strings.Contains(name+" "+strings.Join(args, " ")+" "+string(in), f.sub) {
 		return nil, errors.New("failed")
 	}
 	return out, err
@@ -323,11 +323,14 @@ func (h *holdSpy) Run(ctx context.Context, in []byte, name string, args ...strin
 
 // held is what the last hold script drops, "" when there was none.
 func (h *holdSpy) held() string {
-	if len(h.scripts) == 0 {
-		return ""
+	var hold string
+	for _, s := range h.scripts {
+		if strings.Contains(s, ":"+HoldChain+" ") {
+			hold = s
+		}
 	}
 	var out []string
-	for _, l := range strings.Split(h.scripts[len(h.scripts)-1], "\n") {
+	for _, l := range strings.Split(hold, "\n") {
 		if f := strings.Fields(l); len(f) == 6 && f[5] == "DROP" {
 			out = append(out, f[3])
 		}
@@ -472,7 +475,7 @@ func TestApplyMeshHoldsReplacedLadder(t *testing.T) {
 	ctx := context.Background()
 	s, _, spy := applied(t, forcedSpec("nx"))
 	to := forcedSpec("nx")
-	to.Ladders[0].Rungs[0].Target, to.NoUplink = "10.251.0.9", []string{"10.213.1.0/24"}
+	to.Ladders[0].Rungs[0].Target, to.NoUplink = "10.251.0.9", []string{"10.213.9.0/24"}
 	s.cfg.Runner = failOn{spy, exits.FenceChain}
 	if err := s.ApplyMesh(ctx, to); err == nil {
 		t.Fatal("apply did not fail")

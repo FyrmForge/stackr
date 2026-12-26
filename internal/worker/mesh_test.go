@@ -259,18 +259,18 @@ func TestIPTablesPushReassertsExitRules(t *testing.T) {
 // A spec with NoUplink fences those env ranges off the uplink, a rebuilt
 // DOCKER-USER gets the jump back, and dropping the field takes the fence away.
 func TestMeshFence(t *testing.T) {
-	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	s, run, spy := spiedServer(t, t.TempDir())
 	ctx := context.Background()
 	spec := meshSpec()
 	spec.NoUplink = []string{"10.213.1.0/24"}
 	if err := s.ApplyMesh(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
-	if run.count("-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP") != 1 {
-		t.Errorf("no fence:\n%s", strings.Join(run.calls, "\n"))
+	if !strings.Contains(fenceScript(spy), "-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP") {
+		t.Errorf("no fence:\n%s", fenceScript(spy))
 	}
-	jumps := run.count("-I DOCKER-USER 1 -j STACKR-FENCE")
-	if err := s.ApplyMesh(ctx, spec); err != nil || run.count("-F STACKR-FENCE") != 1 {
+	jumps, restores := run.count("-I DOCKER-USER 1 -j STACKR-FENCE"), fenceRestores(spy)
+	if err := s.ApplyMesh(ctx, spec); err != nil || fenceRestores(spy) != restores {
 		t.Errorf("unchanged push refilled the fence: %v", err)
 	}
 	if err := s.Reassert(ctx); err != nil || run.count("-I DOCKER-USER 1 -j STACKR-FENCE") != jumps+1 {
@@ -282,6 +282,159 @@ func TestMeshFence(t *testing.T) {
 	}
 	if run.count("-X STACKR-FENCE") != 1 {
 		t.Errorf("fence not removed:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// spiedServer is a test server whose iptables-restore scripts are kept.
+func spiedServer(t *testing.T, dir string) (*Server, *meshRunner, *holdSpy) {
+	t.Helper()
+	s, run, _ := newMeshServer(t, dir, &pingFake{})
+	spy := &holdSpy{Runner: run}
+	s.cfg.Runner = spy
+	return s, run, spy
+}
+
+// fenceScript is the last fence restore the spy saw, "" when none.
+func fenceScript(spy *holdSpy) string {
+	var out string
+	for _, s := range spy.scripts {
+		if strings.Contains(s, ":"+exits.FenceChain+" ") {
+			out = s
+		}
+	}
+	return out
+}
+
+func fenceRestores(spy *holdSpy) int {
+	n := 0
+	for _, s := range spy.scripts {
+		if strings.Contains(s, ":"+exits.FenceChain+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// wantNoFenceRemoval fails on any flush, delete or chain removal of the fence.
+func wantNoFenceRemoval(t *testing.T, run *meshRunner) {
+	t.Helper()
+	for _, c := range run.calls {
+		if strings.Contains(c, "-F STACKR-FENCE") || strings.Contains(c, "-X STACKR-FENCE") || strings.Contains(c, "-D DOCKER-USER -j STACKR-FENCE") {
+			t.Errorf("fence taken down: %s", c)
+		}
+	}
+}
+
+// A forced exit's ranges are in the fence from the first apply, and the fence
+// stays while the ladder switches its exit down and back.
+func TestForcedExitFenceStaysThroughSwitch(t *testing.T) {
+	ctx := context.Background()
+	ping := &pingFake{down: map[string]bool{}}
+	s, run, _ := newMeshServer(t, t.TempDir(), ping)
+	spy := &holdSpy{Runner: run}
+	s.cfg.Runner = spy
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fenceScript(spy), "-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP") {
+		t.Fatalf("no fence for the forced env:\n%s", fenceScript(spy))
+	}
+	scripts := len(spy.scripts)
+	run.calls = nil
+	ping.down[exits.Iface("nx")] = true
+	for range 3 { // failAfter
+		s.mesh.ladders[10000].l.Tick(ctx)
+	}
+	if run.count("blackhole") == 0 {
+		t.Fatalf("the ladder did not switch:\n%s", strings.Join(run.calls, "\n"))
+	}
+	ping.down[exits.Iface("nx")] = false
+	s.mesh.ladders[10000].l.Tick(ctx)
+	if run.count("lookup 1001") == 0 {
+		t.Fatalf("the ladder did not switch back:\n%s", strings.Join(run.calls, "\n"))
+	}
+	wantNoFenceRemoval(t, run)
+	if len(spy.scripts) != scripts || run.count("STACKR-FENCE") != 0 {
+		t.Errorf("the fence was touched by the switch:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// An env whose ladder has an own line rung is not fenced.
+func TestForcedFenceSkipsOwnLineEnv(t *testing.T) {
+	s, _, spy := spiedServer(t, t.TempDir())
+	spec := forcedSpec("nx", "ny")
+	spec.Ladders[1].Rungs = append(spec.Ladders[1].Rungs, exits.Rung{NodeID: "self", Own: true, Target: "1.1.1.1"})
+	if err := s.ApplyMesh(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	fence := fenceScript(spy)
+	if !strings.Contains(fence, "-s 10.213.1.0/24 -o eth0 -j DROP") || strings.Contains(fence, "10.213.2.0/24") {
+		t.Errorf("fence:\n%s", fence)
+	}
+}
+
+// A range both forced and in NoUplink is in the fence once.
+func TestForcedFenceNoUplinkOnce(t *testing.T) {
+	s, _, spy := spiedServer(t, t.TempDir())
+	spec := forcedSpec("nx")
+	spec.NoUplink = []string{"10.213.1.0/24"}
+	if err := s.ApplyMesh(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(fenceScript(spy), "-s 10.213.1.0/24 -o eth0 -j DROP"); n != 1 {
+		t.Errorf("%d drops for one range:\n%s", n, fenceScript(spy))
+	}
+}
+
+// A second forced env is added by one restore: the fence is never taken down.
+func TestForcedFenceGrowsByRestore(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err != nil {
+		t.Fatal(err)
+	}
+	wantNoFenceRemoval(t, run)
+	if fence := fenceScript(spy); !strings.Contains(fence, "10.213.1.0/24 -o eth0") || !strings.Contains(fence, "10.213.2.0/24 -o eth0") {
+		t.Errorf("new fence:\n%s", fence)
+	}
+}
+
+// A restore that fails leaves the old fence and nothing is taken down; the
+// next good apply puts the new one in.
+func TestForcedFenceFailedRestoreKeepsOld(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	s.cfg.Runner = failOn{spy, exits.FenceChain}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	wantNoFenceRemoval(t, run)
+	s.cfg.Runner = spy
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err != nil {
+		t.Fatal(err)
+	}
+	if fence := fenceScript(spy); !strings.Contains(fence, "10.213.2.0/24 -o eth0") {
+		t.Errorf("retry did not fence the new env:\n%s", fence)
+	}
+}
+
+// A new process does not know the fence it left in the kernel: an apply with
+// nothing to fence still takes it down.
+func TestFreshProcessClearsOldFence(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s, _, _ := newMeshServer(t, dir, &pingFake{})
+	spec := meshSpec()
+	spec.NoUplink = []string{"10.213.9.0/24"}
+	if err := s.ApplyMesh(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	s.Stop()
+	s2, run, _ := newMeshServer(t, dir, &pingFake{})
+	if err := s2.ApplyMesh(ctx, meshSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("-X STACKR-FENCE") != 1 {
+		t.Errorf("old fence left in place:\n%s", strings.Join(run.calls, "\n"))
 	}
 }
 

@@ -499,20 +499,20 @@ func TestLadderLoop(t *testing.T) {
 // stackr0 never meet its DROP.
 func TestFence(t *testing.T) {
 	f := Fence{Sources: []string{"10.208.1.0/24", "10.208.2.0/24"}, Uplink: "eth0"}
-	s, err := f.Up()
+	script, jump, err := f.Up()
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := joined(s)
+	l := strings.Split(script, "\n")
 	for _, w := range []string{
-		"iptables -t filter -F STACKR-FENCE",
-		"iptables -t filter -A STACKR-FENCE -m conntrack --ctstate DNAT -j RETURN",
-		"iptables -t filter -A STACKR-FENCE -s 10.208.1.0/24 -o eth0 -j DROP",
-		"iptables -t filter -A STACKR-FENCE -s 10.208.2.0/24 -o eth0 -j DROP",
-		"iptables -t filter -I DOCKER-USER 1 -j STACKR-FENCE",
+		":STACKR-FENCE - [0:0]",
+		"-A STACKR-FENCE -m conntrack --ctstate DNAT -j RETURN",
+		"-A STACKR-FENCE -s 10.208.1.0/24 -o eth0 -j DROP",
+		"-A STACKR-FENCE -s 10.208.2.0/24 -o eth0 -j DROP",
 	} {
 		has(t, l, w)
 	}
+	has(t, joined([]Step{jump}), "iptables -t filter -I DOCKER-USER 1 -j STACKR-FENCE")
 	idx := func(line string) int {
 		for i, x := range l {
 			if x == line {
@@ -523,9 +523,9 @@ func TestFence(t *testing.T) {
 		return -1
 	}
 	for _, src := range f.Sources {
-		drop := idx("iptables -t filter -A STACKR-FENCE -s " + src + " -o eth0 -j DROP")
+		drop := idx("-A STACKR-FENCE -s " + src + " -o eth0 -j DROP")
 		for _, d := range Refused {
-			if idx("iptables -t filter -A STACKR-FENCE -s "+src+" -d "+d+" -j RETURN") > drop {
+			if idx("-A STACKR-FENCE -s "+src+" -d "+d+" -j RETURN") > drop {
 				t.Errorf("%s to %s returns after the drop", src, d)
 			}
 		}
@@ -535,10 +535,10 @@ func TestFence(t *testing.T) {
 			t.Errorf("fence touches a tunnel: %s", line)
 		}
 	}
-	if _, err := (Fence{Sources: f.Sources}).Up(); err == nil {
+	if _, _, err := (Fence{Sources: f.Sources}).Up(); err == nil {
 		t.Error("no uplink accepted")
 	}
-	if _, err := (Fence{Uplink: "eth0"}).Up(); err == nil {
+	if _, _, err := (Fence{Uplink: "eth0"}).Up(); err == nil {
 		t.Error("no sources accepted")
 	}
 	has(t, joined(f.Down()), "iptables -t filter -X STACKR-FENCE")
