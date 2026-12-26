@@ -86,7 +86,7 @@ func TestRoundTrip(t *testing.T) {
 	s := servicetest.Store(t)
 	ctx := context.Background()
 
-	roundTrip(t, s.Users, store.User{
+	u := store.User{
 		ID:           "u1",
 		Email:        "a@x",
 		PasswordHash: "h",
@@ -97,13 +97,25 @@ func TestRoundTrip(t *testing.T) {
 		Theme:        "dark",
 		CreatedAt:    t0,
 		UpdatedAt:    t0,
-	}, func(u *store.User) {
-		u.Email = "b@x"
-		u.Role = "admin"
-		u.Active = false
-		u.Theme = "light"
-		u.UpdatedAt = t1
-	})
+	}
+	check := func(step string) {
+		got, err := s.Users.Get(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same(t, step, u, got)
+	}
+	if err := s.Users.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	check("create")
+	u.Email, u.Role, u.Active, u.Theme, u.UpdatedAt = "b@x", "admin", false, "light", t1
+	for col, v := range map[string]any{"email": u.Email, "role": u.Role, "active": u.Active, "theme": u.Theme} {
+		if err := s.Users.SetColumn(ctx, u.ID, col, v, t1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("update")
 	roundTrip(t, s.Orgs, store.Org{
 		ID:                "o1",
 		Name:              "Org",

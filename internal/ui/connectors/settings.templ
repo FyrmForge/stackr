@@ -314,7 +314,8 @@ templ Connection(v ConnectionView) {
 		if len(v.Fields) > 0 && v.Update != "" {
 			<details open?={ v.CredsOpen } class="border-t border-rw-border pt-3">
 				<summary class="cursor-pointer text-xs text-rw-muted">Update credentials</summary>
-				<form hx-post={ v.Update } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML" class="mt-3 space-y-3" novalidate>
+				// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+				<form method="post" action={ templ.SafeURL(v.Update) } hx-post={ v.Update } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML" class="mt-3 space-y-3" novalidate>
 					for _, f := range v.Fields {
 						@whenField(f)
 					}

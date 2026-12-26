@@ -63,12 +63,19 @@ func (o *Orchestrator) HoldDNSKicks() (release func()) {
 			k.again = false
 			k.wg.Add(1)
 			k.mu.Unlock()
-			go k.loop()
+			go k.loop(k.fn)
 			return
 		}
 		k.busy = false
 		k.mu.Unlock()
 	}
+}
+
+// noticesForTest is a notice pass that has ended when it returns, also when
+// it joined one that was running.
+func (o *Orchestrator) noticesForTest(ctx context.Context) {
+	o.addressNotices(ctx)
+	o.addr.note.Wait()
 }
 
 // SettleForTest waits for the records sync and for every detached job it or

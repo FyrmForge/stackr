@@ -27,7 +27,8 @@ type AlertsView struct {
 templ Alerts(v AlertsView) {
 	<div id="tab-alerts">
 		@c.Section("Webhook", "instance", "One webhook gets node offline, failed backups, failing certificates, crash loops, low memory and low disk.") {
-			<form id="bar-admin-alerts-0" data-bar hx-post={ v.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form id="bar-admin-alerts-0" data-bar method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
 				@c.Field(c.FieldView{Name: "url", Label: "Webhook URL", Type: "url", Value: v.URLDraft, Placeholder: alertsPlaceholder(v.URL), Help: alertsURLHelp(v.URL)})
 				@c.Field(c.FieldView{Name: "secret", Label: "Signing secret", Type: "password", Autocomplete: "new-password", Help: alertsSecretHelp(v.SecretSet)})
 			</form>
@@ -54,7 +55,8 @@ templ Alerts(v AlertsView) {
 			</div>
 		}
 		@c.Section("Heartbeat", "instance", "Get told when stackr stops pinging a URL.") {
-			<form id="bar-admin-alerts-1" data-bar hx-post={ v.HeartbeatSave } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form id="bar-admin-alerts-1" data-bar method="post" action={ templ.SafeURL(v.HeartbeatSave) } hx-post={ v.HeartbeatSave } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
 				@c.Field(c.FieldView{Name: "heartbeat_url", Label: "Heartbeat URL", Type: "url", Value: v.HeartbeatDraft, Placeholder: alertsPlaceholder(v.Heartbeat), Help: heartbeatURLHelp(v.Heartbeat)})
 			</form>
 			<div class="mt-5 pt-5 border-t border-rw-border space-y-3">

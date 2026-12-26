@@ -364,7 +364,8 @@ templ Setup(v SetupView) {
 				<button type="button" class="btn btn-ghost btn-sm" data-cancel>Close</button>
 			</div>
 		} else {
-			<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form method="post" action={ templ.SafeURL(v.Post) } hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 				for k, val := range v.Hidden {
 					<input type="hidden" name={ k } value={ val }/>
 				}

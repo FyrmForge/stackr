@@ -314,3 +314,38 @@ func hashed(t *testing.T, pw string) string {
 	}
 	return h
 }
+
+// staleUsers answers Get with a row read before a demotion, the way a save
+// that reads the whole row first would see it.
+type staleUsers struct {
+	store.UserStore
+	stale store.User
+}
+
+func (s staleUsers) Get(ctx context.Context, id string) (store.User, error) {
+	if id == s.stale.ID {
+		return s.stale, nil
+	}
+	return s.UserStore.Get(ctx, id)
+}
+
+// A theme save must not give back an admin role taken after it read the row.
+func TestThemeSaveKeepsDemotion(t *testing.T) {
+	st := servicetest.Store(t)
+	seed(t, st, "a@x.io", true)
+	u := seed(t, st, "u@x.io", true)
+	stale := user.New(staleUsers{st.Users, u}, st.Sessions, st.APIKeys)
+	if err := user.New(st.Users, st.Sessions, st.APIKeys).SetAdmin(ctx, u.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.SetTheme(ctx, u.ID, "dark"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Users.Get(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Role != "user" || got.Theme != "dark" {
+		t.Errorf("role, theme = %q, %q; want user, dark", got.Role, got.Theme)
+	}
+}

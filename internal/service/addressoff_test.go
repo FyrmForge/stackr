@@ -265,12 +265,12 @@ func TestAddressOffNodeRefusesKeepAndRaisesNoNotice(t *testing.T) {
 	ctx := context.Background()
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if !r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("a watched typed node gets its hint (the control of this test)")
 	}
 	must(t, r.o.store.Nodes.SetAddressOff(ctx, "w1", true))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if r.o.hasProblem(ctx, addrTypedAlert("w1")) {
 		t.Fatal("the hint stays on an off node")
 	}
