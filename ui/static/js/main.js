@@ -194,7 +194,18 @@ document.addEventListener('htmx:sseOpen', function (evt) {
     if (el.hasAttribute('sse-close')) return;
     if (el.id === 'graph') { document.dispatchEvent(new Event('graph-stale')); return; }
     var r = el.hasAttribute('data-poll-retry') ? el : el.querySelector('[data-poll-retry]');
-    if (r) htmx.trigger(r, r.getAttribute('data-poll-retry'));
+    if (!r) return;
+    var log = el.querySelector('log-pane [sse-connect]');
+    r._log = log && log.getAttribute('sse-connect');
+    htmx.trigger(r, r.getAttribute('data-poll-retry'));
+});
+// That refresh starts an open log anew with its last lines: the pane says so, unless it is another container's log.
+document.addEventListener('htmx:afterSwap', function (evt) {
+    var c = evt.detail && evt.detail.requestConfig, r = c && c.elt;
+    if (!r || !r._log) return;
+    var p = document.querySelector('side-drawer log-pane'), s = p && p.querySelector('[sse-connect]');
+    if (s && s.getAttribute('sse-connect') === r._log) p.setAttribute('gap', '');
+    r._log = null;
 });
 
 // Live regions that hold one stream each ([data-stream]: the header's problem

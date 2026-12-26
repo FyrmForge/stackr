@@ -100,9 +100,11 @@ arrives, "after a drop" the state once the socket is back.
   row.
 - A line can be missing when the connection drops while normal and error
   output arrive out of order.
-- With Follow on and no search typed, an app's drawer draws itself again after
-  a drop, as before the sockets: an open log starts anew with its last 200
-  lines, without a row that says so.
+- With Follow on and no search typed, an open log is no better after a drop
+  than in v0.8.65: the drawer draws itself again and the log starts anew with
+  its last 200 lines. At 20 lines a second a cut of 20 s lost 230 lines on
+  screen and one of 60 s 1,038 (v0.8.65: 215 and 985). The row "Some lines
+  may be missing here." now says so.
 - A deploy that changes a route drops every socket: live views are back
   within about 1.5 s, but an open terminal of any app ends with
   "[disconnected]", as before the sockets.

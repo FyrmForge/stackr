@@ -39,6 +39,7 @@ class El extends EventTarget {
   dataset: Record<string, string> = {};
   style: Record<string, string> = {};
   hidden = false;
+  className = "";
   checked = false;
   scrollTop = 0;
   value = "";
@@ -75,6 +76,12 @@ class El extends EventTarget {
   toggleAttribute(n: string, on: boolean) {
     if (on) this.attrs.set(n, "");
     else this.attrs.delete(n);
+  }
+  hasAttribute(n: string) {
+    return this.attrs.has(n);
+  }
+  removeAttribute(n: string) {
+    this.attrs.delete(n);
   }
   matches(sel: string) {
     return sel.split(", ").some((s) => this.attrs.has(s.slice(1, -1)));
@@ -149,7 +156,7 @@ Object.assign(globalThis, {
   customElements: { define: (n: string, c: new () => El) => void defined.set(n, c) },
   MutationObserver: MO,
   addEventListener() {},
-  document: { createRange: () => new FakeRange() },
+  document: { createRange: () => new FakeRange(), createElement: () => new El() },
   requestAnimationFrame: (f: () => void) => frames.push(f),
 });
 await import("../ts/log-pane.ts");
@@ -209,6 +216,17 @@ test("a reset empties the rows and keeps the filter, follow and state", async ()
   frame();
   assert.deepEqual(lines.children.map((c) => c.hidden), [false, true], "the filter still applies");
   assert.equal(lines.scrollTop, lines.scrollHeight, "follow still holds the tail");
+});
+
+test("a pane drawn again after a lost connection says that lines may be missing, once", async () => {
+  const { p, lines } = pane();
+  p.setAttribute("gap", ""); // main.js: the same log, a new pane
+  p.dispatchEvent(new CustomEvent("sse:reset"));
+  lines.append(row("info", "a"));
+  await tick();
+  assert.deepEqual(lines.children.map((c) => c.textContent), ["Some lines may be missing here.", "a"]);
+  p.dispatchEvent(new CustomEvent("sse:reset"));
+  assert.equal(lines.children.length, 0, "a later reset is no gap");
 });
 
 test("a batch of 1000 rows lands in full, is filtered row by row, and the newest 3000 stay", async () => {

@@ -2,7 +2,7 @@
 // log: follow the tail, filter by minimum level, search, and toggle
 // timestamps and wrapping. htmx owns the stream and appends LogLine divs to
 // [data-lines]; this element only reads and hides them (the hidden
-// attribute), it never builds markup. It mirrors the stream's state onto
+// attribute), and builds no markup but the row for lines lost to a redraw. It mirrors the stream's state onto
 // [state] (the CSS words it in [data-status]), keeps the newest MAX lines,
 // and scrolling up off the tail turns follow off.
 const RANK: Record<string, number> = { error: 0, warn: 1, info: 2, debug: 3 };
@@ -45,8 +45,16 @@ class LogPane extends HTMLElement {
   // the stream says what follows does not continue the rows here (a new container,
   // a trimmed run log): empty the pane. Follow stays as the reader left it.
   private onReset = (): void => {
-    this.lines()?.replaceChildren();
+    const lines = this.lines();
+    lines?.replaceChildren();
     this.pinned = 0;
+    if (!lines || !this.hasAttribute("gap")) return;
+    this.removeAttribute("gap"); // main.js: the drawer was drawn again after a lost connection
+    const row = document.createElement("div"); // as LogMissing in log_pane.templ
+    row.className = "text-rw-faint";
+    row.dataset.gap = "";
+    row.textContent = "Some lines may be missing here.";
+    lines.append(row);
   };
 
   // only the reader's scroll up stops follow. A trim clamps scrollTop too, and

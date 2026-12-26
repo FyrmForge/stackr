@@ -34,8 +34,17 @@ class LogPane extends HTMLElement {
         this.setAttribute("state", STATE[e.type]);
     };
     onReset = () => {
-        this.lines()?.replaceChildren();
+        const lines = this.lines();
+        lines?.replaceChildren();
         this.pinned = 0;
+        if (!lines || !this.hasAttribute("gap"))
+            return;
+        this.removeAttribute("gap");
+        const row = document.createElement("div");
+        row.className = "text-rw-faint";
+        row.dataset.gap = "";
+        row.textContent = "Some lines may be missing here.";
+        lines.append(row);
     };
     onScroll = () => {
         const l = this.lines();
