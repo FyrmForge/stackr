@@ -18,8 +18,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // Problems: every check reconciles an open-problem row, problem.<key> (the
@@ -331,6 +333,12 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
 		}
 		return o.envLink(ctx, m.EnvID)
+	case "restore": // restore.<volume id>
+		v, err := o.volumes.Get(ctx, rest)
+		if err != nil {
+			return "/-/admin/alerts", "Open alerts", !errors.Is(err, errs.ErrNotFound)
+		}
+		return "/" + o.scopePath(ctx, v.ScopeKind, v.ScopeID) + "?drawer=" + v.ID + "&tab=backups", "Open backups", true
 	case "rebuildfailed": // rebuildfailed.<env id>
 		return o.envLink(ctx, rest)
 	case "ingress": // ingress.blocked.<host>
@@ -404,6 +412,37 @@ func (o *Orchestrator) volumeLink(ctx context.Context, v Volume) (href, text str
 		return "/" + o.scopePath(ctx, ScopeEnv, ts[0].EnvironmentID) + "?drawer=" + ts[0].ID + "&tab=settings&open=storage", "Open storage", true
 	}
 	return "/" + o.scopePath(ctx, v.ScopeKind, v.ScopeID), "Open env", true
+}
+
+// restoreEnded keeps a half written volume's problem, as any job ends, at boot too.
+func (o *Orchestrator) restoreEnded(j store.Job) {
+	var p restoreJob
+	if j.Kind != string(kindRestore) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return
+	}
+	ctx, key := context.Background(), "alert.restore."+p.TargetVolumeID
+	js, err := o.jobRows.Restores(ctx, p.TargetVolumeID)
+	if err == nil && !slices.ContainsFunc(js, job.HalfWritten) {
+		o.clearProblem(ctx, key)
+		return
+	}
+	v, verr := o.volumes.Get(ctx, p.TargetVolumeID)
+	if err != nil || verr != nil {
+		return
+	}
+	ts, _ := o.holderRows(ctx, v) // the names are best effort
+	cs, _ := o.consumers(ctx, v)
+	msg := "The restore of " + v.Slug + " in " + o.scopePath(ctx, v.ScopeKind, v.ScopeID) + " failed part way. Its data is incomplete. Restore it again"
+	if ts = append(ts, cs...); len(ts) > 0 {
+		var apps []string
+		for _, t := range ts {
+			apps = append(apps, t.Slug)
+		}
+		msg += " before you start " + strings.Join(apps, ", ")
+	}
+	o.updateProblem(ctx, key, SevCritical, msg+".", func(r *problemRow) {
+		r.Since, r.Dismissed, r.DismissedAt = time.Now().UTC(), false, time.Time{}
+	})
 }
 
 // downAlertKey is the problem of a tile whose deploy failed and left it with
