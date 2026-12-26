@@ -81,7 +81,7 @@ func TestMoveEventsOutliveASessionReadError(t *testing.T) {
 // A stream drawn with a right ends once the right is gone, though its route
 // still lets the viewer in. One that lost nothing stays.
 func TestWebStreamsEndWhenARightGoes(t *testing.T) {
-	checkOften(t)
+	checkEvery(t, time.Hour) // only SetRole's signal may end the streams below
 	s := webtest.New(t)
 	ctx := context.Background()
 	pg, err := s.Orch.CreateOperatedTile(ctx, service.Tile{EnvironmentID: s.Tile.Env, Name: "pg"}, "postgres", 0)
@@ -128,6 +128,7 @@ func TestWebStreamsEndWhenARightGoes(t *testing.T) {
 	}
 
 	// rows changed with no signal: the next check
+	checkOften(t)
 	open("viewer now", demotedSess, append(drawer, "/acme/-/events", "/acme/shop/-/events", "/acme/shop/dev/-/events")...)
 	open("admin no more", adminSess, drawer...)
 	_, kept := openStream(t, s, memberSess, "/acme/shop/dev/-/events")
@@ -156,9 +157,12 @@ func TestWebStreamsEndWhenARightGoes(t *testing.T) {
 }
 
 // checkOften makes streams opened after it look at their access again quickly.
-func checkOften(t *testing.T) {
+func checkOften(t *testing.T) { checkEvery(t, 200*time.Millisecond) }
+
+// checkEvery sets how often streams opened after it look at their access.
+func checkEvery(t *testing.T, d time.Duration) {
 	was := stream.CheckEvery
-	stream.CheckEvery = 200 * time.Millisecond
+	stream.CheckEvery = d
 	t.Cleanup(func() { stream.CheckEvery = was })
 }
 

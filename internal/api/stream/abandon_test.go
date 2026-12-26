@@ -17,7 +17,7 @@ func TestAbandonWhileStopping(t *testing.T) {
 	close(stopping)
 	defer func() { stopping = old }()
 	var reason string
-	p := &pump{cancelOpen: func() {}, s: &TermSession{
+	p := &pump{cancelOpen: func(error) {}, s: &TermSession{
 		Conn: nopPTY{}, Finish: func(r string) int { reason = r; return 0 },
 	}}
 	p.abandon(nil)

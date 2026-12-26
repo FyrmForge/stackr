@@ -64,13 +64,19 @@ func (o *Orchestrator) settleRestored(ctx context.Context) {
 	if err := o.store.Settings.Set(ctx, keyPruneHold, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		slog.Warn("restore: prune hold not set", "err", err)
 	}
-	js, err := o.jobRows.List(ctx, job.Running)
+	js, err := o.jobRows.List(ctx, job.Queued, job.Waiting, job.Running)
 	if err != nil {
 		slog.Warn("restore: panel backup job not settled", "err", err)
 		return
 	}
 	for _, j := range js {
-		if j.Kind != string(kindPanelBackup) {
+		// what the archive left queued would start apps on volumes not restored yet
+		if j.State != job.Running && j.Lane != job.System {
+			if err := o.jobRows.Finish(ctx, j, job.Cancelled, "queued before the panel was restored; run it again"); err != nil {
+				slog.Warn("restore: queued job not cancelled", "job", j.ID, "err", err)
+			}
+		}
+		if j.State != job.Running || j.Kind != string(kindPanelBackup) {
 			continue
 		}
 		if err := o.jobRows.Finish(ctx, j, job.Done, restoredNote); err != nil {

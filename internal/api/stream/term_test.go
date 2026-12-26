@@ -611,9 +611,11 @@ func TestTerminalEndsWhileOpening(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMemShell()
 			started := make(chan struct{})
+			var why error
 			r := openRig(t, func(ctx context.Context, _ TermOpen, out io.Writer) (*TermSession, error) {
 				close(started)
 				<-ctx.Done()
+				why = context.Cause(ctx)
 				if _, err := out.Write([]byte("late")); err == nil && tc.frame != "" {
 					time.Sleep(100 * time.Millisecond)
 				}
@@ -631,6 +633,9 @@ func TestTerminalEndsWhileOpening(t *testing.T) {
 			}
 			r.done(t)
 			wantFinish(t, m, tc.want)
+			if got := errors.Is(why, ErrStopped); got != (tc.want == "panel restart") {
+				t.Errorf("Open's ctx ended with %v", why)
+			}
 		})
 	}
 }

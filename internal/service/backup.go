@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"filippo.io/age"
 
@@ -609,7 +610,18 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	if err != nil {
 		return err
 	}
+	// a backup of half written data restores fine and is still half written
+	badSource, err := o.jobRows.HalfWrittenAt(ctx, p.SourceVolumeID, run.CreatedAt)
+	badTarget, terr := o.jobRows.HalfWrittenAt(ctx, v.ID, time.Now())
+	if err := errors.Join(err, terr); err != nil {
+		return err
+	}
+	if badSource {
+		_, _ = fmt.Fprintln(r.Log, "warning: this backup was taken while the volume was half written, so the volume stays marked")
+	}
 	return o.backup.Restore(ctx, fbackup.Restore{
+		TargetHalf:     badTarget,
+		SourceHalf:     badSource,
 		RunID:          p.RunID,
 		SourceVolumeID: p.SourceVolumeID,
 		Target:         sub,
@@ -624,6 +636,9 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			return r.Swap()
 		},
 		Half: func(half *bool) error {
+			if badSource && half != nil && !*half {
+				return nil // keep the mark
+			}
 			old := r.Job.Payload
 			r.Job.Payload = withHalfWritten(old, half)
 			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row

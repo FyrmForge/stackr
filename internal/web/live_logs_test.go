@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -302,8 +301,7 @@ func TestLogStreamHasIDs(t *testing.T) {
 // logs one.
 func TestLiveSocketsSplitLogs(t *testing.T) {
 	site := newLogSite(t)
-	srv := httptest.NewServer(site.Handler())
-	defer srv.Close()
+	srv := site.Listen(t)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

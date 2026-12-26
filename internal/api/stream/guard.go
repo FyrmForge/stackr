@@ -421,7 +421,7 @@ func (g *Guard) OnCut(f func(cause error)) {
 		defer g.hooking.Done()
 	}
 	g.mu.Unlock()
-	f(cause) // unlocked: f may ask the guard
+	_ = caught(func() error { f(cause); return nil }) // unlocked: f may ask the guard
 }
 
 // Go runs cleanup that release waits for, up to cleanupWait. Call it from an
@@ -445,7 +445,7 @@ func (g *Guard) cut(cause, last error) {
 		slog.Warn("stream cut: access could not be checked", "err", last)
 	}
 	for _, f := range hooks {
-		f(cause)
+		_ = caught(func() error { f(cause); return nil }) // a panic does not stop the rest
 	}
 }
 

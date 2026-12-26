@@ -132,7 +132,8 @@ type meshSvc struct {
 	specs  map[string]worker.MeshSpec
 
 	// ruled is per node the forced env subnets (no own rung) of its last good
-	// apply. A panel start has none: the gate asks for an apply first.
+	// apply, and is cleared by a failed one. A panel start has none: the gate
+	// asks for an apply first.
 	ruled map[string]map[string]bool
 	// heard is the last rotated key and heardBy when the rotation gate stops
 	// waiting to hear it (rotate.go).
@@ -401,6 +402,7 @@ func (m *meshSvc) push(ctx context.Context, in meshIn, specs map[string]worker.M
 		if err := cl.ApplyMesh(ctx, spec); err != nil {
 			m.mu.Lock()
 			delete(m.pushed, id)
+			delete(m.ruled, id) // the failed apply may have changed the rules
 			m.mu.Unlock()
 			errs = append(errs, fmt.Errorf("node %s: %w", in.nameOf(id), err))
 			continue

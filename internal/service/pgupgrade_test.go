@@ -1071,7 +1071,7 @@ func TestPGUpgradeQueuedBeforeAFailedRestoreChangesNothing(t *testing.T) {
 	queued := time.Now().Add(-time.Hour)
 	r.restored(t, u.sv, job.Failed, queued.Add(time.Minute))
 	err := r.orch.runPGUpgrade(ctx, &jobs.Run{Job: store.Job{CreatedAt: queued}, Log: io.Discard}, pgUpgradeJob{TileID: r.pg.ID, To: 18})
-	if err == nil || !strings.Contains(err.Error(), "failed after this was queued") {
+	if err == nil || !strings.Contains(err.Error(), "incomplete after this was queued") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
 	if steps := r.steps(); len(steps) != 0 {

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,22 +19,27 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-const failedSince = "The restore of a failed after this was queued. Check it, then start again."
+const failedSince = "A restore left the data of a incomplete after this was queued. Check it, then start again."
 
 const halfWritten = `{"half_written":true}`
 
 // restored writes a restore row of v that ran and ended in state at at, with
-// the volume left half written.
+// the volume left half written; a done one got its data in place.
 func (w *world) restored(t *testing.T, v store.Volume, state string, at time.Time) {
 	t.Helper()
+	mark := halfWritten
+	if state == job.Done {
+		mark = `{"half_written":false}`
+	}
 	must(t, w.st.Jobs.Create(context.Background(), store.Job{
-		ID: uuid.NewString(), Kind: string(kindRestore), State: state, Payload: halfWritten,
+		ID: uuid.NewString(), Kind: string(kindRestore), State: state, Payload: mark,
 		LockSet: store.StringList{"volume:" + v.ID}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
 	}))
 }
@@ -65,7 +72,7 @@ func TestDeployQueuedBehindAFailedRestoreStartsNothing(t *testing.T) {
 	if n := w.calls("Create"); n != 0 {
 		t.Errorf("containers created = %d, want none", n)
 	}
-	again, err := w.orch.Deploy(ctx, api.ID)
+	again, err := w.orch.Deploy(WithActor(ctx, "u1", ""), api.ID)
 	must(t, err)
 	if got := w.wait(t, again.ID); got.State != job.Done || w.calls("Create") == 0 {
 		t.Errorf("deploy by hand = %s %s, %d creates", got.State, got.Error, w.calls("Create"))
@@ -172,7 +179,7 @@ func TestPromoteThatMountsAFailedRestoreStartsNothing(t *testing.T) {
 	close(gate)
 	w.ended(t, first.ID)
 	got := w.ended(t, j.ID)
-	want := "The restore of c failed after this was queued. Check it, then start again."
+	want := "A restore left the data of c incomplete after this was queued. Check it, then start again."
 	if got.State != job.Failed || !strings.Contains(got.Error, want) {
 		t.Errorf("promote = %s %q", got.State, got.Error)
 	}
@@ -371,7 +378,7 @@ func TestGoodDataClearsAnOlderHalfWrittenRestore(t *testing.T) {
 	w, api, a, _, run := restoreWorld(t)
 	ctx := context.Background()
 	queued := time.Now().Add(-time.Hour)
-	w.restored(t, a, job.Failed, queued.Add(time.Minute))
+	w.restored(t, a, job.Failed, time.Now()) // after the run was taken
 	w.fake.Edit(func() { w.fake.Err = map[string]error{"Start": errors.New("daemon down")} })
 	first, err := w.orch.RestoreBackup(ctx, nil, run.ID, a.ID, a.ID)
 	must(t, err)
@@ -406,12 +413,13 @@ func TestRolledBackDumpKeepsAnOlderHalfWrittenVerdict(t *testing.T) {
 	}
 }
 
-// settled waits for a job and for what runs as it ends: both happen under the
-// runner's lock, which Cancel takes too.
+// settled waits for a restore job and for what runs as it ends.
 func (w *world) settled(t *testing.T, id string) Job {
 	t.Helper()
 	j := w.wait(t, id)
-	_ = w.orch.jobs.Cancel(context.Background(), id)
+	row, err := w.st.Jobs.Get(context.Background(), id)
+	must(t, err)
+	w.orch.restoreEnded(row) // again, now: the runner's own call may still be running
 	return j
 }
 
@@ -444,7 +452,17 @@ func TestHalfWrittenVolumeIsAProblemUntilAGoodRestore(t *testing.T) {
 	w, _, a, _, run := restoreWorld(t)
 	during := false
 	w.fake.OnUntar = func(string) { during = during || restoreProblem(t, w.orch, a) != nil }
-	w.failUnpack(t, run, a, "UntarVolume")
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"UntarVolume": errors.New("short archive")} })
+	first, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, a.ID, a.ID)
+	must(t, err)
+	w.wait(t, first.ID)
+	for range 100 { // the runner's own call, just after the row
+		if restoreProblem(t, w.orch, a) != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.fake.Edit(func() { w.fake.Err = nil })
 	if during {
 		t.Error("open while the first unpack still ran")
 	}
@@ -541,5 +559,182 @@ func TestRestoreCutOffByARestartIsAProblemAtBoot(t *testing.T) {
 	t.Cleanup(func() { _ = o.Close() })
 	if restoreProblem(t, o, a) == nil {
 		t.Error("no problem after the boot")
+	}
+}
+
+func (w *world) restoreFrom(t *testing.T, run store.BackupRun, v store.Volume, unpackFails bool) Job {
+	t.Helper()
+	if unpackFails {
+		w.fake.Edit(func() { w.fake.Err = map[string]error{"UntarVolume": errors.New("short archive")} })
+		defer w.fake.Edit(func() { w.fake.Err = nil })
+	}
+	j, err := w.orch.RestoreBackup(context.Background(), nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	return w.settled(t, j.ID)
+}
+
+// The run a second restore takes first holds half written data: it is not the
+// way back, and restoring it clears nothing.
+func TestBackupOfHalfWrittenDataClearsNothing(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	w.restoreFrom(t, run, a, true)
+	manual := w.archived(t, a)
+	second := w.restoreFrom(t, run, a, true)
+	runs, err := w.st.BackupRuns.ListByVolume(ctx, a.ID)
+	must(t, err)
+	var pre store.BackupRun
+	for _, r := range runs {
+		if r.Trigger == backup.PreRestore && r.CreatedAt.After(pre.CreatedAt) {
+			pre = r
+		}
+	}
+	if !strings.Contains(second.Error, "run "+run.ID) || strings.Contains(second.Error, pre.ID) {
+		t.Errorf("advice = %s; restored %s, pre-restore %s", second.Error, run.ID, pre.ID)
+	}
+	for name, bad := range map[string]store.BackupRun{"pre-restore": pre, "manual": manual} {
+		queued := time.Now()
+		if got := w.restoreFrom(t, bad, a, false); got.State != job.Done {
+			t.Fatalf("%s: restore = %s %s", name, got.State, got.Error)
+		}
+		if restoreProblem(t, w.orch, a) == nil {
+			t.Errorf("%s: the problem cleared", name)
+		}
+		if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err == nil {
+			t.Errorf("%s: a job queued before passed the gate", name)
+		}
+	}
+	queued := time.Now()
+	w.restoreFrom(t, run, a, false)
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("open after a good restore: %+v", p)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err != nil {
+		t.Errorf("gate = %v", err)
+	}
+	w.restoreFrom(t, w.archived(t, a), a, false)
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("a backup of good data left it open: %+v", p)
+	}
+}
+
+func TestWipeClearsAHalfWrittenVolume(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, run := restoreWorld(t)
+	ctx := context.Background()
+	queued := time.Now().Add(-time.Hour)
+	w.restoreFrom(t, run, a, true)
+	j, err := w.orch.WipeVolume(ctx, a.ID, true, false)
+	must(t, err)
+	if got := w.wait(t, j.ID); got.State != job.Done {
+		t.Fatalf("wipe = %s %s", got.State, got.Error)
+	}
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("open after a wipe: %+v", p)
+	}
+	if err := w.orch.runGateTile(withRanFirst(ctx, queued), api.ID); err != nil {
+		t.Errorf("gate = %v", err)
+	}
+}
+
+// Dismissed stays dismissed while nothing new was half written.
+func TestUntouchedFailureKeepsTheRestoreProblemDismissed(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, run := restoreWorld(t)
+	w.restoreFrom(t, run, a, true)
+	must(t, w.orch.DismissProblem(context.Background(), "restore."+a.ID))
+	w.failUnpack(t, run, a, "TarVolume")
+	if p := restoreProblem(t, w.orch, a); p != nil {
+		t.Errorf("back after a restore that wrote nothing: %+v", p)
+	}
+}
+
+// The restore a deploy waits for may be replaced by a newer one of the volume.
+func TestReplacedRebuildRestoreCountsTheNewerOne(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	row := func(state string, ago time.Duration) string {
+		at := time.Now().Add(-ago)
+		j := store.Job{
+			ID: uuid.NewString(), Kind: string(kindRestore), State: state, Payload: `{"target_volume_id":"` + a.ID + `"}`,
+			LockSet: store.StringList{"volume:" + a.ID}, CreatedAt: at, StartedAt: &at, FinishedAt: &at,
+		}
+		must(t, w.st.Jobs.Create(ctx, j))
+		return j.ID
+	}
+	replaced := row(job.Superseded, time.Hour)
+	if err := w.orch.restoresRefused(ctx, api.ID, []string{replaced}); err == nil {
+		t.Error("passed with no newer restore")
+	}
+	row(job.Done, time.Minute)
+	if err := w.orch.restoresRefused(ctx, api.ID, []string{replaced}); err != nil {
+		t.Errorf("refused although the newer restore ended done: %v", err)
+	}
+}
+
+// What a panel archive left queued must not run on the empty volumes before
+// they are restored.
+func TestQueuedJobsOfAPanelArchiveDoNotRun(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	old := time.Now().Add(-time.Hour)
+	lostVolume(t, w)
+	app := w.tile(t, "app", false)
+	queued := store.Job{
+		ID: uuid.NewString(), Kind: string(kindDeploy), State: job.Queued, LockSet: store.StringList{app.ID},
+		Payload: `{"tile_id":"` + app.ID + `"}`, CreatedAt: old,
+	}
+	must(t, w.st.Jobs.Create(ctx, queued))
+	must(t, w.orch.Close())
+	dir := w.orch.cfg.DataDir
+	must(t, os.WriteFile(filepath.Join(dir, installspec.RestoredMarker), nil, 0o600))
+	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
+		WithDocker(w.fake), WithVIP(vipStub{}),
+		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+	must(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	got, err := w.st.Jobs.Get(ctx, queued.ID)
+	must(t, err)
+	if got.State != job.Cancelled || got.StartedAt != nil {
+		t.Errorf("archived deploy = %s, started %v", got.State, got.StartedAt)
+	}
+}
+
+// A wipe leaves no half written data, but a backup taken before it still holds
+// some.
+func TestWipeKeepsWhatABackupTakenBeforeItHolds(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]bool{"taken before the wipe": true, "taken after the wipe": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, _, a, _, run := restoreWorld(t)
+			w.restoreFrom(t, run, a, true)
+			var taken store.BackupRun
+			if before {
+				taken = w.archived(t, a)
+			}
+			j, err := w.orch.WipeVolume(context.Background(), a.ID, true, false)
+			must(t, err)
+			if got := w.wait(t, j.ID); got.State != job.Done {
+				t.Fatalf("wipe = %s %s", got.State, got.Error)
+			}
+			if !before {
+				taken = w.archived(t, a)
+			}
+			if got := w.restoreFrom(t, taken, a, false); got.State != job.Done {
+				t.Fatalf("restore = %s %s", got.State, got.Error)
+			}
+			p := restoreProblem(t, w.orch, a)
+			want := "a in acme/shop/dev was restored from a backup of incomplete data. Restore an older backup before you start api."
+			switch {
+			case !before && p != nil:
+				t.Errorf("problem = %+v", p)
+			case before && (p == nil || p.Message != want):
+				t.Errorf("problem = %+v", p)
+			}
+		})
 	}
 }

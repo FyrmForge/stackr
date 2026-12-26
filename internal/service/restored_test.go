@@ -329,7 +329,7 @@ func TestRestoreFailedKeepsAppStopped(t *testing.T) {
 	if !failed() {
 		t.Error("the next failure is hidden by the dismiss")
 	}
-	byHand, err := w.orch.Deploy(ctx, app.ID)
+	byHand, err := w.orch.Deploy(WithActor(ctx, "u1", ""), app.ID)
 	must(t, err)
 	if err := w.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: byHand, Log: io.Discard}); err != nil && strings.Contains(err.Error(), "restore") {
 		t.Errorf("deploy by hand refused: %v", err)

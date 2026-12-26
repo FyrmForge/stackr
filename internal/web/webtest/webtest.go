@@ -136,6 +136,23 @@ func (s *Site) As(t *testing.T, session, method, path string, form url.Values) *
 // Handler is the site, for a request the helpers do not shape.
 func (s *Site) Handler() http.Handler { return s.h }
 
+// Listen serves the site on a real port. The end of the test waits for every
+// handler: the server does not wait for sockets, and a stream left running
+// reads the pace variables the next test sets.
+func (s *Site) Listen(t *testing.T) *httptest.Server {
+	var wg sync.WaitGroup
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wg.Add(1)
+		defer wg.Done()
+		s.h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		srv.Close()
+		wg.Wait()
+	})
+	return srv
+}
+
 func (s *Site) send(ctx context.Context, session, method, path string, form url.Values) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(form.Encode())).WithContext(ctx)
 	if form != nil {

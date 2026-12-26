@@ -6,6 +6,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -710,6 +711,19 @@ func (r *Runner) EnqueueExclusive(
 		return store.Job{}, err
 	}
 	paused := BlockedBy(j, pauses) != ""
+	var replaced []store.Job // the older jobs j takes the place of
+	for _, o := range older {
+		if paused && BlockedBy(o, pauses) == "" || !job.JobsOverlap(j, o) || !job.Supersedes(j, o) {
+			continue
+		}
+		if r.opt.Exact[kind] && (o.State == job.Running || !job.Supersedes(o, j)) {
+			continue
+		}
+		if a, ok := r.running[o.ID]; ok && !a.swapping || !ok && o.State != job.Running {
+			replaced = append(replaced, o)
+		}
+	}
+	j.Payload = keepRestores(j.Payload, replaced) // before the review reads it
 	if paused && r.opt.Review != nil {
 		review, err := r.captureDispatchReview(ctx, nil, j)
 		if err != nil {
@@ -720,32 +734,43 @@ func (r *Runner) EnqueueExclusive(
 	if err := r.jobs.Insert(ctx, j); err != nil {
 		return store.Job{}, err
 	}
-	for _, o := range older {
-		if paused && BlockedBy(o, pauses) == "" {
-			continue
-		}
-		if !job.JobsOverlap(j, o) || !job.Supersedes(j, o) {
-			continue
-		}
-		if r.opt.Exact[kind] && (o.State == job.Running || !job.Supersedes(o, j)) {
-			continue
-		}
+	for _, o := range replaced {
 		if a, ok := r.running[o.ID]; ok {
-			if !a.swapping {
-				a.superseded = true
-				a.cancel(ErrSuperseded)
-			}
+			a.superseded = true
+			a.cancel(ErrSuperseded)
 			continue
 		}
-		if o.State != job.Running {
-			if err := r.jobs.Finish(ctx, o, job.Superseded, ""); err != nil {
-				return j, err
-			}
-			r.ended(o)
+		if err := r.jobs.Finish(ctx, o, job.Superseded, ""); err != nil {
+			return j, err
 		}
+		r.ended(o)
 	}
 	r.poke()
 	return j, nil
+}
+
+// keepRestores adds to payload the restore jobs the replaced deploys waited
+// on ("restores"): the job that takes their place must not start without them.
+func keepRestores(payload string, replaced []store.Job) string {
+	type waits struct {
+		Restores []string `json:"restores"`
+	}
+	var old []string
+	for _, o := range replaced {
+		var w waits
+		_ = json.Unmarshal([]byte(o.Payload), &w)
+		old = append(old, w.Restores...)
+	}
+	var m map[string]any
+	var w waits
+	if len(old) == 0 || json.Unmarshal([]byte(payload), &m) != nil || json.Unmarshal([]byte(payload), &w) != nil {
+		return payload
+	}
+	ids := slices.Concat(w.Restores, old)
+	slices.Sort(ids)
+	m["restores"] = slices.Compact(ids)
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 // Skip records a job that never ran, finished at once as skipped with the
