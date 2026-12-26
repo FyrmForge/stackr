@@ -117,7 +117,14 @@ arrives, "after a drop" the state once the socket is back.
 - A network that swallows all frames after the connect takes over 3 minutes
   to fall back.
 - After a fallback the page stays on EventSource for an hour, also when the
-  network would allow WebSockets again.
+  network would allow WebSockets again. After that the next view it opens
+  tries the sockets; views already open stay on EventSource.
+- If event streams fail as well after a fallback, open views have nothing
+  else to try.
+- On a panel stop a terminal whose shell and browser both hang can outlast
+  the 6 second wait, so its last log line may be missing.
+- When a paste is too big to hold, the terminal says so only once the shell
+  is ready.
 - After a fallback over plain HTTP the browser's 6 connections per host are
   shared by all tabs: a third tab with live views can hang, as before the
   sockets. Over HTTP/2 this limit does not apply.

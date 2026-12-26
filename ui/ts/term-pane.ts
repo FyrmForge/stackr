@@ -52,6 +52,7 @@ class TermPane extends HTMLElement {
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.exit = null;
     const resize = (cols: number, rows: number): void => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "resize", cols, rows }));
     };
@@ -99,7 +100,7 @@ class TermPane extends HTMLElement {
   disconnectedCallback(): void {
     this.watch?.disconnect();
     this.watch = null;
-    if (this.ws) this.ws.onclose = null;
+    if (this.ws) this.ws.onclose = this.ws.onmessage = null;
     this.ws?.close();
     this.ws = null;
     this.term?.dispose();

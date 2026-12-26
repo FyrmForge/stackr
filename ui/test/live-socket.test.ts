@@ -477,9 +477,42 @@ test("five failed connects: native in place, no reload; the next page is native 
   assert.deepEqual([w.sockets.length, w.natives.length], [sockets, 3], "no connect is tried, logs included");
   w.now += 3600000;
   next.create(SRC);
-  assert.equal(w.sockets.length, sockets, "a verdict that expires changes nothing on an open page");
+  assert.equal(w.sockets.length, sockets + 1, "an hour later the open page tries the socket again");
+  assert.equal(w.natives[1].closed, false, "what it has open stays native");
   new Live(page(w), URL).create(SRC);
-  assert.equal(w.sockets.length, sockets + 1, "an hour later a new page tries the socket again");
+  assert.equal(w.sockets.length, sockets + 2, "and so does a new page");
+});
+
+test("the page that fell back uses sockets again after the hour, and can fall back again", async () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  await drops(w, 6);
+  live.moved();
+  assert.deepEqual([w.reloads, w.bars], [0, 0], "a page on event streams is not dead");
+  w.now += 3600000;
+  const s: any = live.create(SRC);
+  last(w).up();
+  last(w).frame(open(subs(last(w))[0].id));
+  assert.equal(s.readyState, 1, "the new stream is live on a socket");
+  assert.deepEqual([w.natives.length, w.natives[0].closed], [1, false]);
+  last(w).drop();
+  run(w, 4000);
+  await drops(w, 6);
+  assert.deepEqual([w.natives.length, w.reloads, w.bars], [2, 0, 0], "blocked again: native again");
+});
+
+test("a proxy that accepts, sends JSON of its own and drops still leads to the fallback", async () => {
+  const w = world();
+  new Live(page(w), URL).create(SRC);
+  for (let i = 0; i < 7; i++) {
+    last(w).up();
+    last(w).frame({ op: "ping" });
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.equal(w.natives.length, 1);
 });
 
 test("five failed connects while busy: no reload, native EventSources at once", async () => {

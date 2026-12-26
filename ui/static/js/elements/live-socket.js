@@ -5,6 +5,7 @@ const TOO_MANY_MS = 30000;
 const CONNECT_MS = 10000;
 const NATIVE_MS = 3600000;
 const MAX_500 = 5;
+const OPS = ["open", "event", "closed", "beat"];
 function backoff(o, env) {
     const ms = o.wait * (1 - 0.25 * env.random());
     o.wait = Math.min(o.wait * 2, 4000);
@@ -24,10 +25,10 @@ function stamped(env, key) {
 }
 function remembered(env, key) {
     try {
-        return Number(env.local.getItem(key)) > env.now();
+        return Number(env.local.getItem(key));
     }
     catch {
-        return false;
+        return 0;
     }
 }
 function call(fn, e) {
@@ -60,7 +61,8 @@ export class Live {
         const path = new URL(url, "http://local").pathname;
         const rides = this.env.liveWs() && WS_PATHS.some((p) => path.endsWith(p));
         const logs = path.endsWith(LOGS_PATH);
-        if (!rides || this.native || (logs && this.logsNative))
+        const now = this.env.now();
+        if (!rides || now < this.native || (logs && now < this.logsNative))
             return this.env.native(url);
         const c = logs ? (this.logs ??= new Conn(this, this.logsUrl, true)) : (this.conn ??= new Conn(this, this.socketUrl));
         const s = new LiveSource(c, url);
@@ -81,7 +83,7 @@ export class Live {
             return;
         this.asked = null;
         this.env.bar(false);
-        if ((this.conn?.stopped && !this.native) || (this.logs?.stopped && !this.logsNative))
+        if (this.conn?.stopped || this.logs?.stopped)
             this.askReload();
     }
     check() {
@@ -94,12 +96,13 @@ export class Live {
         this.env.reload();
     }
     fallback(conn) {
+        const until = this.env.now() + NATIVE_MS;
         if (conn.isLogs)
-            this.logsNative = true;
+            [this.logsNative, this.logs] = [until, null];
         else
-            this.native = true;
+            [this.native, this.conn] = [until, null];
         try {
-            this.env.local.setItem(conn.isLogs ? "live-native-logs" : "live-native", String(this.env.now() + NATIVE_MS));
+            this.env.local.setItem(conn.isLogs ? "live-native-logs" : "live-native", String(until));
         }
         catch {
         }
@@ -195,7 +198,7 @@ export class Conn {
         catch {
             return;
         }
-        if (typeof f?.op !== "string")
+        if (!OPS.includes(f?.op ?? ""))
             return;
         this.lastHeard = this.live.env.now();
         if (!this.heard) {
