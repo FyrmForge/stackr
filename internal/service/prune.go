@@ -39,11 +39,7 @@ func (o *Orchestrator) pruneOld(ctx context.Context) {
 		slog.Warn("prune: jobs not listed", "err", err)
 	} else if keep != nil { // nil: what to keep could not be read
 		for _, j := range js {
-			// ponytail: restores and refused deploys stay for good, a refusal reads them;
-			// they are pressed by hand. A stored verdict would replace this.
-			var p tileJob
-			_ = json.Unmarshal([]byte(j.Payload), &p)
-			if keep[j.ID] || j.Kind == string(kindRestore) || j.State != job.Done && len(p.Restores) > 0 {
+			if keep[j.ID] {
 				continue
 			}
 			if j.LogPath != "" {
