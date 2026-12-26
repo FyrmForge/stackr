@@ -64,6 +64,24 @@ type termExit struct {
 
 var openWait = 5 * time.Second // for the open frame; tests shorten it
 
+// SetupWait is how long a handler may take to open its shell; tests shorten it.
+var SetupWait = 15 * time.Second
+
+// Setup bounds what a handler does before Terminal: ctx ends after SetupWait,
+// when the client leaves, when access ends or when the panel stops. ready, once
+// the shell is there, lifts the first two; release must be deferred.
+func Setup(c *echo.Context, g *Guard) (ctx context.Context, ready func(), release func()) {
+	ctx, cancel := context.WithCancelCause(g.Context())
+	timer := time.AfterFunc(SetupWait, func() {
+		cancel(echo.NewHTTPError(http.StatusGatewayTimeout, "the shell did not start in time"))
+	})
+	watch := context.AfterFunc(c.Request().Context(), func() { cancel(context.Canceled) })
+	forget := register(func() { cancel(echo.NewHTTPError(http.StatusServiceUnavailable, "panel restart")) })
+	ready = func() { timer.Stop(); watch() }
+	release = func() { ready(); cancel(context.Canceled); forget() }
+	return ctx, ready, release
+}
+
 // lostWait is what the read side gets to report a shell's exit once a write
 // to it has failed.
 const lostWait = time.Second
@@ -187,6 +205,14 @@ func shut(s *TermSession, reason string) (code int) {
 func recovered() {
 	if r := recover(); r != nil {
 		slog.Error("stream: terminal panicked", "panic", r, "stack", string(debug.Stack()))
+	}
+}
+
+// caught is deferred where the pump calls the pty: a panic is a lost line.
+func (p *pump) caught() {
+	if r := recover(); r != nil {
+		slog.Error("stream: terminal panicked", "panic", r, "stack", string(debug.Stack()))
+		p.lose()
 	}
 }
 
@@ -418,6 +444,7 @@ func (p *pump) send(typ websocket.MessageType, b []byte) error {
 
 // output says the shell is ready and carries its bytes to the client.
 func (p *pump) output(s *TermSession) {
+	defer p.caught()
 	select { // a size asked for so far is applied right here
 	case <-p.sized:
 	default:
@@ -450,6 +477,7 @@ func (p *pump) output(s *TermSession) {
 }
 
 func (p *pump) resizes(s *TermSession) {
+	defer p.caught()
 	for {
 		select {
 		case <-p.sent:
@@ -497,6 +525,7 @@ func (p *pump) unheard() {
 // input carries the client's keys and resizes to the shell. It reads until
 // the connection ends, so the close handshake is answered.
 func (p *pump) input(first chan<- *TermOpen) {
+	defer p.caught()
 	deaf := false // a write failed: more keys would run a broken command
 	for {
 		typ, b, err := p.ws.Read(p.io)

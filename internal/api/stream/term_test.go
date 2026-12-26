@@ -847,6 +847,58 @@ func TestTerminalCallbackPanics(t *testing.T) {
 	})
 }
 
+// panicConn is a pty whose reads or writes panic.
+type panicConn struct {
+	io.ReadWriteCloser
+	read, write bool
+}
+
+func (p panicConn) Read(b []byte) (int, error) {
+	if p.read {
+		panic("read")
+	}
+	return p.ReadWriteCloser.Read(b)
+}
+
+func (p panicConn) Write(b []byte) (int, error) {
+	if p.write {
+		panic("write")
+	}
+	return p.ReadWriteCloser.Write(b)
+}
+
+// A panic in the pump's Read, Write or Resize is a lost line, not a crash of
+// the panel.
+func TestTerminalPanicLosesLine(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		read, write, resize bool
+	}{
+		{"read", true, false, false},
+		{"write", false, true, false},
+		{"resize", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMemShell()
+			m.Conn = panicConn{ReadWriteCloser: m.Conn, read: tc.read, write: tc.write}
+			if tc.resize {
+				m.Resize = func(uint, uint) error { panic("resize") }
+			}
+			r := newTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession} })
+			ws := r.dial(t)
+			if tc.resize {
+				send(t, ws, websocket.MessageText, `{"type":"resize","cols":80,"rows":24}`)
+			}
+			if tc.write {
+				send(t, ws, websocket.MessageBinary, "x")
+			}
+			wantEnd(t, drain(t, ws), 7, "line lost", websocket.StatusInternalError, "line lost")
+			r.done(t)
+			wantFinish(t, m, "line lost")
+		})
+	}
+}
+
 // faultyConn is a pty whose writes or whose end go wrong.
 type faultyConn struct {
 	io.ReadWriteCloser
@@ -1070,4 +1122,38 @@ func TestTerminalDeafUnderFlood(t *testing.T) {
 	}
 	r.done(t)
 	wantFinish(t, m, "line lost")
+}
+
+// A handler's ctx from Setup ends when the panel stops, with the cause a 503.
+func TestSetupEndsOnStop(t *testing.T) {
+	cred := newCred()
+	cause := make(chan error, 1)
+	e := echo.New()
+	e.GET("/setup", func(c *echo.Context) error {
+		SetRights(c, cred.rights(""))
+		g, release, err := Open(c)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx, _, done := Setup(c, g)
+		defer done()
+		<-ctx.Done()
+		cause <- context.Cause(ctx)
+		return nil
+	})
+	srv := httptest.NewServer(e)
+	defer srv.Close()
+	go func() { _, _ = http.Get(srv.URL + "/setup") }()
+	time.Sleep(100 * time.Millisecond)
+	cancelSockets()
+	select {
+	case err := <-cause:
+		var he *echo.HTTPError
+		if !errors.As(err, &he) || he.Code != http.StatusServiceUnavailable {
+			t.Errorf("cause = %v, want a 503", err)
+		}
+	case <-time.After(bound):
+		t.Fatal("the setup ctx did not end on stop")
+	}
 }

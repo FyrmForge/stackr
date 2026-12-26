@@ -292,11 +292,18 @@ func (h *H) Terminal() Endpoint {
 			return err
 		}
 		defer release()
-		conn, resize, finish, err := h.Orch.Shell(g.Context(),
+		ctx, ready, done := stream.Setup(c, g)
+		defer done()
+		conn, resize, finish, err := h.Orch.Shell(ctx,
 			who(c), tileID(c), c.QueryParam("container"), c.QueryParam("shell"))
 		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(context.Cause(ctx), &he) {
+				err = he
+			}
 			return cmp.Or(g.Refused(), err)
 		}
+		ready()
 		return stream.Terminal(c, stream.TermOptions{
 			Session: &stream.TermSession{Conn: conn, Resize: resize, Finish: finish},
 		})

@@ -350,9 +350,8 @@ func (d *Client) ExecTTY(
 			_, _ = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
 		}
 	}
-	// shorter than the pump's wait after a failed write
-	ended := func() bool {
-		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+	ended := func(limit time.Duration) bool { // the exec is over, within limit
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), limit)
 		defer stop()
 		for {
 			insp, err := d.cli.ContainerExecInspect(ctx, execID.ID)
@@ -375,17 +374,28 @@ type ttyConn struct {
 	io.Reader
 	conn  io.WriteCloser
 	hup   func()
-	ended func() bool // the exec is over
+	ended func(limit time.Duration) bool
 	once  sync.Once
 	err   error // Close's
 }
 
 // Read gives io.EOF for a shell that has ended however the line said so (the
-// daemon resets one it closes with keys unread): any other error is a lost line.
+// daemon resets one it closes with keys unread). A line lost while it runs is
+// io.ErrUnexpectedEOF after a plain EOF, else the error as it is.
 func (t *ttyConn) Read(b []byte) (int, error) {
 	n, err := t.Reader.Read(b)
-	if err != nil && err != io.EOF && !errors.Is(err, net.ErrClosed) && t.ended() {
-		err = io.EOF
+	if err == nil || errors.Is(err, net.ErrClosed) {
+		return n, err
+	}
+	limit := 500 * time.Millisecond // a reset: as before
+	if err == io.EOF {
+		limit = 2 * time.Second // a real exit may be marked late
+	}
+	if t.ended(limit) {
+		return n, io.EOF
+	}
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
 	}
 	return n, err
 }
