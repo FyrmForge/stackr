@@ -677,9 +677,7 @@ func (s *Server) replayState(ctx context.Context) error {
 	defer s.mu.Unlock()
 	// The hold goes in before anything that can fail or take long.
 	ms, meshErr := s.savedMesh()
-	if ms == nil || !s.routed(ctx, ms) { // a restart with the rules routing holds nothing
-		s.putHold(ctx, ms)
-	}
+	s.putHold(ctx, ms)
 	var st State
 	b, err := os.ReadFile(s.statePath())
 	if err == nil {

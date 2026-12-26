@@ -110,7 +110,7 @@ type meshState struct {
 	// dirty are the links and serves built or torn down since applied, by
 	// iface, the newest entry of each.
 	dirty map[string]interface{ Down() []exits.Step }
-	reMu    sync.Mutex
+	reMu  sync.Mutex
 	// fence is the applied exits.Fence; zero = none.
 	fence exits.Fence
 	// legacyGone is set once the pre-stackr0 wg0 was checked for.
@@ -486,46 +486,6 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	return nil
 }
 
-// routed reports that the kernel still has both ip rules of every ladder
-// source of spec. A ladder that may use the own line has none while it does,
-// and nothing to leak.
-// Anything unclear is false.
-func (s *Server) routed(ctx context.Context, spec *MeshSpec) bool {
-	if s.cfg.Runner == nil || len(spec.Ladders) == 0 {
-		return false // the hold itself is then a no-op, or cannot run
-	}
-	out, err := s.cfg.Runner.Run(ctx, nil, "ip", "rule", "show")
-	if err != nil {
-		return false
-	}
-	have := map[string]bool{}
-	for _, l := range strings.Split(string(out), "\n") {
-		have[strings.Join(strings.Fields(l), " ")] = true
-	}
-	for _, l := range spec.Ladders {
-		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
-			continue
-		}
-		for i, src := range l.Subject.Sources {
-			p, err := netip.ParsePrefix(src)
-			if err != nil {
-				return false
-			}
-			pref := l.Subject.PrefBase + 2*i
-			if !have[fmt.Sprintf("%d: from %s lookup main suppress_prefixlength 0", pref, p.Masked())] {
-				return false
-			}
-			second := fmt.Sprintf("%d: from %s ", pref+1, p.Masked())
-			if !have[second+"blackhole"] && !slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool {
-				return have[second+"lookup "+strconv.Itoa(r.Table)]
-			}) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // putHold puts the boot hold in again, for a boot unit that failed. A failure
 // is logged only: stopping here would leave the exits unset.
 func (s *Server) putHold(ctx context.Context, spec *MeshSpec) {
@@ -753,11 +713,9 @@ func (s *Server) ReplayMesh() error {
 	if err != nil || ms == nil {
 		return err
 	}
-	// After a restart the last run's rules still route; after a reboot whose
-	// boot unit failed, hold until the next ApplyMesh.
-	if !s.routed(s.ctx, ms) {
-		s.putHold(s.ctx, ms)
-	}
+	// Always, until the next ApplyMesh: rules left by the last run do not prove
+	// their table still has its route.
+	s.putHold(s.ctx, ms)
 	return s.meshNet(*ms)
 }
 
