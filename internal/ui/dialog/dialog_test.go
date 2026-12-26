@@ -83,3 +83,17 @@ func TestCreateTilePostsFilesWithoutScripts(t *testing.T) {
 		}
 	}
 }
+
+// Without scripts the browser sends the stack dialog as a GET, which would
+// put the repository in the URL: the config step's GET leaves it out.
+func TestCreateStackPostsWithoutScripts(t *testing.T) {
+	var b strings.Builder
+	if err := CreateStack(CreateStackView{Action: "/stacks"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{` method="post"`, ` action="/stacks"`, ` hx-params="not repo"`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

@@ -517,7 +517,8 @@ templ serverNext(next string, done bool, without string) {
 // ServerFile is the file branch: bind the repo, then read the plan.
 templ ServerFile(v ServerFileView) {
 	@shell(v.Frame) {
-		<form novalidate hx-post={ v.Base + "/bind" } class="space-y-4">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate method="post" action={ templ.SafeURL(v.Base + "/bind") } hx-post={ v.Base + "/bind" } class="space-y-4">
 			@formError(v.Base + "/bind")
 			<div>
 				<label class="label" for="srv-conn">Connector</label>

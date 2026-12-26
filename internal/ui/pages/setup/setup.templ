@@ -428,7 +428,8 @@ templ ConfigBody(v GitView) {
 			@nav(v.Base+"/config", "I installed it, check again")
 			@switchTo(v.Base, "ui", "Fill it in here instead")
 		} else {
-			<form novalidate hx-post={ v.Base + "/config" } class="space-y-5">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form novalidate method="post" action={ templ.SafeURL(v.Base + "/config") } hx-post={ v.Base + "/config" } class="space-y-5">
 				<div>
 					<label class="label" for="setup-conn">Connector</label>
 					<select id="setup-conn" name="connector_id" class="input">
