@@ -69,7 +69,8 @@ Each step says what to do, then what you should see.
 
 ## Results
 
-Walked 25-12 on a fake Docker host. "Live" is a change made elsewhere that
+Walked 25-12 on a fake Docker host and 26-12 on a test VM with real Docker,
+Caddy with TLS and a worker node. "Live" is a change made elsewhere that
 arrives, "after a drop" the state once the socket is back.
 
 | Screen | Live | After a drop | Note |
@@ -83,11 +84,13 @@ arrives, "after a drop" the state once the socket is back.
 | App drawer | yes | yes | own Stop and Start too |
 | Database drawer | yes | yes | |
 | Job status | yes | yes | |
-| Logs | yes | yes | no line lost or doubled over 20 s offline |
-| Terminal | yes | starts anew | fake shell only |
-| Slice drawer | not seen | not seen | subscribes; the fake host has no extensions |
-| Metrics | not seen | not seen | subscribes; the fake host has no points |
-| Tailscale, outside connector, move progress | not seen | not seen | cannot be produced on the fake host |
+| Logs | yes | yes | with Follow off no line lost or doubled over 20 and 60 s offline, see the limits |
+| Terminal | yes | starts anew | real shells on the controller and a worker |
+| Slice drawer | yes | not tried | |
+| Metrics | yes | not tried | |
+| Outside connector | yes | not tried | |
+| Move progress | yes | yes | no Postgres move |
+| Tailscale | setup and errors | not tried | the test VM cannot join a tailnet |
 
 ## Known limits
 
@@ -97,10 +100,17 @@ arrives, "after a drop" the state once the socket is back.
   row.
 - A line can be missing when the connection drops while normal and error
   output arrive out of order.
+- With Follow on and no search typed, an app's drawer draws itself again after
+  a drop, as before the sockets: an open log starts anew with its last 200
+  lines, without a row that says so.
+- A deploy that changes a route drops every socket: live views are back
+  within about 1.5 s, but an open terminal of any app ends with
+  "[disconnected]", as before the sockets.
 - With `STACKR_LIVE=sse` a busy log can freeze its tab.
 - A tab that falls back to EventSource keeps only the last 200 lines of an
   open log.
-- From about 20,000 lines a second an open log runs 6 to 10 seconds behind.
+- From about 20,000 lines a second an open log runs 6 to 10 seconds behind,
+  at 45,000 up to 37 seconds.
 - A user's 41st live connection is refused without a message. The tab
   shows what it loaded and tries again every 30 seconds.
 - A canvas update over 8 MiB, about 3,600 apps in one environment, is refused:
