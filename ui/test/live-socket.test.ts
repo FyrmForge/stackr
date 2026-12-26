@@ -66,7 +66,8 @@ function world() {
     natives: [] as FakeNative[],
     timers: [] as { id: number; at: number; f: () => void }[],
     delays: [] as number[],
-    store: new Map<string, string>(),
+    store: new Map<string, string>(), // sessionStorage
+    local: new Map<string, string>(), // localStorage
     now: 0,
     seq: 0,
     reloads: 0,
@@ -106,6 +107,10 @@ function page(w: World, path = "/acme/x") {
     store: {
       getItem: (k: string) => w.store.get(k) ?? null,
       setItem: (k: string, v: string) => void w.store.set(k, v),
+    },
+    local: {
+      getItem: (k: string) => w.local.get(k) ?? null,
+      setItem: (k: string, v: string) => void w.local.set(k, v),
     },
     now: () => w.now,
     path,
@@ -236,7 +241,7 @@ test("closed 429 before any open: backs off 0.5, 1, 2, 4, 4 s, for ever", () => 
     s.frame(closed(i + 1, 429));
     run(w, 4000);
   }
-  assert.deepEqual(w.delays.slice(1), [500, 1000, 2000, 4000, 4000], "the first delay is the idle check the open armed");
+  assert.deepEqual(w.delays.filter((d) => d < 10000), [500, 1000, 2000, 4000, 4000]);
   assert.equal(w.reloads, 0);
 });
 
@@ -448,52 +453,83 @@ test("open, then closed 0 at once, again and again: the backoff reaches 4 s", ()
   }
 });
 
-test("five failed connects: one reload; the next page gives native EventSources, existing ones too", async () => {
+// the reload this test used to expect is gone: the fallback happens in place and is remembered
+test("five failed connects: native in place, no reload; the next page is native at once, for an hour", async () => {
   const w = world();
-  const first = new Live(page(w), URL);
-  first.create(SRC);
-  for (let i = 0; i < 6; i++) {
-    last(w).drop();
-    await tick();
-    run(w, 4000);
-  }
-  assert.equal(w.reloads, 1);
-  assert.equal(w.natives.length, 0);
-
-  const next = new Live(page(w), URL);
-  const src: any = next.create(SRC);
+  const first: any = new Live(page(w), URL).create(SRC);
   let opens = 0;
   const got: string[] = [];
-  src.onopen = () => opens++;
-  src.addEventListener("graph", (e: any) => got.push(e.data));
-  for (let i = 0; i < 6; i++) {
-    last(w).drop();
-    await tick();
-    run(w, 4000);
-  }
-  assert.equal(w.reloads, 1, "no second reload");
-  assert.equal(w.natives.length, 1, "the existing stream became native");
+  first.onopen = () => opens++;
+  first.addEventListener("graph", (e: any) => got.push(e.data));
+  await drops(w, 6);
+  assert.deepEqual([w.reloads, w.bars, w.natives.length], [0, 0, 1], "the existing stream became native");
   const n = w.natives[0];
   n.onopen({});
   n.emit("graph", "forwarded");
-  assert.equal(opens, 1);
-  assert.deepEqual(got, ["forwarded"]);
-  assert.equal(src.readyState, 0);
-  next.create("/acme/-/events");
-  assert.equal(w.natives.length, 2, "streams created later are native too");
+  assert.deepEqual([opens, got, first.readyState], [1, ["forwarded"], 0]);
+  first.close();
+  assert.deepEqual([n.closed, first.readyState], [true, 2], "close and readyState are the EventSource's");
+
+  const sockets = w.sockets.length;
+  const next = new Live(page(w), URL);
+  next.create(SRC);
+  next.create(LOG);
+  assert.deepEqual([w.sockets.length, w.natives.length], [sockets, 3], "no connect is tried, logs included");
+  w.now += 3600000;
+  next.create(SRC);
+  assert.equal(w.sockets.length, sockets, "a verdict that expires changes nothing on an open page");
+  new Live(page(w), URL).create(SRC);
+  assert.equal(w.sockets.length, sockets + 1, "an hour later a new page tries the socket again");
 });
 
 test("five failed connects while busy: no reload, native EventSources at once", async () => {
   const w = world();
   w.busy = true;
-  const live = new Live(page(w), URL);
-  live.create(SRC);
-  for (let i = 0; i < 6; i++) {
-    last(w).drop();
-    await tick();
-    run(w, 4000);
-  }
+  new Live(page(w), URL).create(SRC);
+  await drops(w, 6);
   assert.deepEqual([w.reloads, w.natives.length], [0, 1]);
+});
+
+test("a remembered logs fallback leaves the ui socket alone", async () => {
+  const w = world();
+  new Live(page(w), URL).create(LOG);
+  await drops(w, 6);
+  const sockets = w.sockets.length;
+  const next = new Live(page(w), URL);
+  next.create(LOG);
+  assert.deepEqual([w.sockets.length, w.natives.length], [sockets, 2]);
+  next.create(SRC);
+  assert.equal(w.sockets.length, sockets + 1);
+});
+
+test("storage that throws: the fallback still happens, nothing is remembered", async () => {
+  const w = world();
+  const broken = () => {
+    throw new Error("denied");
+  };
+  const env = () => ({ ...page(w), local: { getItem: broken, setItem: broken } });
+  new Live(env(), URL).create(SRC);
+  await drops(w, 6);
+  assert.equal(w.natives.length, 1);
+  const sockets = w.sockets.length;
+  new Live(env(), URL).create(SRC);
+  assert.equal(w.sockets.length, sockets + 1);
+});
+
+test("after a ui fallback another page path asks for no reload and no bar", async () => {
+  const w = world();
+  w.busy = true;
+  const live = new Live(page(w), URL);
+  live.create(LOG);
+  last(w).drop(1008);
+  live.create(SRC);
+  await drops(w, 6);
+  assert.equal(w.natives.length, 1);
+  w.busy = false;
+  (live.env as { path: string }).path = "/acme/y";
+  live.logs = null;
+  live.moved();
+  assert.deepEqual([w.reloads, w.bars, w.unbars], [0, 1, 1]);
 });
 
 // five failures in a row, each followed by the clock moving on, as a panel that stays down
@@ -603,20 +639,43 @@ test("a panel check answered after the socket opened is ignored", async () => {
   w.answer = "hold";
   await fiveDown(w, new Live(page(w), URL));
   last(w).up();
+  last(w).frame(open(1));
   w.holds[0](true);
   await tick();
+  w.answer = true;
+  await drops(w, 6); // five failures again, and one yes
   assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
 });
 
-test("a panel check answered for an older socket is ignored", async () => {
+test("a panel check answered after a further failed connect counts as the first yes", async () => {
   const w = world();
   w.answer = "hold";
   await fiveDown(w, new Live(page(w), URL));
-  last(w).drop();
-  await tick();
+  await drops(w, 1);
   w.holds[0](true);
   await tick();
-  assert.deepEqual([w.reloads, w.natives.length], [0, 0]);
+  assert.equal(w.natives.length, 0, "one yes is not enough");
+  await drops(w, 1);
+  assert.equal(w.holds.length, 2);
+  w.holds[1](true);
+  await tick();
+  assert.equal(w.natives.length, 1, "the next yes falls back");
+});
+
+test("a panel check answered after a socket worked and dropped again counts for nothing", async () => {
+  const w = world();
+  w.answer = "hold";
+  await fiveDown(w, new Live(page(w), URL));
+  last(w).up();
+  last(w).frame(open(1));
+  await drops(w, 1);
+  w.holds[0](true);
+  await tick();
+  w.answer = true;
+  await drops(w, 5);
+  assert.deepEqual([w.reloads, w.natives.length], [0, 0], "the next yes is the first one");
+  await drops(w, 1);
+  assert.equal(w.natives.length, 1);
 });
 
 test("a panel check answered after stop is ignored", async () => {
@@ -665,7 +724,7 @@ test("onerror of the first stream closes the second: the second hears nothing an
   assert.equal(bErrors, 0);
 });
 
-test("a proxy that accepts and drops at once: the reconnect keeps backing off", () => {
+test("a proxy that accepts and drops at once: the reconnect backs off, then native", async () => {
   const w = world();
   const live = new Live(page(w), URL);
   live.create(SRC);
@@ -680,6 +739,48 @@ test("a proxy that accepts and drops at once: the reconnect keeps backing off", 
   assert.equal(w.sockets.length, 2, "1 s wait, not the 0.5 s of a reset");
   run(w, 1);
   assert.equal(w.sockets.length, 3);
+  // two drops so far; four more, each accepted first
+  for (let i = 0; i < 4; i++) {
+    assert.equal(w.natives.length, 0, `not yet after ${i + 2} drops`);
+    last(w).up();
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.deepEqual([w.natives.length, w.reloads], [1, 0]);
+});
+
+test("a frame that is no JSON with a string op does not make a connect count as working", async () => {
+  const w = world();
+  new Live(page(w), URL).create(SRC);
+  for (let i = 0; i < 6; i++) {
+    last(w).up();
+    last(w).onmessage({ data: ["<html>", "null", "{}", '{"op":1}'][i % 4] });
+    last(w).drop();
+    await tick();
+    run(w, 4000);
+  }
+  assert.equal(w.natives.length, 1);
+});
+
+test("4429 after the upgrade: no failure, retry in 30 s", async () => {
+  const w = world();
+  new Live(page(w), URL).create(SRC);
+  for (let i = 0; i < 8; i++) {
+    last(w).up();
+    last(w).drop(4429);
+    await tick();
+    run(w, 30000);
+  }
+  assert.deepEqual([w.natives.length, w.asks, w.sockets.length], [0, 0, 9]);
+});
+
+test("a panel restart: sockets worked, then failed connects while health says no, no fallback", async () => {
+  const w = world();
+  opened(w);
+  w.answer = false;
+  await drops(w, 20);
+  assert.deepEqual([w.reloads, w.bars, w.natives.length], [0, 0, 0]);
 });
 
 test("the first message of a connection resets the reconnect backoff", () => {
@@ -778,14 +879,14 @@ test("a stream made inside an onerror handler does not open a second socket", ()
   assert.equal(w.sockets.length, 2, "the dropped socket and one new one");
 });
 
-test("open, one event, then closed 500, again and again: the backoff reaches 4 s", () => {
+test("open, one event, then closed 503, again and again: the backoff reaches 4 s", () => {
   const w = world();
   const { s } = opened(w);
   for (const wait of [500, 1000, 2000, 4000, 4000]) {
     const id = subs(s).length;
     s.frame(open(id));
     s.frame(ev(id, "graph", "x"));
-    s.frame(closed(id, 500));
+    s.frame(closed(id, 503));
     const before = subs(s).length;
     run(w, wait - 1);
     assert.equal(subs(s).length, before, `no resubscribe before ${wait} ms`);
@@ -998,7 +1099,7 @@ test("close 4429 (too many live sockets): no reload, no fallback, retries every 
     run(w, 30000);
   }
   assert.deepEqual([w.reloads, w.natives.length, w.asks], [0, 0, 0]);
-  assert.deepEqual(w.delays, Array(8).fill(30000));
+  assert.deepEqual(w.delays.filter((d) => d !== 10000), Array(8).fill(30000), "10000 is the connect deadline");
   last(w).up();
   last(w).frame(open(1));
   assert.equal(src.readyState, 1);
@@ -1051,4 +1152,132 @@ test("online or a visible tab after a sleep: a socket quiet for 40 s is reconnec
   w.now += 60000; // the timers did not run while the laptop slept
   live.check();
   assert.equal(w.sockets.length, 2);
+});
+
+test("a connect still pending after 10 s is closed and counts as failed", async () => {
+  const w = world();
+  const src: any = new Live(page(w), URL).create(SRC);
+  let errors = 0;
+  src.onerror = () => errors++;
+  run(w, 9999);
+  assert.equal(w.sockets[0].closed, false);
+  run(w, 1);
+  assert.deepEqual([w.sockets[0].closed, errors], [true, 1]);
+  run(w, 500);
+  assert.equal(w.sockets.length, 2);
+  for (let i = 0; i < 5; i++) {
+    run(w, 14000);
+    await tick();
+  }
+  assert.equal(w.natives.length, 1, "hanging handshakes reach the fallback");
+});
+
+test("after a wake a handshake pending longer than the deadline is given up at once", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  live.create(SRC);
+  w.now += 60000; // the timers did not run while the laptop slept
+  live.check();
+  assert.equal(w.sockets[0].closed, true);
+  run(w, 500);
+  assert.equal(w.sockets.length, 2);
+});
+
+test("park, login and resume leave no connect deadline behind", () => {
+  const w = world();
+  const live = new Live(page(w), URL);
+  const src: any = live.create(LOG);
+  src.close();
+  run(w, 5000); // parked while still connecting
+  assert.equal(w.timers.length, 0);
+  live.create(SRC);
+  live.resume();
+  assert.equal(w.timers.length, 1, "the new socket's deadline only");
+  live.login();
+  assert.equal(w.timers.length, 0);
+});
+
+test("a throwing listener, onopen or onerror stops neither the others nor the reconnect", (t) => {
+  const reported = t.mock.method(console, "error", () => {});
+  const boom = () => {
+    throw new Error("boom");
+  };
+  const w = world();
+  const live = new Live(page(w), URL);
+  const a: any = live.create("/a/-/events");
+  const b: any = live.create("/b/-/events");
+  let got = 0;
+  let errors = 0;
+  a.onopen = boom;
+  a.onerror = boom;
+  a.addEventListener("graph", boom);
+  a.addEventListener("graph", () => got++);
+  b.onerror = () => errors++;
+  w.sockets[0].up();
+  w.sockets[0].frame(open(1));
+  w.sockets[0].frame(ev(1, "graph", "x"));
+  w.sockets[0].drop();
+  assert.deepEqual([got, errors, reported.mock.callCount()], [1, 1, 3]);
+  run(w, 500);
+  assert.equal(w.sockets.length, 2);
+});
+
+test("reset forgets the last id: a reconnect before the first new row sends no cursor", () => {
+  const w = world();
+  const src: any = new Live(page(w), URL).create(LOG);
+  src.addEventListener("line", () => {});
+  src.addEventListener("reset", () => {});
+  last(w).up();
+  last(w).frame(open(1, "logs"));
+  last(w).frame(logLine(1, "a", { last: "c1|5|1" }));
+  last(w).frame({ op: "event", id: 1, kind: "logs", event: "reset", data: "null" });
+  last(w).drop();
+  run(w, 500);
+  last(w).up();
+  assert.equal("last" in subs(last(w))[0], false);
+});
+
+// the server closes the view with 500 each time: the frame is over its limit
+function tooBig(w: World, s: FakeWS, n: number) {
+  for (let i = 0; i < n; i++) {
+    const id = subs(s).at(-1).id;
+    s.frame(open(id));
+    s.frame(closed(id, 500));
+    run(w, 4000);
+  }
+}
+
+test("five closes with 500 in a row: the view halts and the bar shows, no reload", () => {
+  const w = world();
+  const { src, s } = opened(w);
+  let errors = 0;
+  src.onerror = () => errors++;
+  tooBig(w, s, 4);
+  assert.equal(w.bars, 0);
+  tooBig(w, s, 1);
+  assert.deepEqual([w.bars, w.reloads, errors, src.readyState], [1, 0, 5, 0]);
+  const n = subs(s).length;
+  run(w, 30000);
+  assert.equal(subs(s).length, n, "no more retries");
+  assert.equal(w.store.size, 0, "no reload stamp");
+});
+
+test("the 500 count: a healthy second or another status resets it, a new socket does not", () => {
+  const w = world();
+  const { s } = opened(w);
+  tooBig(w, s, 4);
+  s.frame(open(subs(s).at(-1).id));
+  run(w, 1000);
+  s.frame(closed(subs(s).at(-1).id, 500));
+  run(w, 4000);
+  tooBig(w, s, 3);
+  s.frame(closed(subs(s).at(-1).id, 503));
+  run(w, 4000);
+  tooBig(w, s, 4);
+  assert.equal(w.bars, 0);
+  s.drop();
+  run(w, 4000);
+  last(w).up();
+  tooBig(w, last(w), 1);
+  assert.equal(w.bars, 1);
 });

@@ -26,12 +26,15 @@ export interface Native {
   close(): void;
 }
 
+type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void };
+
 export type Env = {
   WS: new (url: string) => Sock;
   setTimeout: (f: () => void, ms: number) => unknown;
   clearTimeout: (t: unknown) => void;
   random: () => number;
-  store: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+  store: Store; // this tab: the reload stamp
+  local: Store; // every tab: the fallback verdicts
   now: () => number;
   path: string;
   reload: () => void;
@@ -49,6 +52,12 @@ const IDLE_MS = 40000;
 // the panel has too many live sockets for this user: retry slowly, never fall back
 const TOO_MANY = 4429;
 const TOO_MANY_MS = 30000;
+// a handshake still pending after this is given up
+const CONNECT_MS = 10000;
+// how long a fallback to EventSource is remembered
+const NATIVE_MS = 3600000;
+// a view closed with 500 this often in a row is over the server's frame limit
+const MAX_500 = 5;
 
 type Frame = {
   op?: string;
@@ -80,6 +89,24 @@ function stamped(env: Env, key: string): boolean {
   }
 }
 
+// storage that throws means not remembered, never an error
+function remembered(env: Env, key: string): boolean {
+  try {
+    return Number(env.local.getItem(key)) > env.now();
+  } catch {
+    return false;
+  }
+}
+
+// a page's own callback that throws must not stop the others, nor the reconnect
+function call<T>(fn: ((e: T) => void) | null, e: T): void {
+  try {
+    fn?.(e);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 // Log views have their own socket, so a flood of lines never queues behind the page's state.
 const LOGS_PATH = "/logs/stream";
 const LINGER_MS = 5000;
@@ -92,13 +119,16 @@ export class Live {
   conn: Conn | null = null;
   logs: Conn | null = null;
   asked: string | null = null; // the path a reload or the bar was asked for: it asks nothing more of that sort
-  native = false; // the ui socket gave up: real EventSources from now on
-  logsNative = false; // the logs socket gave up: log views are real EventSources from now on
+  native: boolean; // the ui socket gave up: real EventSources from now on
+  logsNative: boolean; // the logs socket gave up: log views are real EventSources from now on
 
   constructor(env: Env, socketUrl: string, logsUrl = socketUrl.replace("/-/live/ui", "/-/live/logs")) {
     this.env = env;
     this.socketUrl = socketUrl;
     this.logsUrl = logsUrl;
+    // read once: a verdict that expires changes nothing on an open page
+    this.native = remembered(env, "live-native");
+    this.logsNative = remembered(env, "live-native-logs");
   }
 
   create(url: string): Native {
@@ -112,10 +142,11 @@ export class Live {
     return s;
   }
 
-  askReload(): void {
-    if (this.asked !== null) return;
+  // barOnly: a new page would end up here again, so never a reload (and no stamp)
+  askReload(barOnly = false): void {
+    if (this.asked !== null && !barOnly) return;
     this.asked = this.env.path;
-    if (this.env.busy() || stamped(this.env, "live-reload:" + this.env.path)) this.env.bar(true);
+    if (barOnly || this.env.busy() || stamped(this.env, "live-reload:" + this.env.path)) this.env.bar(true);
     else this.env.reload();
   }
 
@@ -124,8 +155,8 @@ export class Live {
     if (this.asked === null || this.asked === this.env.path) return;
     this.asked = null;
     this.env.bar(false);
-    // nothing is live here either; log views that went native do not count
-    if (this.conn?.stopped || (this.logs?.stopped && !this.logsNative)) this.askReload();
+    // nothing is live here either; what went native is stopped and still live
+    if ((this.conn?.stopped && !this.native) || (this.logs?.stopped && !this.logsNative)) this.askReload();
   }
 
   // the page woke up or the network came back: an open socket checks how long it has been quiet
@@ -141,20 +172,15 @@ export class Live {
     this.env.reload();
   }
 
-  // the socket failed five times in a row before it ever opened
+  // five connects in a row ended without a frame: in place, the page keeps its state
   fallback(conn: Conn): void {
-    if (conn.isLogs) {
-      // only the log views go native: the page itself is fine, so no reload
-      this.logsNative = true;
-      conn.toNative();
-      return;
+    if (conn.isLogs) this.logsNative = true;
+    else this.native = true;
+    try {
+      this.env.local.setItem(conn.isLogs ? "live-native-logs" : "live-native", String(this.env.now() + NATIVE_MS));
+    } catch {
+      // not remembered
     }
-    if (!this.env.busy() && !stamped(this.env, "live-fallback:" + this.env.path)) {
-      conn.stop();
-      this.env.reload();
-      return;
-    }
-    this.native = true;
     conn.toNative();
   }
 
@@ -179,12 +205,12 @@ export class Conn {
   stopped = false;
   fails = 0;
   wait = 500;
-  heard = false; // a message came on this connection: the backoff may reset
-  lastHeard = 0; // when the open socket last sent anything
+  heard = false; // a valid frame came on this connection: the socket works
+  lastHeard = 0; // the last valid frame, or the start of the connect
   probing = false; // a panel check is out
   yes = false; // a panel check said yes: one more failed connect must say it again
   timer: unknown = null;
-  watch: unknown = null; // the idle check of the open socket
+  watch: unknown = null; // the deadline of the handshake, then the idle check
 
   constructor(live: Live, url: string, isLogs = false) {
     this.live = live;
@@ -221,6 +247,8 @@ export class Conn {
       if (this.current(g)) this.onMessage(e.data);
     };
     s.onclose = (e) => this.lost(g, e.code);
+    this.lastHeard = this.live.env.now();
+    this.arm(CONNECT_MS);
   }
 
   current(g: number): boolean {
@@ -229,8 +257,6 @@ export class Conn {
 
   onOpen(): void {
     this.open = true;
-    this.fails = 0;
-    this.yes = false;
     this.lastHeard = this.live.env.now();
     this.arm(IDLE_MS);
     for (const s of this.sources.slice()) if (!s.done) s.subscribe();
@@ -242,19 +268,22 @@ export class Conn {
   }
 
   onMessage(raw: string): void {
-    this.lastHeard = this.live.env.now();
-    // a proxy can accept and drop at once: the backoff only resets once the server has spoken
-    if (!this.heard) {
-      this.heard = true;
-      this.wait = 500;
-    }
     let f: Frame;
     try {
       f = JSON.parse(raw);
     } catch {
       return;
     }
-    const s = f && typeof f.id === "number" ? this.route.get(f.id) : undefined;
+    if (typeof f?.op !== "string") return;
+    this.lastHeard = this.live.env.now();
+    // a proxy can accept and drop at once: only the server speaking makes a connect count as working
+    if (!this.heard) {
+      this.heard = true;
+      this.wait = 500;
+      this.fails = 0;
+      this.yes = false;
+    }
+    const s = typeof f.id === "number" ? this.route.get(f.id) : undefined;
     if (!s) return;
     if (f.op === "open") s.opened();
     else if (f.op === "event") s.event(f);
@@ -263,7 +292,10 @@ export class Conn {
 
   lost(g: number, code: number): void {
     if (!this.current(g)) return;
-    const wasOpen = this.open;
+    // read before the callbacks: one may connect again. A refused socket is no failed
+    // connect: the panel is up, so it never falls back
+    const busy = code === TOO_MANY;
+    const failed = !this.heard && !busy;
     this.sock = null;
     this.open = false;
     this.unwatch();
@@ -272,31 +304,31 @@ export class Conn {
       this.stop();
       return this.live.askReload();
     }
-    // a refused socket is no failed connect: the panel is up, so it never falls back
-    const busy = code === TOO_MANY;
-    if (!wasOpen && !busy) this.fails++;
+    if (failed) this.fails++;
     for (const s of this.sources.slice()) s.lostSocket();
-    if (!wasOpen && !busy && this.fails >= 5 && !this.probing) this.probe();
+    if (failed && this.fails >= 5 && !this.probing) this.probe();
     if (!this.sources.some((s) => !s.done)) return; // nothing left to carry: the next add connects
     this.timer = this.live.env.setTimeout(() => this.connect(), busy ? TOO_MANY_MS : backoff(this, this.live.env));
   }
 
-  // a socket that heard nothing for IDLE_MS is dead: the close path, then a fresh socket now
+  // a handshake past CONNECT_MS or an open socket quiet for IDLE_MS is dead: the close path,
+  // and an open one gets its fresh socket now
   watchdog(): void {
     this.unwatch();
-    if (!this.open || !this.sock) return;
-    const idle = this.live.env.now() - this.lastHeard;
-    if (idle < IDLE_MS) return this.arm(IDLE_MS - idle);
+    if (!this.sock) return;
+    const wasOpen = this.open;
+    const left = (wasOpen ? IDLE_MS : CONNECT_MS) - (this.live.env.now() - this.lastHeard);
+    if (left > 0) return this.arm(left);
     this.sock.close();
     this.lost(this.gen, 0);
-    if (this.timer !== null) {
+    if (wasOpen && this.timer !== null) {
       this.clear();
       this.connect();
     }
   }
 
   check(): void {
-    if (this.open) this.watchdog();
+    if (this.sock) this.watchdog();
   }
 
   arm(ms: number): void {
@@ -314,12 +346,12 @@ export class Conn {
 
   // Five failures in a row: does the panel answer? Two yeses with a failed connect between
   // mean the socket is the problem (fallback). No, or no answer, means the panel is down: keep
-  // retrying, ask at the next failure. An answer counts until a socket opens or the conn stops.
+  // retrying, ask at the next failure. An answer counts until a socket works or the conn stops.
   probe(): void {
     this.probing = true;
     const answer = (ok: boolean) => {
       this.probing = false;
-      if (this.open || this.stopped) return;
+      if (this.stopped || this.fails < 5) return; // under 5: a socket worked since the check began
       // a yes only proves the sockets are blocked when a connect fails after it
       if (!ok) this.yes = false;
       else if (this.yes) this.live.fallback(this);
@@ -362,13 +394,7 @@ export class Conn {
   // give up the socket; the streams stay as they are
   shut(): void {
     this.stopped = true;
-    this.clear();
-    this.clearIdle();
-    this.unwatch();
-    const s = this.sock;
-    this.sock = null;
-    this.open = false;
-    if (s) s.close();
+    this.park();
   }
 
   stop(): void {
@@ -384,14 +410,9 @@ export class Conn {
 
   resume(): void {
     if (this.stopped || !this.sources.some((s) => !s.done)) return;
-    const s = this.sock;
-    if (s) {
-      this.sock = null;
-      this.open = false;
-      s.close();
-      for (const src of this.sources.slice()) src.lostSocket();
-    }
-    this.clear();
+    const had = this.sock !== null;
+    this.park();
+    if (had) for (const src of this.sources.slice()) src.lostSocket();
     this.connect();
   }
 }
@@ -407,6 +428,7 @@ export class LiveSource {
   wasOpen = false;
   done = false; // no more retries on this page
   wait = 500;
+  tooBig = 0; // closes with 500 in a row
   timer: unknown = null;
   healthy: unknown = null;
   inner: Native | null = null;
@@ -480,7 +502,7 @@ export class LiveSource {
 
   fail(): void {
     this.state = 0;
-    this.onerror?.({ type: "error" });
+    call(this.onerror, { type: "error" });
   }
 
   // a stream that is finished on this page: no retry, state 0
@@ -508,23 +530,31 @@ export class LiveSource {
     this.healthy = env.setTimeout(() => {
       this.healthy = null;
       this.wait = 500;
+      this.tooBig = 0;
     }, 1000);
-    this.onopen?.({ type: "open" });
+    call(this.onopen, { type: "open" });
   }
 
   event(f: Frame): void {
     const fns = this.listeners.get(f.event as string) ?? [];
     if (fns.length === 0) return; // not shown here, so a reconnect must not skip it
+    // the pane empties: the old cursor says nothing about it any more
+    if (f.event === "reset") this.last = undefined;
     if (typeof f.last === "string") this.last = f.last;
     // an event without its own id carries the last one seen, as an EventSource does
     const e = { type: f.event as string, data: f.data as string, lastEventId: this.last ?? "" };
-    for (const fn of fns) fn(e);
+    for (const fn of fns) call(fn, e);
   }
 
   closed(status: number): void {
     this.forget();
     this.cancel();
     if (status === 401) return this.conn.live.login();
+    this.tooBig = status === 500 ? this.tooBig + 1 : 0;
+    if (this.tooBig >= MAX_500) {
+      this.halt();
+      return this.conn.live.askReload(true);
+    }
     if (status === 403 || status === 404 || (status >= 200 && status < 400)) {
       if (this.wasOpen) {
         this.halt();
@@ -565,6 +595,10 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
       getItem: (k) => sessionStorage.getItem(k),
       setItem: (k, v) => sessionStorage.setItem(k, v),
     },
+    local: {
+      getItem: (k) => localStorage.getItem(k),
+      setItem: (k, v) => localStorage.setItem(k, v),
+    },
     now: () => Date.now(),
     // read when asked: htmx navigation moves the page to another path
     get path() {
@@ -578,7 +612,8 @@ if (typeof document !== "undefined" && typeof htmx !== "undefined" && htmx) {
     busy: () => !!document.querySelector("term-pane") || !!(window as Win).pollDirty?.(document.body),
     native: (url) => new EventSource(url, { withCredentials: true }) as unknown as Native,
     liveWs: () => document.body?.hasAttribute("data-live-ws") ?? false,
-    alive: () => fetch(HEALTH_URL, { cache: "no-store" }).then((r) => r.ok, () => false),
+    // async: a throw here is a "no", never an exception inside lost()
+    alive: async () => (await fetch(HEALTH_URL, { cache: "no-store", signal: AbortSignal.timeout(CONNECT_MS) })).ok,
   };
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const live = new Live(env, `${proto}//${location.host}/-/live/ui?v=1`);

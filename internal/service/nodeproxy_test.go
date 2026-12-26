@@ -237,7 +237,11 @@ func TestHeldRowFreedStaysClosedUntilServingWorkerLands(t *testing.T) {
 		t.Fatalf("worker landed: %d held", n)
 	}
 	o.settleFreed(ctx)
-	if o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)) {
-		t.Fatal("the problem stayed after the worker applied")
+	// The lane settles too: it may have taken the row and not ended the problem yet.
+	for i := 0; o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)); i++ {
+		if i == 500 {
+			t.Fatal("the problem stayed after the worker applied")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

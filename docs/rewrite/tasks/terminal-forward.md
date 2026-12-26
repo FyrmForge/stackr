@@ -11,8 +11,9 @@ its websocket plumbing.
 Update (work pack 25-12): the shell pump is `stream.Terminal` in
 `internal/api/stream/term.go`, called from `internal/api/handler/v1/streams.go`.
 Its frames are in the comment on `Terminal`: binary bytes both ways, text
-`resize` in, text `exit` with a `reason` out. The shell's close reasons
-(idle, panel restart, revoked) are in the same file.
+`resize` in, text `ready` out once the shell takes input, text `exit` with a
+`reason` out. The shell's close reasons (idle, panel restart, revoked, line
+lost) are in the same file.
 
 ## Agreed
 - Transport: `github.com/coder/websocket`, as v0 (Origin check and pings

@@ -2,6 +2,7 @@ package render
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"strconv"
@@ -44,10 +45,22 @@ func LogView(l string) components.LogLineView {
 	return v
 }
 
-// LogGap is the row that stands for n dropped lines.
-func LogGap(n int) stream.HTML {
+// The gap rows are rendered ahead: a socket asks for one under its lock.
+var oneGap, manyGap = gapRow(1), gapRow(gapMark)
+
+const gapMark = 987654321
+
+func gapRow(n int) stream.HTML {
 	h, _ := Event(context.Background(), components.LogGap(n))
 	return h
+}
+
+// LogGap is the row that stands for n dropped lines.
+func LogGap(n int) stream.HTML {
+	if n == 1 {
+		return oneGap
+	}
+	return stream.HTML(strings.Replace(string(manyGap), strconv.Itoa(gapMark), strconv.Itoa(n), 1))
 }
 
 // LogFeed makes one view's rows. A container line's id is "container|newest
@@ -114,35 +127,31 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 	out := make(chan stream.Line)
 	go func() {
 		defer close(out)
-		// outside echo's Recover, and it parses what a container printed
+		// outside echo's Recover; a panic of one line is row's to catch
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("render: log view panicked", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
-		first := f.resumed
+		first, gap, logged := f.resumed, false, false
 		for {
 			select {
 			case l, ok := <-lines:
 				if !ok {
 					return
 				}
-				v := LogView(l)
-				// A resume starts with the line the viewer left off at. A newer
-				// one first means the bounded tail or a rotation cut some off.
-				gap := first && v.Time.After(f.from)
-				first = false
-				id, news := f.id(v.Time)
-				if !news {
+				b, id, err := f.row(ctx, l, &first, &gap)
+				if ctx.Err() != nil {
+					return // the viewer left: no fault of the line
+				}
+				if err != nil && !logged {
+					logged = true // once a view, a container can print many
+					slog.Error("render: log line skipped", "err", err)
+				}
+				if err != nil || id == "" {
 					continue
 				}
-				b, err := Event(ctx, components.LogLine(v))
-				if err != nil {
-					return
-				}
-				if gap {
-					b = `<div class="text-rw-faint" data-gap>Some lines may be missing here.</div>` + b
-				}
+				gap = false
 				select {
 				case out <- stream.Line{HTML: b, ID: id}:
 				case <-done:
@@ -154,4 +163,32 @@ func (f *LogFeed) Rows(ctx context.Context, lines <-chan string, done <-chan str
 		}
 	}()
 	return out
+}
+
+// row renders one line; id "" is a line the viewer has. A panic is the line's
+// error: this is outside echo's Recover, and it parses what a container
+// printed. gap stays set until a row carries it.
+func (f *LogFeed) row(ctx context.Context, l string, first, gap *bool) (b stream.HTML, id string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	v := LogView(l)
+	// A resume starts with the line the viewer left off at. A newer one first
+	// means the bounded tail or a rotation cut some off.
+	*gap = *gap || *first && v.Time.After(f.from)
+	*first = false
+	// counted even if it fails to render: docker sends it again on a resume
+	id, news := f.id(v.Time)
+	if !news {
+		return "", "", nil
+	}
+	b, err = Event(ctx, components.LogLine(v))
+	if err == nil && *gap {
+		var missing stream.HTML
+		missing, err = Event(ctx, components.LogMissing())
+		b = missing + b
+	}
+	return b, id, err
 }

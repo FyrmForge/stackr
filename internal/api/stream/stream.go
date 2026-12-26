@@ -191,6 +191,9 @@ func pollAs(
 		return g.Refused()
 	}
 	if err != nil {
+		if ctx.Err() != nil && sinkOf(c) != nil {
+			return nil // the socket let go under the poll
+		}
 		return err // before any byte: the JSON error path still applies
 	}
 	start(c)
@@ -302,7 +305,8 @@ func relay[T any](c *echo.Context, lines <-chan T, stop func(), begin func() (se
 			}
 			left = nil
 		case l, ok := <-lines:
-			if !g.Live() {
+			// cut, or left: then the source closed because of it
+			if g.Context().Err() != nil {
 				return nil
 			}
 			if !ok {
@@ -437,6 +441,8 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		if last != nil && errors.Is(g.Cause(), ErrRevoked) {
 			if s := sinkOf(c); s != nil {
 				s.lastWord()
+				// no write deadline reaches a socket, and event waits for room
+				defer time.AfterFunc(closeWait, s.cancel).Stop()
 			}
 			for _, m := range last() {
 				if event(c, m.Name, m.Body) != nil {
@@ -453,7 +459,7 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		}
 		for _, m := range ms {
 			if event(c, m.Name, m.Body) != nil {
-				return nil
+				return bye() // access may have ended while it waited for room
 			}
 			lastWrite = time.Now()
 		}

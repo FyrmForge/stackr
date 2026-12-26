@@ -350,7 +350,7 @@ test("an exit with code 0 and no reason shows [closed], another code shows its n
     [true, 0, "[closed]"],
     [true, 7, "[closed: exit 7]"],
     [false, 0, "[closed]"],
-    [false, 7, "[disconnected] (exit 7)"],
+    [false, 7, "[closed: exit 7]"],
   ] as [boolean, number, string][]) {
     const attrs: Record<string, string> = ticketed ? { url: "/x", ticket: "T1" } : { url: "/x" };
     const p = make(attrs);

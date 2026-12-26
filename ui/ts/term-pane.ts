@@ -17,16 +17,6 @@ type Term = {
 declare const Terminal: new (opts: object) => Term;
 declare const FitAddon: { FitAddon: new () => { fit(): void } };
 
-// the exit frame in a text frame, null for anything else
-function exitFrame(data: string): { code: number; reason?: string } | null {
-  try {
-    const m = JSON.parse(data);
-    return m?.type === "exit" && typeof m.code === "number" ? m : null;
-  } catch {
-    return null;
-  }
-}
-
 class TermPane extends HTMLElement {
   private ws: WebSocket | null = null;
   private term: Term | null = null;
@@ -98,7 +88,9 @@ class TermPane extends HTMLElement {
     };
     ws.onmessage = (e) => {
       if (typeof e.data === "string") {
-        this.exit = exitFrame(e.data) ?? this.exit;
+        const m = JSON.parse(e.data);
+        if (m.type === "exit") this.exit = m;
+        if (m.type === "ready") held = held?.forEach(send) ?? null;
         return;
       }
       if (!live && this.ticketed) term.write("\x1b[2J\x1b[H");
@@ -107,25 +99,34 @@ class TermPane extends HTMLElement {
     };
     ws.onclose = (e) => {
       const x = this.exit;
-      const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
-      const word = x?.reason
-        ? (this.ticketed && this.words.get(x.reason)) || `[closed: ${x.reason}]`
-        : x?.code === 0 ? "[closed]" : this.ticketed && x ? `[closed: exit ${x.code}]` : null;
-      if (this.ticketed && !live && !x) term.write("\r\n[could not connect]\r\n");
-      else term.write(`\r\n${word ?? `[disconnected]${why}`}\r\n`);
-      // the page refreshes on this event; without access that is only an error.
-      // A dialog open in the shell is mid-answer: its answer refreshes the row,
-      // its close without one sends the refresh.
+      let word = `[disconnected]${e.reason ? ` ${e.reason}` : ""}`;
+      if (x?.reason) word = (this.ticketed && this.words.get(x.reason)) || `[closed: ${x.reason}]`;
+      else if (x) word = x.code ? `[closed: exit ${x.code}]` : "[closed]";
+      else if (this.ticketed && !live) word = "[could not connect]";
+      term.write(`\r\n${word}\r\n`);
+      // the page refreshes on this event; without access that is only an error. A
+      // dialog open in the shell answers with a new row, or sends this on its close.
       const asking = this.closest("#node-shell")?.querySelector("dialog[open]");
       if (!this.ticketed || x?.reason === "revoked") return;
-      const send = () => this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
-      if (asking) asking.addEventListener("close", send, { once: true }); else send();
+      const tell = () => this.dispatchEvent(new CustomEvent("term-closed", { bubbles: true }));
+      if (asking) asking.addEventListener("close", tell, { once: true }); else tell();
     };
-    term.onData((d) => {
+    // Keys and pastes wait for the ready frame: sent sooner they are lost, and
+    // a paste across the opening would run only its tail. Past 1 MiB all of it
+    // goes, never a part.
+    let held: Uint8Array<ArrayBuffer>[] | null = [];
+    let size = 0;
+    const send = (b: Uint8Array<ArrayBuffer>): void => {
       if (ws.readyState !== WebSocket.OPEN) return;
       // the server reads frames up to 1 MiB: a big paste goes in 32 KiB parts
-      const b = new TextEncoder().encode(d);
       for (let i = 0; i < b.length; i += 32768) ws.send(b.subarray(i, i + 32768));
+    };
+    term.onData((d) => {
+      const b = new TextEncoder().encode(d);
+      if (!held) return send(b);
+      size += b.length;
+      if (size > 1 << 20) held.length = 0;
+      else held.push(b);
     });
     term.onResize((s) => resize(s.cols, s.rows));
     this.watch = new ResizeObserver(() => fit.fit());

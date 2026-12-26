@@ -1170,6 +1170,9 @@ func (h *handler) LogStream(e *echo.Context) error {
 		lines, stop, err = h.orch.FollowLogsSince(ctx, t.ID, e.QueryParam("container"), 200, feed.Since)
 	}
 	if err != nil {
+		if ctx.Err() != nil && g.Live() {
+			return nil // the viewer left while the log was opening
+		}
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
 	done := make(chan struct{})

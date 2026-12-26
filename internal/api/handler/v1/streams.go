@@ -302,7 +302,7 @@ func (h *H) Terminal() Endpoint {
 		})
 	}).Q("container", "shell").Describe(
 		"A websocket upgrade: binary frames are the terminal's bytes both ways; a text frame " +
-			"{\"type\":\"resize\",\"cols\":n,\"rows\":n} resizes it, and the last frame out is text {\"type\":\"exit\",\"code\":n}, " +
+			"{\"type\":\"resize\",\"cols\":n,\"rows\":n} resizes it, text {\"type\":\"ready\"} comes once the shell takes input, and the last frame out is text {\"type\":\"exit\",\"code\":n}, " +
 			"with a \"reason\" when something other than the shell ended it.")
 }
 

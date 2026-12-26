@@ -450,7 +450,8 @@ func TestLiveStreamOwnerMadeMember(t *testing.T) {
 		if err := s.Orch.SetRole(t.Context(), s.Org, user, "member"); err != nil {
 			t.Fatal(err)
 		}
-		for id, url := range cut {
+		for id := 1; id <= 3; id++ { // in order: a sub id lower than the last ends the socket
+			url := cut[id]
 			if st := lsWaitClosed(t, k, uint64(id), 6*time.Second); st != 0 {
 				t.Errorf("%s closed %d, want 0 so that the browser asks again", url, st)
 			}

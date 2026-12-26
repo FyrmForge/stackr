@@ -104,3 +104,18 @@ arrives, "after a drop" the state once the socket is back.
 - From about 20,000 lines a second an open log runs 6 to 10 seconds behind.
 - A user's 41st live connection is refused without a message. The tab
   shows what it loaded and tries again every 30 seconds.
+- One view that sends more than the others can delay them: the turn taking
+  is not strictly fair.
+- Views that wait for room hold their update outside the 2 MiB queue, so one
+  user's worst case is about 320 MiB of waiting log rows over 40 connections,
+  plus those updates.
+- A connection without a session is only refused after the upgrade, and can
+  hold its handshake for 3 seconds.
+- The log connection stays open 5 seconds after the last log is closed.
+- A program that stops reading during a big paste loses its terminal.
+- A network that blocks WebSockets and the health check as well gets no
+  fallback: the page keeps trying.
+- A network that swallows all frames after the connect takes over 3 minutes
+  to fall back.
+- After a fallback the page stays on EventSource for an hour, also when the
+  network would allow WebSockets again.

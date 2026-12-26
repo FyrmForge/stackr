@@ -155,7 +155,7 @@ func (s *sub) fail(msg string, args ...any) {
 func (s *sub) markFailed() bool {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
-	first := !s.dropped && !s.isCut && !s.failed
+	first := !s.dropped && !s.isCut && !s.failed && s.ctx.Err() == nil
 	s.failed = s.failed || first
 	return first
 }

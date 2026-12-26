@@ -1,12 +1,8 @@
 package stream
 
 import (
-	"log/slog"
-	"runtime/debug"
 	"strings"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 )
@@ -153,9 +149,7 @@ func (s *sub) flushRows() bool {
 	if !s.offer("line", data.String(), last) {
 		return false
 	}
-	if s.m.waiting == s {
-		s.m.waiting = nil
-	}
+	s.m.unwait(s)
 	clear(b.rows[:n])
 	b.rows, b.size, b.dropped = b.rows[n:], b.size-size, 0
 	return len(b.rows) == 0
@@ -214,13 +208,7 @@ func (s *sub) drain() {
 // turn taking.
 func (m *mux) flush() {
 	defer m.wg.Done()
-	// outside echo's Recover, and gap is the caller's code
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Error("stream: log flush panicked", "panic", r, "stack", string(debug.Stack()))
-			m.end(websocket.StatusInternalError, "log flush failed")
-		}
-	}()
+	defer m.recovered("log flush") // gap is the caller's code
 	tick := time.NewTicker(flushEvery)
 	defer tick.Stop()
 	for {

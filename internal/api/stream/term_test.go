@@ -22,6 +22,8 @@ import (
 
 const bound = 5 * time.Second // the promise: an ended access is gone within this
 
+const readyText = `{"type":"ready"}`
+
 // memShell is a shell on an in memory pty: the test holds the far end.
 type memShell struct {
 	TermSession
@@ -186,6 +188,7 @@ func (r *termRig) done(t *testing.T) {
 
 type termGot struct {
 	out    string         // terminal bytes before the exit frame
+	ready  bool           // the ready frame came
 	exit   map[string]any // nil: none
 	status websocket.StatusCode
 	why    string // the close frame's reason
@@ -214,6 +217,10 @@ func drain(t *testing.T, ws *websocket.Conn) (got termGot) {
 			got.out += string(b)
 			continue
 		}
+		if string(b) == readyText && !got.ready {
+			got.ready = true
+			continue
+		}
 		if err := json.Unmarshal(b, &got.exit); err != nil || got.exit["type"] != "exit" {
 			t.Errorf("text frame %q, want an exit frame", b)
 		}
@@ -223,14 +230,15 @@ func drain(t *testing.T, ws *websocket.Conn) (got termGot) {
 	}
 }
 
-func wantEnd(t *testing.T, got termGot, code int, reason string, status websocket.StatusCode) {
+// why is the close frame's reason.
+func wantEnd(t *testing.T, got termGot, code int, reason string, status websocket.StatusCode, why string) {
 	t.Helper()
 	want := map[string]any{"type": "exit", "code": float64(code)}
 	if reason != "" {
 		want["reason"] = reason
 	}
-	if fmt.Sprint(got.exit) != fmt.Sprint(want) || got.status != status {
-		t.Errorf("end = %v close %d %q, want %v close %d", got.exit, got.status, got.why, want, status)
+	if fmt.Sprint(got.exit) != fmt.Sprint(want) || got.status != status || got.why != why {
+		t.Errorf("end = %v close %d %q, want %v close %d %q", got.exit, got.status, got.why, want, status, why)
 	}
 }
 
@@ -274,34 +282,35 @@ func TestTerminalEnds(t *testing.T) {
 		finish string
 		reason string
 		status websocket.StatusCode
+		why    string // the close frame's
 	}{
 		{
 			"closed", 0, func(_ *termRig, m *memShell, _ *Guard) { m.closed <- "max time" },
-			"max time", "max time", websocket.StatusPolicyViolation,
+			"max time", "max time", websocket.StatusPolicyViolation, "session ended",
 		},
 		{
 			"closed beats revoked", 0, func(r *termRig, m *memShell, _ *Guard) { m.closed <- "max time"; revoke(r) },
-			"max time", "max time", websocket.StatusPolicyViolation,
+			"max time", "max time", websocket.StatusPolicyViolation, "session ended",
 		},
 		{
 			"revoked", 0, func(r *termRig, _ *memShell, _ *Guard) { revoke(r) },
-			"revoked", "revoked", websocket.StatusPolicyViolation,
+			"revoked", "revoked", websocket.StatusPolicyViolation, "access ended",
 		},
 		{
 			"unverified", 0, func(_ *termRig, _ *memShell, g *Guard) { g.cut(ErrUnverified, nil) },
-			"unverified", "access could not be checked", websocket.StatusTryAgainLater,
+			"unverified", "access could not be checked", websocket.StatusTryAgainLater, "access could not be checked",
 		},
 		{
 			"exit", 0, func(_ *termRig, m *memShell, _ *Guard) { _ = m.far.Close() },
-			"exit", "", websocket.StatusNormalClosure,
+			"exit", "", websocket.StatusNormalClosure, "",
 		},
 		{
 			"idle", 200 * time.Millisecond, func(*termRig, *memShell, *Guard) {},
-			"idle", "idle", websocket.StatusNormalClosure,
+			"idle", "idle", websocket.StatusNormalClosure, "idle",
 		},
 		{
 			"server stops", 0, func(*termRig, *memShell, *Guard) { cancelSockets() },
-			"panel restart", "panel restart", websocket.StatusGoingAway,
+			"panel restart", "panel restart", websocket.StatusGoingAway, "panel restart",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,7 +321,7 @@ func TestTerminalEnds(t *testing.T) {
 			// closed beats revoked: Closed is read before the guard is cut
 			tc.cause(r, m, g)
 			got := drain(t, ws)
-			wantEnd(t, got, 7, tc.reason, tc.status)
+			wantEnd(t, got, 7, tc.reason, tc.status, tc.why)
 			r.done(t)
 			wantFinish(t, m, tc.finish)
 		})
@@ -328,15 +337,15 @@ func TestTerminalSlowFinish(t *testing.T) {
 			m.slow = 2 * time.Second
 			ws := r.dial(t)
 			ready(t, ws, m)
-			reason := "revoked"
+			reason, why := "revoked", "access ended"
 			if closed {
-				reason = "max time"
+				reason, why = "max time", "session ended"
 				m.closed <- reason
 				time.Sleep(100 * time.Millisecond)
 			}
 			r.cred.set(ErrRevoked, nil)
 			r.cred.signal()
-			wantEnd(t, drain(t, ws), 1, reason, websocket.StatusPolicyViolation)
+			wantEnd(t, drain(t, ws), 1, reason, websocket.StatusPolicyViolation, why)
 			r.done(t)
 			wantFinish(t, m, reason)
 		})
@@ -377,7 +386,7 @@ func TestTerminalStuckPtyRead(t *testing.T) {
 	m := newMemShell()
 	m.Conn = stuckConn{hold}
 	r := newTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession, Idle: 100 * time.Millisecond} })
-	wantEnd(t, drain(t, r.dial(t)), 7, "idle", websocket.StatusNormalClosure)
+	wantEnd(t, drain(t, r.dial(t)), 7, "idle", websocket.StatusNormalClosure, "idle")
 	r.done(t)
 	wantFinish(t, m, "idle")
 }
@@ -402,7 +411,7 @@ func TestTerminalClosedWinsOverExit(t *testing.T) {
 		ready(t, ws, s)
 		s.closed <- "setting off"
 		_ = s.far.Close()
-		wantEnd(t, drain(t, ws), 7, "setting off", websocket.StatusPolicyViolation)
+		wantEnd(t, drain(t, ws), 7, "setting off", websocket.StatusPolicyViolation, "session ended")
 		r.done(t)
 		wantFinish(t, s, "setting off")
 		if t.Failed() {
@@ -511,20 +520,22 @@ func TestTerminalOpens(t *testing.T) {
 	}
 	send(t, ws, websocket.MessageText, `{"type":"resize","cols":5000,"rows":900}`) // no shell yet
 	send(t, ws, websocket.MessageText, `{"type":"later"}`)                         // unknown: ignored
-	time.Sleep(50 * time.Millisecond)
-	close(proceed)
-	ready(t, ws, m)
-	for range 100 {
-		if len(m.resized()) > 0 {
-			break
+	// the pong comes only once the resize is read; the Read below takes it
+	go func() {
+		defer close(proceed)
+		if err := ws.Ping(ctx); err != nil {
+			t.Error(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}()
+	if typ, b, err := ws.Read(ctx); err != nil || typ != websocket.MessageText || string(b) != readyText {
+		t.Fatalf("on the shell: %v %q %v", typ, b, err)
 	}
 	if got := m.resized(); !slices.Equal(got, [][2]uint{{5000, 900}}) {
-		t.Errorf("resizes = %v, want the one sent while opening", got)
+		t.Errorf("resizes = %v, want the one sent while opening, applied before ready", got)
 	}
+	ready(t, ws, m)
 	_ = m.far.Close()
-	wantEnd(t, drain(t, ws), 7, "", websocket.StatusNormalClosure)
+	wantEnd(t, drain(t, ws), 7, "", websocket.StatusNormalClosure, "")
 	r.done(t)
 	wantFinish(t, m, "exit")
 }
@@ -556,7 +567,7 @@ func TestTerminalOpenRefused(t *testing.T) {
 			if tc.frame != "" {
 				send(t, ws, tc.typ, tc.frame)
 			}
-			wantEnd(t, drain(t, ws), 1, tc.reason, websocket.StatusPolicyViolation)
+			wantEnd(t, drain(t, ws), 1, tc.reason, websocket.StatusPolicyViolation, "not opened")
 			r.done(t)
 			if called != tc.called {
 				t.Errorf("Open called = %v", called)
@@ -576,7 +587,7 @@ func TestTerminalOpenErrorWithShell(t *testing.T) {
 	})
 	ws := r.dial(t)
 	send(t, ws, websocket.MessageText, openFrame)
-	wantEnd(t, drain(t, ws), 7, "half open", websocket.StatusPolicyViolation)
+	wantEnd(t, drain(t, ws), 7, "half open", websocket.StatusPolicyViolation, "not opened")
 	r.done(t)
 	wantFinish(t, m, "open failed")
 }
@@ -707,13 +718,15 @@ func TestTerminalHungCallbacks(t *testing.T) {
 		ws := r.dial(t)
 		ready(t, ws, m)
 		revoke(r)
-		wantEnd(t, drain(t, ws), 1, "revoked", websocket.StatusPolicyViolation)
+		wantEnd(t, drain(t, ws), 1, "revoked", websocket.StatusPolicyViolation, "access ended")
 		<-called
 		returns(t, r)
 	})
 	t.Run("open", func(t *testing.T) {
 		m := newMemShell()
 		hold, started := make(chan struct{}), make(chan struct{})
+		finished, f := make(chan struct{}), m.Finish
+		m.Finish = func(s string) int { defer close(finished); return f(s) }
 		r := openRig(t, func(context.Context, TermOpen, io.Writer) (*TermSession, error) {
 			close(started)
 			<-hold
@@ -723,10 +736,14 @@ func TestTerminalHungCallbacks(t *testing.T) {
 		send(t, ws, websocket.MessageText, openFrame)
 		<-started
 		revoke(r)
-		wantEnd(t, drain(t, ws), 1, "revoked", websocket.StatusPolicyViolation)
+		wantEnd(t, drain(t, ws), 1, "revoked", websocket.StatusPolicyViolation, "access ended")
 		returns(t, r)
 		close(hold)
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-finished:
+		case <-time.After(bound):
+			t.Fatal("the late shell was not finished")
+		}
 		wantFinish(t, m, "revoked")
 	})
 }
@@ -767,9 +784,9 @@ func TestTerminalSlowClient(t *testing.T) {
 			}
 			got := drain(t, ws)
 			if tc.closed {
-				wantEnd(t, got, 7, "max time", websocket.StatusPolicyViolation)
+				wantEnd(t, got, 7, "max time", websocket.StatusPolicyViolation, "session ended")
 			} else {
-				wantEnd(t, got, 7, "", websocket.StatusNormalClosure)
+				wantEnd(t, got, 7, "", websocket.StatusNormalClosure, "")
 				if len(got.out) != size {
 					t.Errorf("got %d of %d bytes", len(got.out), size)
 				}
@@ -786,10 +803,16 @@ func TestTerminalClosesPtyBeforeFinish(t *testing.T) {
 	t.Cleanup(func() { close(hold) })
 	f := m.Finish
 	m.Finish = func(s string) int { <-hold; return f(s) }
+	writing := make(chan struct{})
+	near := m.Conn
+	m.Conn = faultyConn{ReadWriteCloser: near, write: func(b []byte) (int, error) {
+		close(writing)
+		return near.Write(b)
+	}}
 	r := newTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession} })
 	ws := r.dial(t)
 	send(t, ws, websocket.MessageBinary, "keys nobody reads") // Conn.Write blocks
-	time.Sleep(100 * time.Millisecond)
+	<-writing
 	r.cred.set(ErrRevoked, nil)
 	r.cred.signal()
 	drain(t, ws)
@@ -805,7 +828,7 @@ func TestTerminalCallbackPanics(t *testing.T) {
 		r := openRig(t, func(context.Context, TermOpen, io.Writer) (*TermSession, error) { panic("boom") })
 		ws := r.dial(t)
 		send(t, ws, websocket.MessageText, openFrame)
-		wantEnd(t, drain(t, ws), 1, "the terminal could not be opened", websocket.StatusPolicyViolation)
+		wantEnd(t, drain(t, ws), 1, "the terminal could not be opened", websocket.StatusPolicyViolation, "not opened")
 		r.done(t)
 	})
 	t.Run("finish", func(t *testing.T) {
@@ -814,7 +837,232 @@ func TestTerminalCallbackPanics(t *testing.T) {
 		ws := r.dial(t)
 		ready(t, ws, m)
 		_ = m.far.Close()
-		wantEnd(t, drain(t, ws), 1, "", websocket.StatusNormalClosure)
+		wantEnd(t, drain(t, ws), 1, "", websocket.StatusNormalClosure, "")
 		r.done(t)
 	})
+}
+
+// faultyConn is a pty whose writes or whose end go wrong.
+type faultyConn struct {
+	io.ReadWriteCloser
+	write func([]byte) (int, error) // nil: the real one
+	end   error                     // what the read says in place of EOF
+}
+
+func (f faultyConn) Write(b []byte) (int, error) {
+	if f.write != nil {
+		return f.write(b)
+	}
+	return f.ReadWriteCloser.Write(b)
+}
+
+func (f faultyConn) Read(b []byte) (int, error) {
+	n, err := f.ReadWriteCloser.Read(b)
+	if f.end != nil && errors.Is(err, io.EOF) {
+		err = f.end
+	}
+	return n, err
+}
+
+// A pty that takes no input, or whose read fails, is a lost line and not an
+// exit. A shell that just exited fails the write too: then the exit wins.
+func TestTerminalLineLost(t *testing.T) {
+	broken := errors.New("broken pipe")
+	for _, tc := range []struct {
+		name  string
+		write func(m *memShell, b []byte) (int, error) // nil: the real one
+		end   error
+		lost  bool
+	}{
+		{"write fails", func(*memShell, []byte) (int, error) { return 0, broken }, nil, true},
+		{"short write", func(_ *memShell, b []byte) (int, error) { return len(b) - 1, nil }, nil, true},
+		{"read fails", nil, broken, true},
+		{"write fails as the shell exits", func(m *memShell, _ []byte) (int, error) {
+			time.AfterFunc(500*time.Millisecond, func() { _ = m.far.Close() })
+			return 0, broken
+		}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newMemShell()
+				writes := 0 // the input goroutine's alone until the end
+				c := faultyConn{ReadWriteCloser: m.Conn, end: tc.end}
+				if tc.write != nil {
+					c.write = func(b []byte) (int, error) { writes++; return tc.write(m, b) }
+				}
+				m.Conn = c
+				r := pipeTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession} })
+				ws := r.dial(t)
+				got := make(chan termGot, 1)
+				go func() { got <- drain(t, ws) }()
+				if tc.write != nil {
+					send(t, ws, websocket.MessageBinary, "rm -r /tmp/x")
+					send(t, ws, websocket.MessageBinary, "more") // never reaches a broken pty
+				} else {
+					_ = m.far.Close()
+				}
+				if tc.lost {
+					wantEnd(t, <-got, 7, "line lost", websocket.StatusInternalError, "line lost")
+				} else {
+					wantEnd(t, <-got, 7, "", websocket.StatusNormalClosure, "")
+				}
+				r.done(t)
+				if tc.lost {
+					wantFinish(t, m, "line lost")
+				} else {
+					wantFinish(t, m, "exit")
+				}
+				if tc.write != nil && writes != 1 {
+					t.Errorf("writes = %d, want none after the one that failed", writes)
+				}
+			})
+		})
+	}
+}
+
+// A key typed while the last output of an exited shell is still on its way to
+// a slow client is not a lost line, however slow the client. On the real clock:
+// an end decided too early waits on the writes mutex, which would stall a
+// bubble.
+func TestTerminalExitUnreadKeepsOutput(t *testing.T) {
+	m := newMemShell()
+	r := pipeTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession} })
+	ws := r.dial(t)
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	if _, b, err := ws.Read(ctx); err != nil || string(b) != readyText {
+		t.Fatalf("first frame %q %v", b, err)
+	}
+	_, _ = m.far.Write([]byte("bye")) // taken by the pump, which now waits on the client
+	_ = m.far.Close()
+	send(t, ws, websocket.MessageBinary, "q")
+	time.Sleep(2 * lostWait) // the client's stall
+	got := drain(t, ws)
+	wantEnd(t, got, 7, "", websocket.StatusNormalClosure, "")
+	if got.out != "bye" {
+		t.Errorf("out = %q", got.out)
+	}
+	r.done(t)
+	wantFinish(t, m, "exit")
+}
+
+// ready goes out once the shell is attached, ahead of its first byte; what
+// Open writes before there is a shell comes first.
+func TestTerminalReadyBeforeOutput(t *testing.T) {
+	for _, opens := range []bool{false, true} {
+		t.Run(fmt.Sprintf("open=%v", opens), func(t *testing.T) {
+			m := newMemShell()
+			go func() { _, _ = m.far.Write([]byte("$ ")) }()
+			r := newTermRig(t, func() TermOptions {
+				if !opens {
+					return TermOptions{Session: &m.TermSession}
+				}
+				return TermOptions{Open: func(_ context.Context, _ TermOpen, out io.Writer) (*TermSession, error) {
+					_, _ = io.WriteString(out, "pulling")
+					return &m.TermSession, nil
+				}}
+			})
+			ws := r.dial(t)
+			want := []string{readyText, "$ "}
+			if opens {
+				send(t, ws, websocket.MessageText, openFrame)
+				want = append([]string{"pulling"}, want...)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), bound)
+			defer cancel()
+			var got []string
+			for range want {
+				_, b, err := ws.Read(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, string(b))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("frames = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A resize still running when newer ones arrive is never overtaken: one call
+// at a time, and the newest size lands last.
+func TestTerminalResizesInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newMemShell()
+		hold, proceed := make(chan struct{}), make(chan struct{})
+		record := m.Resize
+		m.Resize = func(cols, rows uint) error {
+			if cols == 1 {
+				<-hold // a slow daemon
+			}
+			return record(cols, rows)
+		}
+		r := pipeTermRig(t, func() TermOptions {
+			return TermOptions{Open: func(context.Context, TermOpen, io.Writer) (*TermSession, error) {
+				<-proceed
+				return &m.TermSession, nil
+			}}
+		})
+		ws := r.dial(t)
+		got := make(chan termGot, 1)
+		send(t, ws, websocket.MessageText, openFrame)
+		send(t, ws, websocket.MessageText, `{"type":"resize","cols":1,"rows":1}`)
+		go func() { got <- drain(t, ws) }()
+		synctest.Wait()
+		close(proceed)
+		synctest.Wait() // the first resize hangs
+		send(t, ws, websocket.MessageText, `{"type":"resize","cols":2,"rows":2}`)
+		send(t, ws, websocket.MessageText, `{"type":"resize","cols":3,"rows":3}`)
+		synctest.Wait()
+		close(hold)
+		synctest.Wait()
+		if s := m.resized(); !slices.Equal(s, [][2]uint{{1, 1}, {3, 3}}) {
+			t.Errorf("resizes = %v, want 1 then the newest, 3", s)
+		}
+		_ = m.far.Close()
+		<-got
+		r.done(t)
+	})
+}
+
+// Output that never lets up does not keep a shell that takes no input alive:
+// Ctrl-C would vanish for as long as it runs. On the real clock, as above.
+func TestTerminalDeafUnderFlood(t *testing.T) {
+	m := newMemShell()
+	m.Conn = faultyConn{ReadWriteCloser: m.Conn, write: func([]byte) (int, error) {
+		return 0, errors.New("broken pipe")
+	}}
+	r := pipeTermRig(t, func() TermOptions { return TermOptions{Session: &m.TermSession} })
+	ws := r.dial(t)
+	go func() {
+		chunk := make([]byte, 1024)
+		for {
+			if _, err := m.far.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	send(t, ws, websocket.MessageBinary, "\x03")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*cleanupWait)
+	defer cancel()
+	for {
+		typ, b, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatalf("no exit frame: %v", err)
+		}
+		if typ == websocket.MessageText && string(b) != readyText {
+			if !strings.Contains(string(b), `"reason":"line lost"`) {
+				t.Errorf("exit = %s", b)
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond) // a client slower than the shell
+	}
+	_, _, err := ws.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusInternalError {
+		t.Errorf("close = %v, want 1011", err)
+	}
+	r.done(t)
+	wantFinish(t, m, "line lost")
 }
