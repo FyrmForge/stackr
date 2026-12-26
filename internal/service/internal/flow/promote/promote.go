@@ -102,9 +102,8 @@ type Flow struct {
 	// IngressLock takes the panel's ingress lock; the func it returns frees it.
 	IngressLock func() func()
 	// RowFlips is the addresses a row (rowID "" = a new one) of the env
-	// envSlug in orgID would flip between public and private, the gone rows
-	// (the file removes them, apply takes them out first) left out. Nil sees none.
-	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string, gone []store.Domain) ([]HostFlip, error)
+	// envSlug in orgID would flip between public and private. Nil sees none.
+	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]HostFlip, error)
 	// PrivateIngress says whether the ingress name keeps addresses off the
 	// public records. Nil counts none as private.
 	PrivateIngress func(ctx context.Context, orgID, name string) bool
@@ -369,16 +368,6 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 	}
 	dns01 := func(host string) bool { return f.DNS01 != nil && f.DNS01(ctx, host) }
 	reroute := false
-	// Every removal of every tile first: a row the file moves to another tile
-	// lands on a host that has lost its old row, as the plan judged it. Nothing
-	// syncs to the proxy before the end of apply.
-	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
-		for _, row := range w.domains[name].remove {
-			if err := d.Domains.Detach(ctx, row); err != nil {
-				return err
-			}
-		}
-	}
 	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
 		t, err := d.Tiles.GetBySlug(ctx, e.ID, name)
 		if err != nil {
@@ -425,6 +414,16 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			// the replicas joined an ingress network after they started: the
 			// rules of a tile with no internet must name that address now
 			reroute = reroute || len(reps) > 0
+		}
+	}
+	// The removals come after every addition: a stop before them leaves each
+	// old route in place, and a new row without a name has taken the private
+	// pick of the host from the rows still there.
+	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
+		for _, row := range w.domains[name].remove {
+			if err := d.Domains.Detach(ctx, row); err != nil {
+				return err
+			}
 		}
 	}
 	if err := f.deleteTiles(ctx, w, e, log); err != nil {
@@ -989,7 +988,7 @@ func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, rowI
 	if err != nil {
 		return err
 	}
-	flips, err := f.RowFlips(ctx, st.OrgID, e.Slug, e.Type == environment.Ephemeral, rowID, sp.Host, sp.TileIngress, nil)
+	flips, err := f.RowFlips(ctx, st.OrgID, e.Slug, e.Type == environment.Ephemeral, rowID, sp.Host, sp.TileIngress)
 	if err != nil {
 		return err
 	}

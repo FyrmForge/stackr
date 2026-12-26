@@ -695,15 +695,9 @@ func (o *Orchestrator) flipsBetween(ctx context.Context, base, c hostChange) ([]
 }
 
 // rowFlips is the addresses a stack file row would flip (promote's plan and
-// apply ask it before the row is written). The gone rows are removed first,
-// as apply does, so a host that loses its only private row is judged without it.
-func (o *Orchestrator) rowFlips(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string, gone []store.Domain) ([]promote.HostFlip, error) {
-	var rows []hostRow
-	for _, g := range gone {
-		rows = append(rows, hostRow{ID: g.ID, Host: g.Host, Remove: true})
-	}
-	rows = append(rows, hostRow{ID: rowID, Host: host, Explicit: explicit, EnvSlug: envSlug, PR: pr})
-	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: rows})
+// apply ask it before the row is written).
+func (o *Orchestrator) rowFlips(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]promote.HostFlip, error) {
+	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, Host: host, Explicit: explicit, EnvSlug: envSlug, PR: pr}}})
 	out := make([]promote.HostFlip, len(fl))
 	for i, f := range fl {
 		out[i] = promote.HostFlip{Host: f.Host, ToPrivate: f.ToPrivate}
