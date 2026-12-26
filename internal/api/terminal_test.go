@@ -214,8 +214,15 @@ func TestTerminalSetupClientLeaves(t *testing.T) {
 	h := http.Header{"Authorization": {"Bearer " + w.owner}}
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1" + termPath
 	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
+		defer cancel()
+		for range 500 { // until the setup has asked for the shell, 5 s at most
+			for _, c := range w.env.Docker.Calls() {
+				if c.Method == "ExecTTY" {
+					return
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}()
 	_, _, _ = websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
 	closed := make(chan struct{})
