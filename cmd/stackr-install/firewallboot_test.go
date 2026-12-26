@@ -181,9 +181,9 @@ func TestFirewallBootEveryCallWaits(t *testing.T) {
 }
 
 func TestFirewallUnit(t *testing.T) {
-	u := firewallUnit("/var/lib/stackr-worker/applied.json")
+	u := firewallUnit("/var/lib/stackr-worker/applied.json", true)
 	for _, want := range []string{
-		"Before=docker.service\n", "RequiresMountsFor=/var/lib/stackr-worker\n", "Type=oneshot\n", "TimeoutStartSec=20\n", "WantedBy=multi-user.target\n",
+		"Before=docker.service\n", "RequiresMountsFor=/var/lib/stackr-worker\n", "Type=oneshot\n", "TimeoutStartSec=20\n", "WantedBy=multi-user.target docker.service\n",
 		"ExecStart=/usr/local/bin/stackr-install firewall-boot --state /var/lib/stackr-worker/applied.json\n",
 	} {
 		if !strings.Contains(u, want) {
@@ -194,6 +194,27 @@ func TestFirewallUnit(t *testing.T) {
 		if strings.Contains(u, bad) {
 			t.Errorf("unit must only order, found %q", bad)
 		}
+	}
+}
+
+// A Docker restart hands the replicas new addresses while the old routes are
+// still in the kernel: on a worker the unit runs again and drops them first.
+// The controller has no worker to put them back, so its unit stays as it is.
+func TestFirewallUnitDropsOldRoutesOnWorkersOnly(t *testing.T) {
+	lines := []string{
+		"PartOf=docker.service\n",
+		"ExecStartPre=-/bin/sh -c 'iptables -w 5 -t nat -F STACKR-VIP'\n",
+		"WantedBy=multi-user.target docker.service\n",
+	}
+	w, c := firewallUnit("/s/applied.json", true), firewallUnit("/s/applied.json", false)
+	for _, l := range lines {
+		if !strings.Contains(w, l) {
+			t.Errorf("worker unit lacks %q", l)
+		}
+		w = strings.Replace(w, l, "", 1)
+	}
+	if want := strings.Replace(c, "WantedBy=multi-user.target\n", "", 1); w != want || c == want {
+		t.Errorf("controller unit is not the plain one:\n%s", c)
 	}
 }
 
