@@ -3,10 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -22,11 +22,16 @@ func TestSSHSaysWhyItClosed(t *testing.T) {
 	old := os.Stdin
 	os.Stdin = pty
 	t.Cleanup(func() { os.Stdin = old; _ = pty.Close() })
+	// nobody types: at the end of its input ssh hangs up, maybe before the frame
+	keys, typed := io.Pipe()
+	t.Cleanup(func() { _ = typed.Close() })
 	for _, tc := range []struct{ frame, want string }{
 		{`{"type":"exit","code":3,"reason":"revoked"}`, "closed: revoked\n"},
 		{`{"type":"exit","code":3}`, ""},
 	} {
+		closed := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(closed)
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return
@@ -37,7 +42,8 @@ func TestSSHSaysWhyItClosed(t *testing.T) {
 		useServer(t, srv.URL)
 		var out, errw bytes.Buffer
 		code := run(context.Background(), []string{"ssh", "api", "--stack", "shop", "--env", "dev"},
-			strings.NewReader(""), &out, &errw, true)
+			keys, &out, &errw, true)
+		<-closed // srv.Close does not wait for a hijacked connection
 		srv.Close()
 		if code != 3 || errw.String() != tc.want {
 			t.Errorf("%s: exit %d, stderr %q; want 3, %q", tc.frame, code, errw.String(), tc.want)
