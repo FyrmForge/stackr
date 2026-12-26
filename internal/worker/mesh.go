@@ -103,6 +103,10 @@ type meshState struct {
 	fo      *wgapply.Failover
 	applied *MeshSpec // the last good apply, key files and uplink filled in
 	ladders map[int]*runningLadder
+	// up is each exit interface as this process built it, with its key.
+	up map[string]any
+	// unsaved: a pushed spec failed halfway, so the saved one is older.
+	unsaved bool
 	reMu    sync.Mutex
 	// fence is the applied exits.Fence; zero = none.
 	fence exits.Fence
@@ -225,6 +229,7 @@ func (s *Server) ApplyMesh(ctx context.Context, spec MeshSpec) error {
 	if err := s.applyTrust(spec.TrustRoots, spec.ControllerSerials); err != nil {
 		return err
 	}
+	s.mesh.unsaved = true
 	if err := s.meshNet(spec); err != nil {
 		return err
 	}
@@ -232,7 +237,9 @@ func (s *Server) ApplyMesh(ctx context.Context, spec MeshSpec) error {
 		return err
 	}
 	b, _ := json.Marshal(spec)
-	return writeAtomic(s.meshPath(), b)
+	err := writeAtomic(s.meshPath(), b)
+	s.mesh.unsaved = err != nil
+	return err
 }
 
 // meshNet is the wg interface and the failover.
@@ -276,8 +283,8 @@ func (s *Server) meshNet(spec MeshSpec) error {
 	return nil
 }
 
-// meshExits brings links, serves and ladders to spec. Only what changed since
-// the last good apply is rebuilt (Up deletes and recreates the interface).
+// meshExits brings links, serves and ladders to spec. Only what changed is
+// rebuilt (Up deletes and recreates the interface).
 func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	run := s.exitRunner()
 	if len(spec.Links)+len(spec.Serves)+len(spec.Ladders) > 0 {
@@ -344,42 +351,26 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		oldS[v.Iface] = v
 	}
 	// What went is torn down first: a renamed interface frees its port and
-	// name before its successor binds them. An interface name torn down is
-	// built again even when its own entry did not change.
-	gone := map[string]bool{}
+	// name before its successor binds them.
 	for _, l := range oldL {
 		if !slices.ContainsFunc(links, func(n exits.Link) bool { return n.Iface == l.Iface }) {
 			_ = exits.Apply(ctx, run, l.Down())
-			gone[l.Iface] = true
+			delete(s.mesh.up, l.Iface)
 		}
 	}
 	for _, v := range oldS {
 		if !slices.ContainsFunc(serves, func(n exits.Serve) bool { return n.Iface == v.Iface }) {
 			_ = exits.Apply(ctx, run, v.Down())
-			gone[v.Iface] = true
+			delete(s.mesh.up, v.Iface)
 		}
 	}
 	for _, l := range links {
-		if o, ok := oldL[l.Iface]; ok && !fresh && !gone[l.Iface] && reflect.DeepEqual(o, l) {
-			continue
-		}
-		steps, err := l.Up()
-		if err == nil {
-			err = exits.Apply(ctx, run, steps)
-		}
-		if err != nil {
+		if err := s.ifaceUp(ctx, run, l.Iface, l.KeyFile, l, l.Up); err != nil {
 			return err
 		}
 	}
 	for _, v := range serves {
-		if o, ok := oldS[v.Iface]; ok && !fresh && !gone[v.Iface] && reflect.DeepEqual(o, v) {
-			continue
-		}
-		steps, err := v.Up()
-		if err == nil {
-			err = exits.Apply(ctx, run, steps)
-		}
-		if err != nil {
+		if err := s.ifaceUp(ctx, run, v.Iface, v.KeyFile, v, v.Up); err != nil {
 			return err
 		}
 	}
@@ -421,6 +412,25 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	cp := spec
 	cp.Links, cp.Serves = links, serves
 	s.mesh.applied = &cp
+	return nil
+}
+
+// ifaceUp builds one exit interface. One already up as v, on the same key,
+// is not recreated (that drops its traffic): only its rules are put back.
+func (s *Server) ifaceUp(ctx context.Context, run exits.Runner, iface, keyFile string, v any, up func() ([]exits.Step, error)) error {
+	steps, err := up()
+	if err != nil {
+		return err
+	}
+	built := []any{v, readFile(keyFile)}
+	if reflect.DeepEqual(s.mesh.up[iface], built) {
+		return exits.Apply(ctx, run, checked(steps))
+	}
+	delete(s.mesh.up, iface)
+	if err := exits.Apply(ctx, run, steps); err != nil {
+		return err
+	}
+	s.mesh.up[iface] = built
 	return nil
 }
 
