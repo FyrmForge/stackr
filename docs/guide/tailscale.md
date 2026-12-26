@@ -96,6 +96,10 @@ domains:
     tile_ingress: tailscale
 ```
 
+Removing the line does not open the site. To make it public again, write `tile_ingress: direct`; the promote then asks you to confirm.
+
+When you move the address to another tile in two promotes, or give it a new host, name `tile_ingress: tailscale` on the new entry. Without it, the new entry takes the domain's default, which can be public.
+
 An address can be private only when:
 
 - Its host is under a domain stackr manages.

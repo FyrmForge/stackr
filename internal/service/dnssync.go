@@ -38,24 +38,39 @@ func (k *coalesce) isBusy() bool {
 }
 
 func (k *coalesce) Kick() {
+	if k.start() {
+		go k.loop(k.fn)
+	}
+}
+
+// Do is Kick with fn on the caller's goroutine: a caller that finds a run
+// going leaves one more to it and returns at once.
+func (k *coalesce) Do(fn func()) {
+	if k.start() {
+		k.loop(fn)
+	}
+}
+
+// start says the caller has to loop; else the run going does one more.
+func (k *coalesce) start() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.closed {
-		return
+		return false
 	}
 	if k.busy {
 		k.again = true
-		return
+		return false
 	}
 	k.busy = true
 	k.wg.Add(1)
-	go k.loop()
+	return true
 }
 
-func (k *coalesce) loop() {
+func (k *coalesce) loop(fn func()) {
 	defer k.wg.Done()
 	for {
-		k.fn()
+		fn()
 		k.mu.Lock()
 		if !k.again {
 			k.busy = false

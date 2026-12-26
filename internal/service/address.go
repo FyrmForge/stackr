@@ -210,6 +210,7 @@ type addressRow struct {
 type addrState struct {
 	rowMu sync.Mutex // every read-modify-write of address.moves
 	run   sync.Mutex // one pass at a time
+	note  coalesce   // one addressNotices pass at a time
 	seam  addressSeams
 
 	mu     sync.Mutex
@@ -720,6 +721,7 @@ func (o *Orchestrator) DismissAddressChange(ctx context.Context, by *Principal, 
 		o.clearProblem(ctx, key) // gone with the press, not at the next pass
 	}
 	o.refreshDNSProblem(ctx)
+	o.detach(ctx, o.addressNotices) // a pass going read the change before it was dismissed
 	return nil
 }
 

@@ -152,7 +152,8 @@ templ busyFoot(label, line string) {
 // InstallImage is step 1.
 templ InstallImage(v ImageView) {
 	<div id={ BodyID }>
-		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form method="post" action={ templ.SafeURL(v.Post) } hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 			<div class="modal-body">
 				@stepLine(1, v.Total, v.Title)
 				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off", Autofocus: true})
@@ -180,7 +181,8 @@ templ InstallImage(v ImageView) {
 // InstallReview is step 2: the review in a form that posts the install.
 templ InstallReview(v ReviewView) {
 	<div id={ BodyID }>
-		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form method="post" action={ templ.SafeURL(v.Post) } hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 			<div class="modal-body">
 				@stepLine(2, v.Total, "Review")
 				<div class="group-[.htmx-request]:pointer-events-none group-[.htmx-request]:opacity-40">

@@ -323,7 +323,8 @@ templ serverDestForm(v ServerBackupsView) {
 		for _, d := range v.Dests {
 			<p class="text-sm text-rw-muted"><span class="text-rw-text">{ d.Name }</span> <span class="font-mono text-rw-faint">{ d.Detail }</span></p>
 		}
-		<form novalidate hx-post={ v.Base + "/dest" } class="space-y-3">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate method="post" action={ templ.SafeURL(v.Base + "/dest") } hx-post={ v.Base + "/dest" } class="space-y-3">
 			@formError(v.Base + "/dest")
 			@destField("dest_name", "Name", "text", "", "")
 			@destField("endpoint", "S3 endpoint", "text", "https://s3.example.com", "Empty for AWS.")
@@ -516,7 +517,8 @@ templ serverNext(next string, done bool, without string) {
 // ServerFile is the file branch: bind the repo, then read the plan.
 templ ServerFile(v ServerFileView) {
 	@shell(v.Frame) {
-		<form novalidate hx-post={ v.Base + "/bind" } class="space-y-4">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate method="post" action={ templ.SafeURL(v.Base + "/bind") } hx-post={ v.Base + "/bind" } class="space-y-4">
 			@formError(v.Base + "/bind")
 			<div>
 				<label class="label" for="srv-conn">Connector</label>

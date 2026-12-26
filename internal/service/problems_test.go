@@ -236,6 +236,7 @@ func quietWorld(t *testing.T) *world { return newQuietWorld(t) }
 
 func newQuietWorld(t *testing.T, opts ...Option) *world {
 	w := newWorld(t, opts...)
+	w.orch.trustAsync.Wait() // the boot chores clear stale backup rows
 	must(t, w.orch.ConfirmRecoveryKey())
 	return w
 }
