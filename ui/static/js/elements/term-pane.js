@@ -19,6 +19,7 @@ class TermPane extends HTMLElement {
         }
         const term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#000000" } });
         const fit = new FitAddon.FitAddon();
+        this.exit = null;
         term.loadAddon(fit);
         term.open(this);
         this.term = term;
@@ -28,7 +29,6 @@ class TermPane extends HTMLElement {
         const ws = new WebSocket(url);
         ws.binaryType = "arraybuffer";
         this.ws = ws;
-        this.exit = null;
         const resize = (cols, rows) => {
             if (ws.readyState === WebSocket.OPEN)
                 ws.send(JSON.stringify({ type: "resize", cols, rows }));
