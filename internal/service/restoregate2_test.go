@@ -6,13 +6,16 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -459,5 +462,119 @@ func TestGoodRestoreLiftsARefusedDeploy(t *testing.T) {
 	w.restored(t, a, job.Done, time.Now())
 	if err := gate(); err != nil {
 		t.Errorf("after a good restore: %v", err)
+	}
+}
+
+const staysSaid = "api stays stopped: this backup holds incomplete data. Restore an older backup before you start api."
+
+// restoreSays restores run over v with every container up, and returns how
+// many were started and the job log.
+func (w *world) restoreSays(t *testing.T, run store.BackupRun, v store.Volume) (int, string) {
+	t.Helper()
+	w.fake.Locked(func() {
+		for i := range w.fake.Containers {
+			w.fake.Containers[i].State = "running"
+		}
+	})
+	before := w.calls("Start")
+	j := w.restoreFrom(t, run, v, false)
+	if j.State != job.Done {
+		t.Fatalf("restore = %s %s", j.State, j.Error)
+	}
+	_, l, err := w.orch.jobRows.Poll(context.Background(), j.ID, 0)
+	must(t, err)
+	return w.calls("Start") - before, string(l.Chunk)
+}
+
+// A backup of half written data restores fine and starts nothing.
+func TestRestoreFromABadBackupStartsNoHolder(t *testing.T) {
+	t.Parallel()
+	w, _, a, _, run := restoreWorld(t)
+	if n, _ := w.restoreSays(t, run, a); n == 0 {
+		t.Error("a good backup left the app stopped")
+	}
+	w.restoreFrom(t, run, a, true)
+	bad := w.archived(t, a)
+	second := w.restoreFrom(t, bad, a, true) // both bad: no run is the way back
+	if strings.Contains(second.Error, "from run") || !strings.Contains(second.Error, "Restore an older backup, then start api.") {
+		t.Errorf("advice = %s", second.Error)
+	}
+	n, log := w.restoreSays(t, bad, a)
+	if n != 0 || !strings.HasSuffix(log, staysSaid+"\n") {
+		t.Errorf("starts = %d, log = %s", n, log)
+	}
+}
+
+func TestDumpRestoreFromABadBackupStartsNoConsumer(t *testing.T) {
+	t.Parallel()
+	d := failFirstLoad{Fake: dockerfake.New(), left: &atomic.Int32{}}
+	d.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(d))
+	w.fake = d.Fake
+	ctx := context.Background()
+	_, m, v := w.pg(t, "pg")
+	slice, api := w.tile(t, "ordersdb", false), w.tile(t, "api", true)
+	p := store.Provision{
+		ID: uuid.NewString(), TileID: slice.ID, InstanceID: m.ID,
+		DBName: "shop_dev_orders", DBUser: "shop_dev_orders", CreatedAt: time.Now(),
+	}
+	must(t, w.st.Provisions.Create(ctx, p))
+	must(t, w.st.Bindings.Create(ctx, store.Binding{
+		ID: uuid.NewString(), ProvisionID: p.ID, ConsumerTileID: api.ID, Access: "write",
+		DBUser: "shop_dev_orders_api", Outputs: "{}", CreatedAt: time.Now(),
+	}))
+	run := w.dumpOf(t, v)
+	if n, _ := w.restoreSays(t, run, v); n == 0 {
+		t.Error("a good backup left the app stopped")
+	}
+	d.left.Store(2) // the load and the rollback
+	j, err := w.orch.RestoreBackup(ctx, nil, run.ID, v.ID, v.ID)
+	must(t, err)
+	if got := w.settled(t, j.ID); got.State != job.Failed {
+		t.Fatalf("restore = %s %s", got.State, got.Error)
+	}
+	n, log := w.restoreSays(t, w.dumpOf(t, v), v)
+	if n != 0 || !strings.HasSuffix(log, staysSaid+"\n") {
+		t.Errorf("starts = %d, log = %s", n, log)
+	}
+}
+
+// The deploy that replaces the one waiting on a restore runs after a promote
+// queued between them: the promote must not start the app either.
+func TestPromoteBeforeTheReplacementDeployStartsNothing(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	w.orch.SetUpgradeHeld(true)
+	_, err := w.orch.deployAfter(ctx, api.ID, "", []string{w.emptyRestore(t, a)})
+	must(t, err)
+	p := w.startPromote(t, "    api:\n      image: busybox:1\n")
+	d, err := w.orch.Deploy(ctx, api.ID)
+	must(t, err)
+	w.orch.SetUpgradeHeld(false)
+	got := w.ended(t, p.ID)
+	w.ended(t, d.ID)
+	if got.State != job.Failed || !strings.Contains(got.Error, notStartedSaid) {
+		t.Errorf("promote = %s %q", got.State, got.Error)
+	}
+	if n := w.calls("Create"); n != 0 {
+		t.Errorf("containers created = %d, want none", n)
+	}
+}
+
+// A live deploy is not refused by its own restores once a later good restore
+// did their work.
+func TestDeployPassesItsOwnRestoreMadeGoodLater(t *testing.T) {
+	t.Parallel()
+	w, api, a, _, _ := restoreWorld(t)
+	ctx := context.Background()
+	w.orch.SetUpgradeHeld(true)
+	d, err := w.orch.deployAfter(ctx, api.ID, "", []string{w.emptyRestore(t, a)})
+	must(t, err)
+	w.restored(t, a, job.Done, time.Now())
+	w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+	w.orch.SetUpgradeHeld(false)
+	if got := w.ended(t, d.ID); got.State != job.Done {
+		t.Errorf("deploy = %s %q", got.State, got.Error)
 	}
 }
