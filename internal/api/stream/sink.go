@@ -116,7 +116,7 @@ func (s *sub) event(name, last string, v any) error {
 		data = string(b)
 	}
 	b, err := wire.Encode(wire.EventFrame{Op: "event", ID: s.id, Kind: kind, Event: name, Data: data, Last: last})
-	if err == nil && len(b) > maxBytes {
+	if err == nil && len(b) > maxEvent {
 		err = errTooBig
 	}
 	if err != nil {
@@ -129,7 +129,7 @@ func (s *sub) event(name, last string, v any) error {
 		if err := s.refusal(); err != nil {
 			return err
 		}
-		if m.events < maxEvents && m.bytes+len(b) <= maxBytes {
+		if m.events == 0 || m.events < maxEvents && m.bytes+len(b) <= maxBytes {
 			m.push(frame{id: s.id, b: b, event: true})
 			return nil
 		}

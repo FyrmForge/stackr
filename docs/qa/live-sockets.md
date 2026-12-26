@@ -103,6 +103,8 @@ arrives, "after a drop" the state once the socket is back.
 - From about 20,000 lines a second an open log runs 6 to 10 seconds behind.
 - A user's 41st live connection is refused without a message. The tab
   shows what it loaded and tries again every 30 seconds.
+- A canvas update over 8 MiB, about 3,600 apps in one environment, is refused:
+  the canvas then loads itself again and again.
 - One view that sends more than the others can delay them: the turn taking
   is not strictly fair.
 - Views that wait for room hold their update outside the 2 MiB queue, so one
