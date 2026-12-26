@@ -195,7 +195,7 @@ function pane(level = "") {
   const lines = new El({ "data-lines": "" });
   p.append(min, search, follow, lines);
   p.connectedCallback();
-  return { p, lines, min, follow };
+  return { p, lines, min, search, follow };
 }
 
 test("a reset empties the rows and keeps the filter, follow and state", async () => {
@@ -227,6 +227,17 @@ test("a pane drawn again after a lost connection says that lines may be missing,
   assert.deepEqual(lines.children.map((c) => c.textContent), ["Some lines may be missing here.", "a"]);
   p.dispatchEvent(new CustomEvent("sse:reset"));
   assert.equal(lines.children.length, 0, "a later reset is no gap");
+});
+
+test("gap rows stay visible under a level and a search", async () => {
+  const { p, lines, min, search } = pane();
+  min.value = "error";
+  search.value = "nothing matches";
+  p.setAttribute("gap", "");
+  p.dispatchEvent(new CustomEvent("sse:reset"));
+  lines.append(row("info", "a"));
+  await tick();
+  assert.deepEqual(lines.children.map((c) => c.hidden), [false, true], "the gap note shows, the line does not");
 });
 
 test("a batch of 1000 rows lands in full, is filtered row by row, and the newest 3000 stay", async () => {

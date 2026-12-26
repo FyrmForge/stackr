@@ -130,7 +130,7 @@ class LogPane extends HTMLElement {
     filter(node, c) {
         const rank = RANK[node.dataset.level ?? ""];
         const levelOK = c.min === "" || rank === undefined || rank <= (RANK[c.min] ?? 3);
-        node.hidden = !levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query));
+        node.hidden = node.dataset.level !== undefined && (!levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query)));
     }
 }
 customElements.define("log-pane", LogPane);
