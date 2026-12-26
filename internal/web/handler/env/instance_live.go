@@ -3,6 +3,7 @@ package env
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/a-h/templ"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/instance"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/slice"
 	"github.com/FyrmForge/stackr/internal/web/render"
@@ -27,7 +29,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	s, by := scope(c), middleware.Principal(c)
 	canAdd := can(c, s, "placement.write")
 	envURL := render.EnvURL(c)
-	v := instance.View{Base: envURL + "/-/instances/" + s.Tile.Slug, ReadOnly: !can(c, s, "tile.write")}
+	v := instance.View{Name: s.Tile.Name, Base: envURL + "/-/instances/" + s.Tile.Slug, ReadOnly: !can(c, s, "tile.write")}
 	overview := instance.Tab(c.QueryParam("tab")) == instance.Tabs[0]
 	m, _, err := h.orch.InstanceSlices(c.Request().Context(), s.Tile.ID)
 	if err != nil {
@@ -47,7 +49,8 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	sent := map[string]stream.HTML{}
 	fails := map[string]int{}
 	var last time.Time
-	var word, busy string
+	word := c.QueryParam("was") // the word the drawer drew: a change since then is sent at once
+	var busy string
 	var busySeen bool
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
 		if time.Since(last) < LiveEvery {
@@ -57,10 +60,12 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 		var o instance.OverviewView
 		if overview && pg {
 			if o, err = h.overviewOf(ctx, s, by, canAdd, envURL); err != nil {
-				return nil, err // the viewer left before a read began
+				return nil, err // deleted, or the viewer left before a read began
 			}
 		} else {
-			o = h.headOf(ctx, c, overview)
+			if o, err = h.headOf(ctx, c, overview); err != nil { // a deleted tile ends the stream
+				return nil, err
+			}
 		}
 		var out []stream.Msg
 		send := func(name string, part templ.Component) error {
@@ -135,10 +140,13 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 
 // headOf is what a stream needs without the postgres overview: the status
 // word and last job, and with overview the endpoint and slices.
-func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) instance.OverviewView {
+func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) (instance.OverviewView, error) {
 	s := scope(c)
 	o := instance.OverviewView{Unread: map[string]string{}}
 	if st, err := h.orch.TileStatus(ctx, s.Tile.ID); err != nil {
+		if errors.Is(err, errs.ErrNotFound) { // deleted: the page asks again and gets the 404
+			return o, stream.ErrEnd
+		}
 		o.Unread["job"] = unreadReason(err)
 	} else {
 		o.Word = st.Word
@@ -154,7 +162,7 @@ func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) in
 			o.Endpoint, o.AdminUser, o.Slices = m.Endpoint, m.AdminUser, sliceRows(s, ps)
 		}
 	}
-	return o
+	return o, nil
 }
 
 // GET …/-/slices/:tile/live: a postgres slice's open drawer stream (Overview
@@ -174,6 +182,9 @@ func (h *handler) SliceLive(c *echo.Context) error {
 		last = time.Now()
 		ev, err := h.orch.SliceExtensions(ctx, id)
 		if err != nil {
+			if errors.Is(err, errs.ErrNotFound) { // deleted, as in headOf
+				return nil, stream.ErrEnd
+			}
 			if fails++; fails < unreadAfter {
 				return nil, nil
 			}

@@ -11,6 +11,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -210,7 +212,7 @@ func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 		return "Plan rejected.", err
 	}), approve)
 	// the apply's status stream, as an env page has its jobs'
-	site.GET("/:org/-/jobs/:job/events", func(c *echo.Context) error {
+	stream.GET(site, "/:org/-/jobs/:job/events", wire.Job, func(c *echo.Context) error {
 		return render.JobStream(c, h.orch, "/"+middleware.ScopeOf(c).Org.Slug)
 	}, a.Require("deployment.read"))
 	orgLog := func(c *echo.Context) error {

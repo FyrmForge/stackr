@@ -1,8 +1,17 @@
+function exitFrame(data) {
+    try {
+        const m = JSON.parse(data);
+        return m?.type === "exit" && typeof m.code === "number" ? m : null;
+    }
+    catch {
+        return null;
+    }
+}
 class TermPane extends HTMLElement {
     ws = null;
     term = null;
     watch = null;
-    code = null;
+    exit = null;
     connectedCallback() {
         if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
             setTimeout(() => this.isConnected && !this.term && this.connectedCallback(), 50);
@@ -10,6 +19,7 @@ class TermPane extends HTMLElement {
         }
         const term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#000000" } });
         const fit = new FitAddon.FitAddon();
+        this.exit = null;
         term.loadAddon(fit);
         term.open(this);
         this.term = term;
@@ -26,23 +36,42 @@ class TermPane extends HTMLElement {
         ws.onopen = () => resize(term.cols, term.rows);
         ws.onmessage = (e) => {
             if (typeof e.data === "string") {
-                const m = JSON.parse(e.data);
-                if (m.type === "exit")
-                    this.code = m.code ?? null;
+                if (e.data === '{"type":"ready"}')
+                    flush();
+                else
+                    this.exit = exitFrame(e.data) ?? this.exit;
                 return;
             }
             term.write(new Uint8Array(e.data));
         };
         ws.onclose = (e) => {
-            const why = this.code !== null ? ` (exit ${this.code})` : e.reason ? ` ${e.reason}` : "";
-            term.write(`\r\n[disconnected]${why}\r\n`);
+            const x = this.exit;
+            const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
+            term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
         };
-        term.onData((d) => {
+        let held = [];
+        let size = 0;
+        const send = (b) => {
             if (ws.readyState !== WebSocket.OPEN)
                 return;
-            const b = new TextEncoder().encode(d);
             for (let i = 0; i < b.length; i += 32768)
                 ws.send(b.subarray(i, i + 32768));
+        };
+        const flush = () => {
+            if (held && size > 1 << 20)
+                term.write("\r\n[paste too big, nothing was sent]\r\n");
+            held?.forEach(send);
+            held = null;
+        };
+        term.onData((d) => {
+            const b = new TextEncoder().encode(d);
+            if (!held)
+                return send(b);
+            size += b.length;
+            if (size > 1 << 20)
+                held.length = 0;
+            else
+                held.push(b);
         });
         term.onResize((s) => resize(s.cols, s.rows));
         this.watch = new ResizeObserver(() => fit.fit());
@@ -52,7 +81,7 @@ class TermPane extends HTMLElement {
         this.watch?.disconnect();
         this.watch = null;
         if (this.ws)
-            this.ws.onclose = null;
+            this.ws.onclose = this.ws.onmessage = null;
         this.ws?.close();
         this.ws = null;
         this.term?.dispose();

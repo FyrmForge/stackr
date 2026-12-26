@@ -2,6 +2,7 @@ package servicetest
 
 import (
 	"context"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -29,3 +30,7 @@ func (e *Env) Replica(tileID, ip string) {
 	}
 	e.Docker.Details[id] = docker.Detail{Running: true, Networks: map[string]string{en.Network: ip}}
 }
+
+// LogsSince is the time a log read under ctx starts at, for a StreamFn of
+// the Docker fake: the web's tests cannot import the Docker package.
+func LogsSince(ctx context.Context) (time.Time, bool) { return docker.LogsSinceFrom(ctx) }

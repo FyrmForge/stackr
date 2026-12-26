@@ -19,7 +19,7 @@ var elements = map[string]int{
 	"graph-canvas":    480, // the world layer, its dot grid, the label backings and touch pan over cards
 	"graph-node":      170, // touch: hold to pick up
 	"local-time":      150,
-	"log-pane":        150,
+	"log-pane":        160,
 	"metric-chart":    275, // its own 24-hour time format (local-time.ts cannot be imported) and round value axes
 	"password-toggle": 150,
 	"settings-find":   170, // opens nested details on a hit, redraws row heads after an in-row save
@@ -33,6 +33,9 @@ var elements = map[string]int{
 	"theme-toggle":    150,
 	"waiting-select":  150,
 }
+
+// Page scripts without a tag of their own (plan C of work pack 25-12).
+var pageScripts = []string{"live-socket"}
 
 // The contract each element keeps with its templ wrapper: the attribute,
 // event and selector names the source must carry. Session C's templ
@@ -89,7 +92,7 @@ var contract = map[string][]string{
 		"--y",
 	},
 	"local-time": {`"fmt"`, `"zone"`, "time[datetime]", "dataset.tz", `"since"`},
-	"log-pane":   {`"level"`, `"search"`, "[data-lines]"},
+	"log-pane":   {`"level"`, `"search"`, "[data-lines]", `"sse:reset"`},
 	"side-drawer": {
 		`"drawer-closed"`,
 		`"open"`,
@@ -129,6 +132,9 @@ func TestElementWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	files = slices.DeleteFunc(files, func(f string) bool {
+		return slices.Contains(pageScripts, strings.TrimSuffix(filepath.Base(f), ".ts"))
+	})
 	var got []string
 	for _, f := range files {
 		got = append(got, strings.TrimSuffix(filepath.Base(f), ".ts"))

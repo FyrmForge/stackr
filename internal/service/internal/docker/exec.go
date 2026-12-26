@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,10 +39,40 @@ func (d *Client) logs(ctx context.Context, id string, tail int, follow bool) (io
 		Tail:       strconv.Itoa(tail),
 	}
 	if t, ok := LogsSinceFrom(ctx); ok {
-		opts.Since, opts.Tail = t.UTC().Format(time.RFC3339Nano), "all"
+		opts.Since = t.UTC().Format(time.RFC3339Nano)
+		if tail < 0 {
+			opts.Tail = "all"
+		}
 	}
+	// Only the opening is bounded: a node may take the connection and never
+	// answer. The body lives on under ctx until it is closed.
+	ctx, cancel := context.WithCancel(ctx)
+	late := time.AfterFunc(logsOpenWait, cancel)
 	rc, err := d.cli.ContainerLogs(ctx, id, opts)
-	return rc, wrap(err)
+	if !late.Stop() {
+		if err == nil {
+			_ = rc.Close()
+		}
+		err = fmt.Errorf("%w: no answer within %s: %w", ErrUnreachable, logsOpenWait, context.DeadlineExceeded)
+	}
+	if err != nil {
+		cancel()
+		return nil, wrap(err)
+	}
+	return &logBody{rc, cancel}, nil
+}
+
+// logsOpenWait is how long docker may take to start answering a log read.
+const logsOpenWait = 15 * time.Second
+
+type logBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *logBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // StreamLogs follows with timestamps and emits one line per entry, prefixed
@@ -58,20 +90,20 @@ func (d *Client) StreamLogs(ctx context.Context, id string, tail int) (<-chan st
 		_ = outW.CloseWithError(err)
 		_ = errW.CloseWithError(err)
 	}()
-	ch := make(chan string, 64)
+	// a line can be 1 MiB: a follower that stops reading must not hold 64 of them
+	ch := make(chan string, 8)
 	var wg sync.WaitGroup
 	done := make(chan struct{})
 	scan := func(r io.Reader, mark string) {
 		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64<<10), 1<<20) // one long JSON line blows the default
-		for sc.Scan() {
+		scanLines(r, func(l string) bool {
 			select {
-			case ch <- mark + sc.Text():
+			case ch <- mark + l:
+				return true
 			case <-done:
-				return
+				return false
 			}
-		}
+		})
 	}
 	wg.Add(2)
 	go scan(outR, "O ")
@@ -92,6 +124,31 @@ func (d *Client) StreamLogs(ctx context.Context, id string, tail int) (<-chan st
 		})
 	}
 	return ch, stop, nil
+}
+
+// maxLine is what is kept of one log line.
+const maxLine = 1 << 20
+
+// scanLines hands emit each line of r, without its line end, until r ends or
+// emit says no. A longer line is cut and its rest skipped: giving up on it, as
+// bufio.Scanner does, would leave the pipe undrained and freeze both streams.
+func scanLines(r io.Reader, emit func(string) bool) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		line = append(line, part[:min(len(part), maxLine-len(line))]...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(line) > 0 && !emit(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")) {
+			return
+		}
+		if err != nil {
+			return
+		}
+		line = line[:0]
+	}
 }
 
 // Exec runs cmd and returns stdout+stderr interleaved; a non-zero exit is an
@@ -268,7 +325,11 @@ func (d *Client) ExecTTY(
 		return nil, nil, nil, err
 	}
 	resize = func(cols, rows uint) error {
-		return d.cli.ContainerExecResize(context.WithoutCancel(ctx), execID.ID,
+		// WithoutCancel keeps the resize alive past a cancelled setup; the limit
+		// stops a daemon that never answers from holding the pump.
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		return d.cli.ContainerExecResize(rctx, execID.ID,
 			container.ResizeOptions{Width: cols, Height: rows})
 	}
 	exit = func() (int, error) {
@@ -289,22 +350,63 @@ func (d *Client) ExecTTY(
 			_, _ = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
 		}
 	}
-	return &ttyConn{Reader: att.Reader, conn: att.Conn, hup: hup}, resize, exit, nil
+	ended := func(limit time.Duration) bool { // the exec is over, within limit
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), limit)
+		defer stop()
+		for {
+			insp, err := d.cli.ContainerExecInspect(ctx, execID.ID)
+			if err != nil || !insp.Running {
+				return err == nil
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return &ttyConn{Reader: att.Reader, conn: att.Conn, hup: hup, ended: ended}, resize, exit, nil
 }
 
 // ttyConn reads through the attach's buffered reader (the pid line came off
-// it) and hangs the shell up on Close.
+// it) and hangs the shell up on Close, once: the pump and finish both close.
 type ttyConn struct {
 	io.Reader
-	conn io.WriteCloser
-	hup  func()
+	conn  io.WriteCloser
+	hup   func()
+	ended func(limit time.Duration) bool
+	once  sync.Once
+	err   error // Close's
+}
+
+// Read gives io.EOF for a shell that has ended however the line said so (the
+// daemon resets one it closes with keys unread). A line lost while it runs is
+// io.ErrUnexpectedEOF after a plain EOF, else the error as it is.
+func (t *ttyConn) Read(b []byte) (int, error) {
+	n, err := t.Reader.Read(b)
+	if err == nil || errors.Is(err, net.ErrClosed) {
+		return n, err
+	}
+	limit := 500 * time.Millisecond // a reset: as before
+	if err == io.EOF {
+		limit = 2 * time.Second // a real exit may be marked late
+	}
+	if t.ended(limit) {
+		return n, io.EOF
+	}
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func (t *ttyConn) Write(b []byte) (int, error) { return t.conn.Write(b) }
 func (t *ttyConn) Close() error {
-	err := t.conn.Close()
-	t.hup()
-	return err
+	t.once.Do(func() {
+		t.err = t.conn.Close()
+		t.hup()
+	})
+	return t.err
 }
 
 // readPid takes the wrapper's first line, the shell's pid in the container.

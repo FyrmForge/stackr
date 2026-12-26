@@ -83,7 +83,8 @@ func ServerPending(orch *service.Orchestrator) echo.MiddlewareFunc {
 			if p == nil || !p.Access.Admin || r.Method != http.MethodGet || isHTMX(c) ||
 				strings.HasPrefix(r.URL.Path, ServerBase) || strings.HasPrefix(r.URL.Path, "/api/") ||
 				strings.HasPrefix(r.URL.Path, "/settings/") || r.URL.Path == service.ConnectorCallbackPath ||
-				strings.HasPrefix(r.URL.Path, "/static/") || r.URL.Path == "/logout" {
+				strings.HasPrefix(r.URL.Path, "/static/") || r.URL.Path == "/logout" ||
+				strings.HasPrefix(r.URL.Path, "/-/live/") { // each subscription passes here on its own
 				return next(c)
 			}
 			s, err := orch.ServerSetupState(r.Context())

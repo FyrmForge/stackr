@@ -22,6 +22,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -44,10 +45,10 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	require := a.Require
 	read, write := require("tile.read"), require("tile.write")
 	g.GET(d, h.Drawer, read)
-	g.GET(d+"/logs/stream", h.LogStream, read)
-	g.GET(d+"/live", h.Live, read)
+	stream.GET(g, d+"/logs/stream", wire.Logs, h.LogStream, read)
+	stream.GET(g, d+"/live", wire.Drawer, h.Live, read)
 	g.GET(d+"/refs", h.Refs, read)
-	g.GET(d+"/metrics/events", h.MetricsEvents, read)
+	stream.GET(g, d+"/metrics/events", wire.Metrics, h.MetricsEvents, read)
 	for verb, f := range map[string]func(context.Context, string) (service.Job, error){
 		"deploy":  h.orch.Deploy,
 		"rebuild": h.orch.RebuildTile,
@@ -149,6 +150,7 @@ func (h *handler) view(c *echo.Context, tab string) (ui.View, head, error) {
 		Terminal: canShell(c, s),
 		ReadOnly: !can(c, "tile.write"),
 		Status:   st.Word,
+		Was:      statusWord(st),
 		Held:     h.orch.HeldCount(t.ID),
 		Stopped:  st.Word == "stopped",
 		Paused:   t.Paused,
@@ -1159,50 +1161,23 @@ func (h *handler) LogStream(e *echo.Context) error {
 	defer release()
 	ctx := g.Context()
 	t := tileOf(e)
+	feed := render.NewLogFeed(e.Request().Header.Get("Last-Event-ID"))
 	var lines <-chan string
 	var stop func()
 	if run := e.QueryParam("run"); run != "" {
 		lines, stop, err = h.orch.FollowRunLog(ctx, t.ID, run, 200)
 	} else {
-		lines, stop, err = h.orch.FollowLogs(ctx, t.ID, e.QueryParam("container"), 200)
+		lines, stop, err = h.orch.FollowLogsSince(ctx, t.ID, e.QueryParam("container"), 200, feed.Since)
 	}
 	if err != nil {
+		if ctx.Err() != nil && g.Live() {
+			return nil // the viewer left while the log was opening
+		}
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
-	out, done := make(chan stream.HTML), make(chan struct{})
-	go func() {
-		defer close(out)
-		for l := range lines {
-			b, err := render.Event(ctx, comp.LogLine(logLine(l)))
-			if err != nil {
-				return
-			}
-			select {
-			case out <- b:
-			case <-done:
-				return
-			}
-		}
-	}()
-	return stream.Lines(e, out, func() {
+	done := make(chan struct{})
+	return stream.LinesID(e, feed.Rows(ctx, lines, done), func() {
 		close(done)
 		stop()
-	})
-}
-
-// logLine splits docker's RFC 3339 timestamp off a line when there is
-// one; NewLogLine reads the level.
-func logLine(l string) comp.LogLineView {
-	rest := l
-	for _, stream := range []string{"O ", "E "} { // docker's stdout / stderr mark
-		if s, ok := strings.CutPrefix(l, stream); ok {
-			rest = s
-		}
-	}
-	if ts, msg, ok := strings.Cut(rest, " "); ok {
-		if at, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			return comp.NewLogLine(at, msg)
-		}
-	}
-	return comp.NewLogLine(time.Time{}, l)
+	}, feed.Reset(), render.LogGap)
 }

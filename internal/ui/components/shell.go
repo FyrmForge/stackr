@@ -82,6 +82,9 @@ type Shell struct {
 	// TimeZone is the viewer's users.time_zone, <body data-tz> for <local-time>:
 	// "" = the browser's, else an IANA name.
 	TimeZone string
+	// LiveWS puts data-live-ws on <body>: the streams ride the shared live
+	// sockets. false = STACKR_LIVE=sse, every stream on EventSource.
+	LiveWS bool
 }
 
 type themeKey struct{}
@@ -90,6 +93,20 @@ type themeKey struct{}
 // renders it with no request) still finds it: v0's ThemeContext.
 func WithTheme(ctx context.Context, theme string) context.Context {
 	return context.WithValue(ctx, themeKey{}, theme)
+}
+
+type liveSSEKey struct{}
+
+// WithLiveSSE marks a request whose panel runs STACKR_LIVE=sse: no live
+// socket, every stream stays on EventSource. Off is the zero value.
+func WithLiveSSE(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveSSEKey{}, true)
+}
+
+// LiveSSE reports whether WithLiveSSE marked the request.
+func LiveSSE(ctx context.Context) bool {
+	v, _ := ctx.Value(liveSSEKey{}).(bool)
+	return v
 }
 
 type reqKey struct{}

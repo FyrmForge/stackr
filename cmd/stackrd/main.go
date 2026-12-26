@@ -65,7 +65,18 @@ var (
 	envEmailMock      = config.GetEnvOrDefaultBool("EMAIL_MOCK", false)
 	envHamrDevURL     = config.GetEnvOrDefault("HAMR_DEV_URL", "http://localhost:3000")
 	envTrustedProxies = config.GetEnvCSV("TRUSTED_PROXIES")
+	// STACKR_LIVE=sse turns the live sockets off: every stream stays on EventSource.
+	// Once the sockets have proven themselves, the way back goes:
+	// server: this switch, liveSSE and its test, Deps.LiveSSE and its gate in
+	// internal/web/server.go, WithLiveSSE, LiveSSE, Shell.LiveWS, data-live-ws;
+	// browser, ui/ts/live-socket.ts: liveWs, native, logsNative, toNative, inner,
+	// probe, fallback, alive, HEALTH_URL and the stored verdict.
+	// internal/api/stream/ws.go stays: the terminal and port forward need it.
+	envLiveSSE = liveSSE(config.GetEnvOrDefault("STACKR_LIVE", ""))
 )
+
+// liveSSE is the STACKR_LIVE switch: exactly "sse" means no live socket.
+func liveSSE(v string) bool { return v == "sse" }
 
 func main() {
 	generateFlag := flag.Bool("generate", false, "generate static pages and exit")
@@ -353,6 +364,7 @@ func run(log *slog.Logger, generate bool) error {
 		EmailSender:   emailSender,
 		GitHubWeb:     cfg.KindOptions["github"]["url"],
 		GitHubAvatars: cfg.GitHubAvatars,
+		LiveSSE:       envLiveSSE,
 	})
 
 	if spec != nil {
@@ -364,7 +376,10 @@ func run(log *slog.Logger, generate bool) error {
 	}
 
 	log.Info("starting server", "port", envPort, "devMode", envDevMode)
-	return srv.Start()
+	err = srv.Start()
+	// before the deferred closes: a terminal still writes its close rows
+	stream.WaitStopped()
+	return err
 }
 
 // checkPanelDB runs first in every path that touches the database (serve,

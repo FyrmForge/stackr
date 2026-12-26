@@ -17,6 +17,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -93,6 +94,11 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 	return x, err
 }
 
+// xword is the word the drawer draws and its stream compares.
+func xword(v service.ConnectorInstallView) string {
+	return v.Word() + "/" + v.NodeID + "/" + strconv.Itoa(v.MemoryMB) + "/" + strconv.FormatFloat(v.CPU, 'f', -1, 64) + "/" + v.Digest + "/" + v.Version + "/" + strconv.Itoa(v.Connections) + "/" + strconv.FormatBool(v.Lifecycle != nil)
+}
+
 // frame is the shell the tile drawer uses: title, status word, the tab strip
 // and the stream that keeps the header and the Status tab current.
 func (x xinst) frame(tab string) comp.DrawerView {
@@ -108,20 +114,18 @@ func (x xinst) frame(tab string) comp.DrawerView {
 		Tabs:      xui.Tabs,
 		Tab:       tab,
 		Notice:    xui.Badge(x.v.Word()),
-		Stream:    x.base + "/live?tab=" + tab,
 		StreamEnd: "end",
 		Actions:   comp.LiveHead(x.base, tab, templ.NopComponent),
 		Location:  "on " + x.v.NodeName,
 	}
 	if x.v.Lifecycle != nil {
 		f.Tabs = xui.Tabs[:1]
-		f.Stream += "&lifecycle=1"
 	}
 	if !contains(xui.Tabs, tab) {
 		f.Tab = xui.Tabs[0]
-		f.Stream = x.base + "/live?tab=" + f.Tab
 		f.Actions = comp.LiveHead(x.base, f.Tab, templ.NopComponent)
 	}
+	f.Stream = x.base + "/live?tab=" + f.Tab + "&was=" + stream.Mark(xword(x.v))
 	return f
 }
 
@@ -391,53 +395,19 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	}
 	defer release()
 	ctx := g.Context()
-	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200)
+	feed := render.NewLogFeed(c.Request().Header.Get("Last-Event-ID"))
+	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200, feed.Since)
 	if err != nil {
+		if ctx.Err() != nil && g.Live() {
+			return nil // the viewer left while the log was opening
+		}
 		return middleware.HTTPError(cmp.Or(g.Refused(), err))
 	}
-	out, done := make(chan stream.HTML), make(chan struct{})
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					return
-				}
-				b, err := render.Event(ctx, comp.LogLine(xLogLine(l)))
-				if err != nil {
-					return
-				}
-				select {
-				case out <- b:
-				case <-done:
-					return
-				}
-			case <-done:
-				return
-			}
-		}
-	}()
-	return stream.Lines(c, out, func() {
+	done := make(chan struct{})
+	return stream.LinesID(c, feed.Rows(ctx, lines, done), func() {
 		close(done)
 		stop()
-	})
-}
-
-// xLogLine splits docker's stream mark and RFC 3339 timestamp off a line.
-func xLogLine(l string) comp.LogLineView {
-	rest := l
-	for _, s := range []string{"O ", "E "} {
-		if r, ok := strings.CutPrefix(l, s); ok {
-			rest = r
-		}
-	}
-	if ts, msg, ok := strings.Cut(rest, " "); ok {
-		if at, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			return comp.NewLogLine(at, msg)
-		}
-	}
-	return comp.NewLogLine(time.Time{}, l)
+	}, feed.Reset(), render.LogGap)
 }
 
 // GET <base>/live[?tab=status]: the open drawer's stream. "word" when what
@@ -451,9 +421,8 @@ func (h *handler) xLive(c *echo.Context) error {
 		return middleware.HTTPError(err)
 	}
 	withStatus := c.QueryParam("tab") == "status"
-	openedWithLifecycle := c.QueryParam("lifecycle") == "1"
 	var last time.Time
-	var word, sent string
+	word, sent := c.QueryParam("was"), ""
 	var over bool
 	latest := h.follow(c, x)
 	// gone replaces the drawer of an install the viewer no longer has
@@ -495,12 +464,8 @@ func (h *handler) xLive(c *echo.Context) error {
 		}
 		x.v = cur
 		var out []stream.Msg
-		w := cur.Word() + "/" + cur.NodeID + "/" + strconv.Itoa(cur.MemoryMB) + "/" + strconv.FormatFloat(cur.CPU, 'f', -1, 64) +
-			"/" + cur.Digest + "/" + cur.Version + "/" + strconv.Itoa(cur.Connections)
-		if cur.Lifecycle != nil {
-			w += "/lifecycle"
-		}
-		if (word != "" && w != word) || (word == "" && openedWithLifecycle != (cur.Lifecycle != nil)) {
+		w := stream.Mark(xword(cur))
+		if word != "" && w != word {
 			out = append(out, stream.Msg{Name: "word", Body: stream.HTML(w)})
 		}
 		word = w
@@ -528,8 +493,8 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 		{"/-/xconnectors/:install", a.Authed(), a.Require("connector.admin")}, // the other routes check admin in xinst: anyone else is not found
 	} {
 		site.GET(l.path, h.xDrawer, l.gate)
-		site.GET(l.path+"/live", h.xLive, l.gate)
-		site.GET(l.path+"/logs/stream", h.xLogStream, l.gate)
+		stream.GET(site, l.path+"/live", wire.Drawer, h.xLive, l.gate)
+		stream.GET(site, l.path+"/logs/stream", wire.Logs, h.xLogStream, l.gate)
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)
 		site.POST(l.path+"/remove", h.xRemove, l.gate)

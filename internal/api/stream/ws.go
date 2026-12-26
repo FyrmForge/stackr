@@ -76,6 +76,12 @@ func hasToken(h http.Header, key, token string) bool {
 // reason. ctx stays alive until that close is sent: cancelling it first drops
 // the connection without a word. Callers stop their bytes on the guard.
 func Socket(c *echo.Context) (ws *websocket.Conn, ctx context.Context, done func(), err error) {
+	return socket(c, nil)
+}
+
+// socket is Socket with a last word: before runs ahead of the guard's close,
+// inside the same closeWait, so it must return well within it.
+func socket(c *echo.Context, before func()) (ws *websocket.Conn, ctx context.Context, done func(), err error) {
 	g, release, err := Open(c)
 	if err != nil {
 		var he *echo.HTTPError
@@ -101,7 +107,13 @@ func Socket(c *echo.Context) (ws *websocket.Conn, ctx context.Context, done func
 				code = websocket.StatusTryAgainLater
 			}
 			sent := make(chan struct{})
-			go func() { _ = ws.Close(code, cause.Error()); close(sent) }()
+			go func() {
+				defer close(sent)
+				if before != nil {
+					before()
+				}
+				_ = ws.Close(code, cause.Error())
+			}()
 			select {
 			case <-sent:
 			case <-time.After(closeWait):
@@ -113,7 +125,7 @@ func Socket(c *echo.Context) (ws *websocket.Conn, ctx context.Context, done func
 			}
 		})
 	})
-	go keepalive(ctx, cancel, ws)
+	go keepalive(ctx, cancel, ws, PingEvery)
 	done = func() {
 		release()
 		// a cancel now would drop the connection under the guard's close
@@ -142,15 +154,15 @@ func (h *hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
-func keepalive(ctx context.Context, cancel func(), ws *websocket.Conn) {
-	t := time.NewTicker(PingEvery)
+func keepalive(ctx context.Context, cancel func(), ws *websocket.Conn, every time.Duration) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pctx, stop := context.WithTimeout(ctx, PingEvery)
+			pctx, stop := context.WithTimeout(ctx, every)
 			err := ws.Ping(pctx)
 			stop()
 			if err != nil {

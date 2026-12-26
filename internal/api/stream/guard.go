@@ -127,7 +127,14 @@ func Open(c *echo.Context) (g *Guard, release func(), err error) {
 		return nil, nil, refusal(err)
 	}
 	c.Set(guardKey, g)
+	leave := func() bool { return true }
+	if s := sinkOf(c); s != nil {
+		// The socket let go: end what the handler waits on. Not a cut, so
+		// there is no cause.
+		leave = context.AfterFunc(s.ctx, func() { g.cancel(context.Canceled) })
+	}
 	return g, sync.OnceFunc(func() {
+		leave()
 		c.Set(guardKey, nil)
 		g.release()
 	}), nil
@@ -423,7 +430,8 @@ func (g *Guard) Go(f func()) { g.cleanups.Go(f) }
 
 func (g *Guard) cut(cause, last error) {
 	g.mu.Lock()
-	if g.cause != nil || g.released {
+	// an ended ctx without a cause is a viewer that left: nothing to refuse
+	if g.cause != nil || g.released || g.ctx.Err() != nil {
 		g.mu.Unlock()
 		return
 	}

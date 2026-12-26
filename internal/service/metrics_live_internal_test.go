@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/service/internal/metrics"
 )
 
@@ -54,5 +57,25 @@ func TestRunPointsReachGraphs(t *testing.T) {
 	got, err := o.metricsStore().Query(context.Background(), "tile:t1", time.Now().Add(-time.Hour), time.Now().Add(time.Minute), time.Minute)
 	if err != nil || len(got["run_s"]) != 1 {
 		t.Fatalf("stored = %v %v", got, err)
+	}
+}
+
+// The points event may carry only the bodies MetricsAfter really returns, so
+// the contract is checked against what it sends for a node and a tile scope.
+func TestMetricsPointsBodyTypes(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(2_000_000, 0)
+	o := &Orchestrator{}
+	o.metrics.seq, o.metrics.last = 1, []metrics.Point{
+		{Key: "node:a", Name: "cpu_pct", T: t0, V: 1},
+		{Key: "tile:t", Name: "mem", T: t0, V: 2},
+	}
+	nodeBody, _ := o.MetricsAfter(MetricsScope{key: "node:a"}, 0)
+	tileBody, _ := o.MetricsAfter(MetricsScope{key: "tile:t", tile: "t"}, 0)
+	ct, _ := wire.For(wire.Metrics)
+	ev, _ := ct.Event("points")
+	got := []string{fmt.Sprintf("%T", nodeBody), fmt.Sprintf("%T", tileBody)}
+	if !slices.Equal(ev.Types, got) {
+		t.Fatalf("points allows %v, MetricsAfter sends %v", ev.Types, got)
 	}
 }

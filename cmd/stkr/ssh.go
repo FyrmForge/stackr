@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 
@@ -37,6 +38,13 @@ func (a *app) ssh() *cobra.Command {
 			}
 			defer func() { _ = ws.CloseNow() }()
 			ws.SetReadLimit(1 << 20)
+			// declared before the restore, so it prints after it
+			reason := ""
+			defer func() {
+				if reason != "" {
+					_, _ = fmt.Fprintln(a.errw, "closed: "+reason)
+				}
+			}()
 			fd := int(os.Stdin.Fd())
 			old, err := term.MakeRaw(fd)
 			if err != nil {
@@ -81,11 +89,12 @@ func (a *app) ssh() *cobra.Command {
 					continue
 				}
 				var m struct {
-					Type string
-					Code int
+					Type   string
+					Code   int
+					Reason string
 				}
 				if json.Unmarshal(b, &m) == nil && m.Type == "exit" {
-					code, exited = m.Code, true
+					code, exited, reason = m.Code, true, m.Reason
 				}
 			}
 			if code != 0 {

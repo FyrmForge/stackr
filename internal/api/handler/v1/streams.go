@@ -11,7 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -177,7 +177,7 @@ func (h *H) SliceForward() Endpoint {
 
 func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error)) Endpoint {
 	return Streamed("websocket", func(c *echo.Context) error {
-		if err := stream.Check(c); err != nil {
+		if err := h.origin(c); err != nil {
 			return err
 		}
 		port := 0
@@ -279,14 +279,12 @@ func (l liveReader) Read(p []byte) (int, error) {
 }
 
 // Terminal is an interactive shell in one replica over a websocket
-// (?container=, ?shell=). Binary frames are the terminal's bytes both ways;
-// a text frame {"type":"resize","cols":n,"rows":n} in resizes it; the last
-// frame out is text {"type":"exit","code":n}. Everything that can fail
-// (no replica, a system container, exec create) answers an HTTP status
-// before the upgrade.
+// (?container=, ?shell=), pumped by stream.Terminal. Everything that can fail
+// (no replica, a system container, exec create) answers an HTTP status before
+// the upgrade.
 func (h *H) Terminal() Endpoint {
 	return Streamed("websocket", func(c *echo.Context) error {
-		if err := stream.Check(c); err != nil {
+		if err := h.origin(c); err != nil {
 			return err
 		}
 		g, release, err := stream.Open(c)
@@ -294,81 +292,33 @@ func (h *H) Terminal() Endpoint {
 			return err
 		}
 		defer release()
-		conn, resize, end, err := h.Orch.Shell(g.Context(),
+		ctx, ready, done := stream.Setup(c, g)
+		defer done()
+		conn, resize, finish, err := h.Orch.Shell(ctx,
 			who(c), tileID(c), c.QueryParam("container"), c.QueryParam("shell"))
 		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(context.Cause(ctx), &he) {
+				err = he
+			}
 			return cmp.Or(g.Refused(), err)
 		}
-		finish := sync.OnceValue(end)
-		// from the guard itself: both pumps may be stuck
-		g.OnCut(func(error) { g.Go(func() { finish() }) })
-		if err := g.Refused(); err != nil {
-			return err
-		}
-		ws, ctx, done, err := stream.Socket(c)
-		if err != nil {
-			finish()
-			return nil
-		}
-		defer done()
-		ws.SetReadLimit(1 << 20)
-		out, gone := make(chan struct{}), make(chan struct{})
-		go func() { // the shell's bytes to the client
-			defer close(out)
-			buf := make([]byte, 32<<10)
-			for {
-				n, err := conn.Read(buf)
-				if !g.Live() {
-					return
-				}
-				if n > 0 && ws.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
-					return
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
-		go func() { // the client's keys and resizes to the shell
-			defer close(gone)
-			for {
-				typ, b, err := ws.Read(ctx)
-				if err != nil {
-					return
-				}
-				if !g.Live() {
-					continue // read on: the close handshake is answered here
-				}
-				if typ == websocket.MessageBinary {
-					if _, err := conn.Write(b); err != nil {
-						return
-					}
-					continue
-				}
-				var m struct {
-					Type       string
-					Cols, Rows uint
-				}
-				if json.Unmarshal(b, &m) == nil && m.Type == "resize" && m.Cols > 0 && m.Rows > 0 {
-					_ = resize(m.Cols, m.Rows)
-				}
-			}
-		}()
-		select {
-		case <-g.Context().Done(): // done() waits for the guard's close
-		case <-out: // the shell ended: tell the client how
-			if !g.Live() {
-				return nil
-			}
-			code := finish()
-			msg, _ := json.Marshal(map[string]any{"type": "exit", "code": code})
-			_ = ws.Write(ctx, websocket.MessageText, msg)
-			_ = ws.Close(websocket.StatusNormalClosure, "")
-		case <-gone:
-			finish()
-		}
-		return nil
+		ready()
+		return stream.Terminal(c, stream.TermOptions{
+			Session: &stream.TermSession{Conn: conn, Resize: resize, Finish: finish},
+		})
 	}).Q("container", "shell").Describe(
 		"A websocket upgrade: binary frames are the terminal's bytes both ways; a text frame " +
-			"{\"type\":\"resize\",\"cols\":n,\"rows\":n} resizes it, and the last frame out is text {\"type\":\"exit\",\"code\":n}.")
+			"{\"type\":\"resize\",\"cols\":n,\"rows\":n} resizes it, text {\"type\":\"ready\"} comes once the shell takes input, and the last frame out is text {\"type\":\"exit\",\"code\":n}, " +
+			"with a \"reason\" when something other than the shell ended it.")
+}
+
+// origin is the upgrade check of a terminal or tunnel. A key holder (stkr)
+// sends no Origin; a browser with its cookie always does.
+func (h *H) origin(c *echo.Context) error {
+	// the same test as the access middleware: anything else is the cookie
+	if strings.HasPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ") {
+		return stream.Check(c)
+	}
+	return stream.CheckBrowser(c, h.CookieSecure)
 }

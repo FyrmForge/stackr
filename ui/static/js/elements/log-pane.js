@@ -5,6 +5,7 @@ class LogPane extends HTMLElement {
     observer = null;
     follow = true;
     pinned = 0;
+    frame = 0;
     onInput = (e) => {
         const el = e.target;
         if (el.matches("[data-search], [data-level]")) {
@@ -23,6 +24,7 @@ class LogPane extends HTMLElement {
                 break;
             case "follow":
                 this.follow = el.checked;
+                this.pinned = 0;
                 if (this.follow)
                     this.scrollDown();
                 break;
@@ -31,9 +33,17 @@ class LogPane extends HTMLElement {
     onState = (e) => {
         this.setAttribute("state", STATE[e.type]);
     };
+    onReset = () => {
+        this.lines()?.replaceChildren();
+        this.pinned = 0;
+        if (!this.hasAttribute("gap"))
+            return;
+        this.removeAttribute("gap");
+        this.lines()?.append(Object.assign(document.createElement("div"), { className: "text-rw-faint", textContent: "Some lines may be missing here." }));
+    };
     onScroll = () => {
         const l = this.lines();
-        if (!l || !this.follow || l.scrollTop >= this.pinned - 4)
+        if (!l || !this.follow || l.scrollTop >= Math.min(this.pinned, l.scrollHeight - l.clientHeight) - 4)
             return;
         this.follow = false;
         const box = this.querySelector('[data-toggle="follow"]');
@@ -51,15 +61,28 @@ class LogPane extends HTMLElement {
         this.addEventListener("change", this.onInput);
         for (const t of Object.keys(STATE))
             this.addEventListener(t, this.onState);
+        this.addEventListener("sse:reset", this.onReset);
         const lines = this.lines();
         if (!lines)
             return;
         lines.addEventListener("scroll", this.onScroll);
+        lines.style.overflowAnchor = "none";
         this.observer = new MutationObserver((records) => {
+            const over = lines.childElementCount - MAX;
+            const before = over > 0 && !this.follow ? lines.scrollHeight : 0;
+            if (over > 0) {
+                const r = document.createRange();
+                r.setStartBefore(lines.children[0]);
+                r.setEndAfter(lines.children[over - 1]);
+                r.deleteContents();
+            }
+            if (before)
+                lines.scrollTop -= before - lines.scrollHeight;
+            const c = this.criteria();
             for (const r of records)
-                r.addedNodes.forEach((n) => this.filter(n));
-            while (lines.childElementCount > MAX)
-                lines.firstElementChild?.remove();
+                for (const n of r.addedNodes)
+                    if (n instanceof HTMLElement && n.parentNode === lines)
+                        this.filter(n, c);
             if (this.follow)
                 this.scrollDown();
         });
@@ -73,30 +96,41 @@ class LogPane extends HTMLElement {
         this.removeEventListener("change", this.onInput);
         for (const t of Object.keys(STATE))
             this.removeEventListener(t, this.onState);
+        this.removeEventListener("sse:reset", this.onReset);
         this.lines()?.removeEventListener("scroll", this.onScroll);
     }
     lines() {
         return this.querySelector("[data-lines]");
     }
     scrollDown() {
-        const lines = this.lines();
-        if (!lines)
+        if (this.frame)
             return;
-        lines.scrollTop = lines.scrollHeight;
-        this.pinned = lines.scrollTop;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = 0;
+            const lines = this.lines();
+            if (!lines || !this.follow)
+                return;
+            lines.scrollTop = lines.scrollHeight;
+            this.pinned = lines.scrollTop;
+        });
     }
     filterAll() {
-        this.lines()?.childNodes.forEach((n) => this.filter(n));
+        const c = this.criteria();
+        this.pinned = 0;
+        if (this.follow)
+            this.scrollDown();
+        this.lines()?.childNodes.forEach((n) => n instanceof HTMLElement && this.filter(n, c));
     }
-    filter(node) {
-        if (!(node instanceof HTMLElement))
-            return;
-        const min = this.querySelector("[data-level]")?.value ?? "";
-        const query = (this.querySelector("[data-search]")?.value ?? "").toLowerCase();
+    criteria() {
+        return {
+            min: this.querySelector("[data-level]")?.value ?? "",
+            query: (this.querySelector("[data-search]")?.value ?? "").toLowerCase(),
+        };
+    }
+    filter(node, c) {
         const rank = RANK[node.dataset.level ?? ""];
-        const levelOK = min === "" || rank === undefined || rank <= (RANK[min] ?? 3);
-        const textOK = query === "" || (node.textContent ?? "").toLowerCase().includes(query);
-        node.hidden = !(levelOK && textOK);
+        const levelOK = c.min === "" || rank === undefined || rank <= (RANK[c.min] ?? 3);
+        node.hidden = !levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query));
     }
 }
 customElements.define("log-pane", LogPane);

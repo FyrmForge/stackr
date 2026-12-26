@@ -17,6 +17,8 @@ g.document = {
 };
 g.window = g;
 g.htmx = { trigger: noop, defineExtension: noop };
+// main.js runs a 15 s sweep: no timer, so node exits when the tests do
+(globalThis as { setInterval?: unknown }).setInterval = () => 0;
 await import("../static/js/main.js");
 
 const field = (o: Record<string, unknown>) => ({ type: "text", tagName: "INPUT", value: "", defaultValue: "", ...o });
@@ -28,6 +30,8 @@ test("a field that differs from what arrived is dirty", () => {
   assert.equal(pollDirty(root([field({ value: "typed" })])), true);
   assert.equal(pollDirty(root([field({ type: "checkbox", checked: true, defaultChecked: false })])), true);
   assert.equal(pollDirty(root([field({ type: "hidden", value: "x" })])), false);
+  // the canvas view options are kept in the browser, not a form being filled in
+  assert.equal(pollDirty(root([field({ type: "checkbox", checked: true, defaultChecked: false, dataset: { look: "snap" } })])), false);
   const opt = (defaultSelected: boolean) => ({ defaultSelected });
   const select = (options: unknown[], selectedIndex: number) => ({ type: "select-one", tagName: "SELECT", multiple: false, options, selectedIndex });
   // no option marked selected: the browser selects option 0, which is not dirty

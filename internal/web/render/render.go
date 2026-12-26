@@ -116,7 +116,7 @@ func Bare(c *echo.Context, status int, title string, body templ.Component) error
 // Shell reads what the layout shows off the request. Every read tolerates
 // its middleware being absent (static generation, tests).
 func Shell(c *echo.Context, title string) components.Shell {
-	s := components.Shell{Title: title}
+	s := components.Shell{Title: title, LiveWS: !components.LiveSSE(c.Request().Context())}
 	s.CSRF, _ = c.Get("csrf").(string)
 	if f := hamrmw.GetFlash(c); f != nil {
 		s.Flash = components.Flash{Message: f.Message, Kind: string(f.Type)}

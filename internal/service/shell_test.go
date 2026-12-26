@@ -33,7 +33,11 @@ func TestShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer finish()
+	defer func() {
+		if a, b := finish("exit"), finish("idle"); a != b {
+			t.Errorf("finish twice = %d then %d", a, b)
+		}
+	}()
 	_ = conn
 	last := env.Docker.Calls()[len(env.Docker.Calls())-1]
 	if last.String() != "ExecTTY(c-live, zsh)" {

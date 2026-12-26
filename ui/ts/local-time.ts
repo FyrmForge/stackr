@@ -7,17 +7,32 @@
 
 // fmtTime is iso in zone ("" = the browser's) laid out like Go's
 // time.Format: Jan 01 2006 02 2 15 04 05 are the tokens, the rest is literal.
+// Building a formatter costs far more than using one, and a log page formats
+// a time per row: each zone's pair is built once.
+const formatters = new Map<string, [Intl.DateTimeFormat, Intl.DateTimeFormat]>();
+function formatterPair(zone: string): [Intl.DateTimeFormat, Intl.DateTimeFormat] {
+  let pair = formatters.get(zone);
+  if (!pair) {
+    pair = [
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: zone || undefined,
+        year: "numeric", month: "short", day: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+      }),
+      new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }),
+    ];
+    formatters.set(zone, pair);
+  }
+  return pair;
+}
+
 export function fmtTime(iso: string, layout: string, zone: string): string {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
   const p: Record<string, string> = {};
-  const f = new Intl.DateTimeFormat("en-US", {
-    timeZone: zone || undefined,
-    year: "numeric", month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  });
+  const [f, m] = formatterPair(zone);
   for (const x of f.formatToParts(d)) p[x.type] = x.value;
-  const mm = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }).format(d);
+  const mm = m.format(d);
   const tok: Record<string, string> = {
     Jan: p.month, "01": mm, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
     "15": p.hour, "04": p.minute, "05": p.second,

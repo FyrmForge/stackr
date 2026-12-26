@@ -24,6 +24,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -56,7 +58,7 @@ func scope(c *echo.Context) service.Scope {
 // page's "/-/" (never a slug). The env stream is the canvas's.
 func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	e := "/:org/:stack/:env/-"
-	g.GET(e+"/jobs/:job/events", h.JobEvents, a.Require("deployment.read"))
+	stream.GET(g, e+"/jobs/:job/events", wire.Job, h.JobEvents, a.Require("deployment.read"))
 	logPage := func(c *echo.Context) error { return render.JobLogPage(c, h.orch, render.EnvURL(c)) }
 	g.GET(e+"/jobs/:job", logPage, a.Require("deployment.read"))
 	g.GET(e+"/jobs/:job/log", logPage, a.Require("deployment.read"))
@@ -64,8 +66,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(e+"/new-tile", h.NewTile, a.Require("tile.write"))
 	g.POST(e+"/new-tile", h.CreateTile, a.Require("tile.write"))
 	g.GET(e+"/instances/:tile", h.Instance, a.Require("tile.read"))
-	g.GET(e+"/instances/:tile/metrics/events", h.InstanceMetricsEvents, a.Require("tile.read"))
-	g.GET(e+"/instances/:tile/live", h.InstanceLive, a.Require("tile.read"))
+	stream.GET(g, e+"/instances/:tile/metrics/events", wire.Metrics, h.InstanceMetricsEvents, a.Require("tile.read"))
+	stream.GET(g, e+"/instances/:tile/live", wire.Drawer, h.InstanceLive, a.Require("tile.read"))
 	g.POST(e+"/instances/:tile/deploy", h.instanceJob("deploy queued", h.orch.Deploy), a.Require("tile.write"))
 	g.POST(e+"/instances/:tile/stop", h.instanceJob("stop queued", h.orch.StopTile), a.Require("tile.write"))
 	g.POST(e+"/instances/:tile/delete", h.InstanceDelete, a.Require("tile.write"))
@@ -92,7 +94,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(e+"/instances/:tile/extensions/plan", h.PGExtPlan, a.Require("tile.write"))
 	g.POST(e+"/instances/:tile/extensions/apply", h.PGExtApply, a.Require("tile.write"))
 	g.GET(e+"/slices/:tile", h.Slice, a.Require("tile.read"))
-	g.GET(e+"/slices/:tile/live", h.SliceLive, a.Require("tile.read"))
+	stream.GET(g, e+"/slices/:tile/live", wire.Drawer, h.SliceLive, a.Require("tile.read"))
 	g.POST(e+"/slices/:tile/extensions", h.SliceExtensions, a.Require("tile.write"))
 	g.POST(e+"/slices/:tile/default-access", h.SliceDefaultAccess, a.Require("tile.write"))
 	g.POST(e+"/slices/:tile/access", h.SliceAccess, a.Require("tile.write"))
@@ -580,6 +582,7 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		Base:     render.EnvURL(c) + "/-/instances/" + t.Slug,
 		Tab:      instance.Tab(tab),
 		Status:   st.Word,
+		Was:      st.Word,
 		Running:  st.Word == "running",
 		ReadOnly: !can(c, s, "tile.write"),
 		Location: s.Stack.Name + " / " + s.Env.Name,

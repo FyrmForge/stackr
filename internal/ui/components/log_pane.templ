@@ -1,13 +1,15 @@
 package components
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
 
 // LogPaneView is a followed log. The SSE stream sends "line" events, each
-// one rendered LogLine, and "end" when the source is done. Level and
-// Search are the starting filters, read from the page URL by the handler.
+// one rendered LogLine, "reset" when the rows so far no longer continue (the
+// pane empties), and "end" when the source is done. Level and Search are the
+// starting filters, read from the page URL by the handler.
 type LogPaneView struct {
 	StreamURL string
 	Level     string // "" | error | warn | info | debug
@@ -45,6 +47,7 @@ templ LogPane(v LogPaneView) {
 			hx-ext="sse"
 			sse-connect={ v.StreamURL }
 			sse-swap="line"
+			hx-trigger="sse:reset"
 			hx-swap="beforeend"
 			sse-close="end"
 		></div>
@@ -65,18 +68,43 @@ type LogLineView struct {
 	Tok    string
 	Segs   []LogSeg
 	Fields []LogField // a JSON line's other keys; Text is its message
+	Cut    bool       // the line was longer than what is sent
 }
 
 // LogLine is one line on one line: the lines box is white-space: pre, so
 // templ's spacing around statements would show.
 templ LogLine(l LogLineView) {
 	if len(l.Fields) > 0 {
-		<div data-level={ l.Level }><details class="open:bg-rw-inset/40 open:rounded-sm"><summary class="cursor-pointer list-none"><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>{ l.Text } <span class="text-rw-faint">{ fieldsLabel(len(l.Fields)) }@logChevron()</span></summary>@logFields(l.Fields, l.fieldsPad())</details></div>
+		<div data-level={ l.Level }><details class="open:bg-rw-inset/40 open:rounded-sm"><summary class="cursor-pointer list-none"><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>{ l.Text } <span class="text-rw-faint">{ fieldsLabel(len(l.Fields)) }@logChevron()</span></summary>@logFields(l.Fields, l.fieldsPad())</details>@cutMark(l.Cut)</div>
 	} else if l.Segs != nil {
-		<div data-level={ l.Level }><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>@logSegs(l.Segs)</div>
+		<div data-level={ l.Level }><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>@logSegs(l.Segs)@cutMark(l.Cut)</div>
 	} else {
-		<div data-level={ l.Level }><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>{ l.part(0) }<span data-tok>{ l.part(1) }</span>{ l.part(2) }</div>
+		<div data-level={ l.Level }><span data-ts>@Time(l.Time, "15:04:05") { { " " } }</span>{ l.part(0) }<span data-tok>{ l.part(1) }</span>{ l.part(2) }@cutMark(l.Cut)</div>
 	}
+}
+
+// cutMark ends a row whose line was too long to send whole.
+templ cutMark(cut bool) {
+	if cut {
+		<span class="text-rw-faint">{ " (line cut)" }</span>
+	}
+}
+
+// LogGap stands where lines were dropped because they came too fast.
+templ LogGap(n int) {
+	<div class="text-rw-faint" data-gap>{ skipped(n) }</div>
+}
+
+// LogMissing stands where a resumed view may have lost lines.
+templ LogMissing() {
+	<div class="text-rw-faint" data-gap>Some lines may be missing here.</div>
+}
+
+func skipped(n int) string {
+	if n == 1 {
+		return "1 line skipped."
+	}
+	return strconv.Itoa(n) + " lines skipped."
 }
 
 // logSegs draws a coloured line's runs; the look is CSS on the data attrs.

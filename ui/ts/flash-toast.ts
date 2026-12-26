@@ -17,12 +17,18 @@ const RECONNECT_MS = 10000;
 const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
 
-type ReqDetail = { elt?: Element; successful?: boolean; timeout?: number };
+type ReqDetail = { elt?: Element; requestConfig?: { elt?: Element }; successful?: boolean; timeout?: number };
 
 // background: the request comes from an `every` poll. Polls and `load`
 // triggers both start without a user event, so the event can't tell them
 // apart; a `load` is drawer content the user just opened, its error shows.
+// A poll's element is swapped out by its own answer, so it is remembered at
+// request start: afterwards it has no hx-trigger to read, and htmx reports
+// on a parent still in the page, with the poll's element in requestConfig.
+const polls = new WeakSet<Element>();
 function background(d: ReqDetail): boolean {
+  const from = d.requestConfig?.elt ?? d.elt;
+  if (from && polls.has(from)) return true;
   const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
   return /\bevery\b/.test(t);
 }
@@ -54,7 +60,10 @@ class FlashToast extends HTMLElement {
 
   private onConfigRequest = (e: Event): void => {
     const d = (e as CustomEvent<ReqDetail>).detail;
-    if (background(d)) d.timeout = POLL_TIMEOUT_MS;
+    if (background(d)) {
+      d.timeout = POLL_TIMEOUT_MS;
+      if (d.elt) polls.add(d.elt);
+    }
   };
 
   private onTimeout = (e: Event): void => {
@@ -76,6 +85,7 @@ class FlashToast extends HTMLElement {
   };
 
   private backgroundFailed(): void {
+    if (document.getElementById("stale-page")?.hidden === false) return; // out of date: polls will not recover
     const now = Date.now();
     if (!this.failingSince) this.failingSince = now;
     if (this.reconnecting || now - this.failingSince < RECONNECT_MS) return;

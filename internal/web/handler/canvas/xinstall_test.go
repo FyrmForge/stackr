@@ -97,7 +97,7 @@ func TestXInstallStatusTab(t *testing.T) {
 		t.Fatalf("status = %d\n%s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	has(t, body, `id="tab-status"`, "Acme DNS", `sse-swap="gone" hx-swap="delete"`, ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status")+`"`,
+	has(t, body, `id="tab-status"`, "Acme DNS", `sse-swap="gone" hx-swap="delete"`, ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status&amp;was="),
 		`sse-swap="status"`, "tab=logs", "tab=settings")
 	lacks(t, body, "tab=limits", "tab=remove")
 
@@ -372,7 +372,7 @@ lifecycle:
 	was := stream.PollEvery
 	stream.PollEvery = 20 * time.Millisecond
 	defer func() { stream.PollEvery = was }()
-	events, done, cancel := r.admin.open(r.srvPath("/live?tab=status&lifecycle=1"))
+	events, done, cancel := r.admin.open(r.srvPath("/live?tab=status"))
 	defer cancel()
 	time.Sleep(100 * time.Millisecond)
 	recovery.Set("evidence", "Accepted unfinished provider cleanup.")
@@ -590,6 +590,42 @@ func TestXInstallLiveStream(t *testing.T) {
 	<-done
 	out := rec.Body.String()
 	has(t, out, "event: status", "No warnings.", "event: word", "Quota is low.")
+}
+
+// The drawer's stream starts from the word the drawer drew: an unchanged
+// install sends no word, and a change between the draw and the connect is
+// sent once.
+func TestXInstallLiveWordFromDraw(t *testing.T) {
+	r := newXRig(t)
+	defer canvas.XLiveEvery(20 * time.Millisecond)()
+	was := stream.PollEvery
+	stream.PollEvery = 20 * time.Millisecond
+	defer func() { stream.PollEvery = was }()
+	draw := func() string {
+		page := r.owner.do(t, "GET", r.orgPath("?tab=status"), nil, true).Body.String()
+		const attr = `sse-connect="`
+		i := strings.Index(page, attr)
+		if i < 0 {
+			t.Fatalf("the drawer has no stream:\n%s", page)
+		}
+		addr, _, _ := strings.Cut(page[i+len(attr):], `"`)
+		return html.UnescapeString(addr)
+	}
+	connect := func(addr string) string {
+		rec, done, cancel := r.owner.open(addr)
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+		<-done
+		return rec.Body.String()
+	}
+	addr := draw()
+	if out := connect(addr); strings.Contains(out, "event: word") {
+		t.Errorf("unchanged install sent word:\n%s", out)
+	}
+	r.env.InstallProblem(t, r.orgInst, "quota", "Quota is low.", time.Now())
+	if out := connect(addr); strings.Count(out, "event: word\n") != 1 {
+		t.Errorf("word sent %d times, want once:\n%s", strings.Count(out, "event: word\n"), out)
+	}
 }
 
 var _ = service.CanvasHome

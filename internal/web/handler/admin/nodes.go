@@ -18,6 +18,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -59,7 +61,7 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		return "Rejected.", nil, h.orch.RejectJoin(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
 	g.GET(nodesBase+"/:node", h.nodeDrawer, m)
-	g.GET(nodesBase+"/:node/metrics/events", h.nodeMetricsEvents, m)
+	stream.GET(g, nodesBase+"/:node/metrics/events", wire.Metrics, h.nodeMetricsEvents, m)
 	g.POST(nodesBase+"/:node/tags", h.nodeAct("tags", "Saved.", func(c *echo.Context) error {
 		f, err := c.FormValues()
 		if err != nil {

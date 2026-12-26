@@ -16,11 +16,21 @@ type Term = {
 declare const Terminal: new (opts: object) => Term;
 declare const FitAddon: { FitAddon: new () => { fit(): void } };
 
+// the exit frame in a text frame, null for anything else
+function exitFrame(data: string): { code: number; reason?: string } | null {
+  try {
+    const m = JSON.parse(data);
+    return m?.type === "exit" && typeof m.code === "number" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
 class TermPane extends HTMLElement {
   private ws: WebSocket | null = null;
   private term: Term | null = null;
   private watch: ResizeObserver | null = null;
-  private code: number | null = null;
+  private exit: { code: number; reason?: string } | null = null;
 
   connectedCallback(): void {
     // htmx injects the classic scripts async: wait until xterm has loaded.
@@ -32,6 +42,7 @@ class TermPane extends HTMLElement {
     // output assumes a dark background.
     const term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#000000" } });
     const fit = new FitAddon.FitAddon();
+    this.exit = null;
     term.loadAddon(fit);
     term.open(this);
     this.term = term;
@@ -48,21 +59,38 @@ class TermPane extends HTMLElement {
     ws.onopen = () => resize(term.cols, term.rows);
     ws.onmessage = (e) => {
       if (typeof e.data === "string") {
-        const m = JSON.parse(e.data) as { type?: string; code?: number };
-        if (m.type === "exit") this.code = m.code ?? null;
+        if (e.data === '{"type":"ready"}') flush();
+        else this.exit = exitFrame(e.data) ?? this.exit;
         return;
       }
       term.write(new Uint8Array(e.data as ArrayBuffer));
     };
     ws.onclose = (e) => {
-      const why = this.code !== null ? ` (exit ${this.code})` : e.reason ? ` ${e.reason}` : "";
-      term.write(`\r\n[disconnected]${why}\r\n`);
+      const x = this.exit;
+      const why = x ? ` (exit ${x.code})` : e.reason ? ` ${e.reason}` : "";
+      term.write(x?.reason ? `\r\n[closed: ${x.reason}]\r\n` : `\r\n[disconnected]${why}\r\n`);
     };
-    term.onData((d) => {
+    // Keys and pastes wait for the ready frame: sent sooner they are lost, and
+    // a paste across the opening would run only its tail. Past 1 MiB all of it
+    // goes, never a part.
+    let held: Uint8Array<ArrayBuffer>[] | null = [];
+    let size = 0;
+    const send = (b: Uint8Array<ArrayBuffer>): void => {
       if (ws.readyState !== WebSocket.OPEN) return;
       // the server reads frames up to 1 MiB: a big paste goes in 32 KiB parts
-      const b = new TextEncoder().encode(d);
       for (let i = 0; i < b.length; i += 32768) ws.send(b.subarray(i, i + 32768));
+    };
+    const flush = (): void => {
+      if (held && size > 1 << 20) term.write("\r\n[paste too big, nothing was sent]\r\n");
+      held?.forEach(send);
+      held = null;
+    };
+    term.onData((d) => {
+      const b = new TextEncoder().encode(d);
+      if (!held) return send(b);
+      size += b.length;
+      if (size > 1 << 20) held.length = 0;
+      else held.push(b);
     });
     term.onResize((s) => resize(s.cols, s.rows));
     this.watch = new ResizeObserver(() => fit.fit());
@@ -72,7 +100,7 @@ class TermPane extends HTMLElement {
   disconnectedCallback(): void {
     this.watch?.disconnect();
     this.watch = null;
-    if (this.ws) this.ws.onclose = null;
+    if (this.ws) this.ws.onclose = this.ws.onmessage = null;
     this.ws?.close();
     this.ws = null;
     this.term?.dispose();
