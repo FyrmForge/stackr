@@ -3,7 +3,6 @@ package web_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +15,7 @@ import (
 // One user holds 40 live sockets, UI and logs together; a closed one makes room.
 func TestLiveSocketsPerUserCapped(t *testing.T) {
 	site := webtest.New(t)
-	srv := httptest.NewServer(site.Handler())
-	defer srv.Close()
+	srv := site.Listen(t)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

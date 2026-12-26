@@ -30,8 +30,7 @@ import (
 // middleware chain sits between the dial and the socket.
 func TestLiveSocketRealListener(t *testing.T) {
 	site := webtest.New(t)
-	srv := httptest.NewServer(site.Handler())
-	defer srv.Close()
+	srv := site.Listen(t)
 	base := "ws" + strings.TrimPrefix(srv.URL, "http")
 	host := strings.TrimPrefix(srv.URL, "http://")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
