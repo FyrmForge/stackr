@@ -247,3 +247,12 @@ func (m *Mail) Sent() int {
 	defer m.mu.Unlock()
 	return m.sent
 }
+
+// RestorePace puts back each pace variable the test changes, when it ends.
+func RestorePace(t *testing.T, ps ...*time.Duration) {
+	t.Helper()
+	for _, p := range ps {
+		old := *p
+		t.Cleanup(func() { *p = old })
+	}
+}

@@ -26,7 +26,7 @@ func sseAddr(t *testing.T, page string) string {
 
 // An unchanged status sends no word: the stream starts from the word drawn.
 func TestInstanceLiveNoWordWhenUnchanged(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		for _, state := range []string{"running", "exited"} {
@@ -43,7 +43,7 @@ func TestInstanceLiveNoWordWhenUnchanged(t *testing.T) {
 
 // A change between the draw and the stream's first read is sent once.
 func TestInstanceLiveWordChangedSinceDraw(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -59,7 +59,7 @@ func TestInstanceLiveWordChangedSinceDraw(t *testing.T) {
 
 // The header's Stop dialog names the database in the stream as it does in the drawn drawer.
 func TestInstanceLiveStopTitle(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &env.LiveEvery)
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -75,13 +75,4 @@ func TestInstanceLiveStopTitle(t *testing.T) {
 			t.Errorf("the actions event lacks %q:\n%s", title, body)
 		}
 	})
-}
-
-// restorePace puts back each pace variable the test changes, when it ends.
-func restorePace(t *testing.T, ps ...*time.Duration) {
-	t.Helper()
-	for _, p := range ps {
-		old := *p
-		t.Cleanup(func() { *p = old })
-	}
 }

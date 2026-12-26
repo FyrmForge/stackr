@@ -101,6 +101,23 @@ func TestLiveSocketRealListener(t *testing.T) {
 		if err != nil || !strings.Contains(string(b), `"op":"open"`) {
 			t.Fatalf("first frame %s, %v; want open", b, err)
 		}
+		// the canvas sends each footer at connect; beats may come first
+		for {
+			_, b, err := ws.Read(ctx)
+			if err != nil {
+				t.Fatalf("no event for sub 1: %v", err)
+			}
+			var e wire.EventFrame
+			if err := json.Unmarshal(b, &e); err != nil {
+				t.Fatalf("frame %s: %v", b, err)
+			}
+			if e.Op == "closed" && e.ID == 1 {
+				t.Fatalf("sub 1 closed before an event: %s", b)
+			}
+			if e.Op == "event" && e.ID == 1 && e.Event != "" && e.Data != "" {
+				break
+			}
+		}
 		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"op":"unsub","id":1}`)); err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +191,7 @@ func closedStatus(t *testing.T, frames []string, id uint64) int {
 }
 
 func TestLiveSocketCanvasMatchesStream(t *testing.T) {
-	restorePace(t, &stream.PollEvery, &canvas.Every)
+	webtest.RestorePace(t, &stream.PollEvery, &canvas.Every)
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -193,7 +210,7 @@ func TestLiveSocketCanvasMatchesStream(t *testing.T) {
 }
 
 func TestLiveSocketConnectorsTrigger(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -562,13 +579,4 @@ func TestLiveSocketHeldMainConnection(t *testing.T) {
 			t.Fatalf("closed %d, want 0", status)
 		}
 	})
-}
-
-// restorePace puts back each pace variable the test changes, when it ends.
-func restorePace(t *testing.T, ps ...*time.Duration) {
-	t.Helper()
-	for _, p := range ps {
-		old := *p
-		t.Cleanup(func() { *p = old })
-	}
 }

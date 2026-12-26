@@ -83,7 +83,7 @@ func lsWaitClosed(t *testing.T, k *webtest.Socket, id uint64, within time.Durati
 // the Status tab's. word goes out only once the status word moves, so it is
 // not in the connect burst.
 func TestLiveStreamTileDrawerRegions(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestLiveStreamTileDrawerRegions(t *testing.T) {
 // A job's stream sends update while it runs, then end, then closes 0 once the
 // job has finished.
 func TestLiveStreamJobEndsWithStatusZero(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -142,7 +142,7 @@ func TestLiveStreamJobEndsWithStatusZero(t *testing.T) {
 // An outside connector's drawer whose viewer loses the connector right gets
 // gone, then end, then closes 0.
 func TestLiveStreamConnectorDrawerLosingAccess(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestLiveStreamConnectorDrawerLosingAccess(t *testing.T) {
 // A move stream ends with its session: the session is deleted, the stream
 // closes 0, and a new subscription with the same cookie gets 401.
 func TestLiveStreamMoveEndsWithSession(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -206,7 +206,7 @@ func TestLiveStreamMoveEndsWithSession(t *testing.T) {
 // orchestrator's 30 s scheduler tick, and its points reach a tile's scope only
 // with a worker's samples, which the web package cannot feed.
 func TestLiveStreamMetricsOpens(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -225,7 +225,7 @@ func TestLiveStreamMetricsOpens(t *testing.T) {
 // A flip stream sends one event when its mark moves, and none while it does
 // not. The first read with no was is the base.
 func TestLiveStreamFlipOnMarkMove(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -255,7 +255,7 @@ func TestLiveStreamFlipOnMarkMove(t *testing.T) {
 // is refused on both the B id under A's path and B's own path, with no open
 // and no event.
 func TestLiveStreamCrossOrgRefused(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -323,7 +323,7 @@ func TestLiveStreamCrossOrgRefused(t *testing.T) {
 // Two subs of two orgs on one socket: each event belongs to its own sub's org
 // and carries nothing of the other's.
 func TestLiveStreamTwoOrgsOneSocket(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	lsFastDrawers(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -369,7 +369,7 @@ func TestLiveStreamTwoOrgsOneSocket(t *testing.T) {
 // a new one made for the same user. The open sub ends with 0, and a new sub
 // with the old cookie is refused.
 func TestLiveStreamSessionSwapped(t *testing.T) {
-	restorePace(t, &stream.PollEvery)
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
