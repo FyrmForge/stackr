@@ -482,6 +482,9 @@ func nodeShellOn(v string) bool { return v == "true" }
 // so it never switches on unlogged. Turning it off must still work, so a row
 // that cannot be written is logged and the switch goes off anyway.
 func (o *Orchestrator) setNodeShell(ctx context.Context, raw string) error {
+	db := o.shellLive.timing().db
+	ctx, cancel := context.WithTimeout(ctx, db)
+	defer cancel()
 	was, err := o.settings.Get(ctx, "node_shell")
 	if err != nil {
 		return err
@@ -511,7 +514,9 @@ func (o *Orchestrator) setNodeShell(ctx context.Context, raw string) error {
 			return err
 		}
 		// the switch is off: a hang up now must not lose its row
-		if err := securitylog.New(o.store.SecurityEvents).Append(context.WithoutCancel(ctx), row); err != nil {
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), db)
+		defer stop()
+		if err := securitylog.New(o.store.SecurityEvents).Append(rctx, row); err != nil {
 			slog.Error("audit", "action", row.Action, "error", err.Error())
 		}
 		return nil

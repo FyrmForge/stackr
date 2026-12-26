@@ -483,6 +483,9 @@ func TestNodeShellPanelStopWritesTheCloseRow(t *testing.T) {
 // helper goes in every case.
 func TestNodeShellFinishExitRead(t *testing.T) {
 	t.Parallel()
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) }) // runs after the parallel cases
+	blocks := func() (int, error) { <-stuck; return 0, errors.New("released") }
 	cases := []struct {
 		name, reason string
 		exit         func() (int, error)
@@ -491,8 +494,8 @@ func TestNodeShellFinishExitRead(t *testing.T) {
 		maxWait      time.Duration
 		read         bool
 	}{
-		{"exit blocks, ended by itself", ShellExited, func() (int, error) { select {} }, 1, "exit unknown, line lost", 3 * time.Second, true},
-		{"exit blocks, revoked", "revoked", func() (int, error) { select {} }, 1, "exit unknown", time.Second, false},
+		{"exit blocks, ended by itself", ShellExited, blocks, 1, "exit unknown, line lost", 3 * time.Second, true},
+		{"exit blocks, revoked", "revoked", blocks, 1, "exit unknown", time.Second, false},
 		{"exit unreadable, ended by itself", ShellExited, func() (int, error) { return 0, errors.New("gone") }, 1, "exit unknown, line lost", time.Second, true},
 		{"exit readable, ended by itself", ShellExited, func() (int, error) { return 5, nil }, 5, "exit 5", time.Second, true},
 		{"exit readable, revoked", "revoked", func() (int, error) { return 5, nil }, 1, "exit unknown", time.Second, false},

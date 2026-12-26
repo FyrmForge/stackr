@@ -189,6 +189,9 @@ func (o *Orchestrator) refuse(ctx context.Context, by *Principal, nodeID, name, 
 // the cooling off, the node, its age. Reason is "" when a shell may open. It
 // writes no row, so the status row and the ticket read the same answer.
 func (o *Orchestrator) shellRefusal(ctx context.Context, userID, nodeID string) (ShellRefusal, error) {
+	// a held database fails the checks closed, whoever asks
+	ctx, cancel := context.WithTimeout(ctx, o.shellLive.timing().db)
+	defer cancel()
 	on, err := o.settings.Get(ctx, "node_shell")
 	if err != nil {
 		return ShellRefusal{}, err
@@ -229,6 +232,8 @@ func (o *Orchestrator) NodeShellTicket(ctx context.Context, by *Principal, sessi
 	if by == nil || by.KeyID != "" || sessionID == "" {
 		return "", errs.ErrRefused
 	}
+	ctx, cancel := context.WithTimeout(ctx, o.shellLive.timing().db) // one for the whole call
+	defer cancel()
 	n, err := o.store.Nodes.Get(ctx, nodeID)
 	if err != nil {
 		return "", err

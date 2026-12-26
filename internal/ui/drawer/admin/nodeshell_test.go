@@ -61,4 +61,10 @@ func TestNodeShellTermCarriesWords(t *testing.T) {
 	if !strings.Contains(b.String(), "words=") || !strings.Contains(b.String(), "Node shells were switched off.") {
 		t.Errorf("term-pane has no words\n%s", b.String())
 	}
+	// every end reason of the service and the pump that a pane can see
+	for _, r := range []string{"setting off", "max time", "setting not readable", "idle", "revoked", "panel restart", "node unreachable", "line lost", "panel error"} {
+		if shellWords[r] == "" {
+			t.Errorf("no words for %q", r)
+		}
+	}
 }

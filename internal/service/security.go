@@ -49,6 +49,8 @@ func (o *Orchestrator) checkNodeShellOn(ctx context.Context, raw string) error {
 	if !nodeShellOn(raw) {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, o.shellLive.timing().db)
+	defer cancel()
 	was, err := o.settings.Get(ctx, "node_shell")
 	if err != nil || nodeShellOn(was) {
 		return err

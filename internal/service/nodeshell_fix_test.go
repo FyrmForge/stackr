@@ -326,11 +326,17 @@ func holdMain(t *testing.T, w *world) (release func()) {
 // A close row that cannot be written does not hold Finish, and boot writes it.
 func TestNodeShellFinishDoesNotWaitForTheDatabase(t *testing.T) {
 	t.Parallel()
-	w, by := shellDockerWorld(t, withShellPace(shellPace{db: 500 * time.Millisecond}))
+	w, by := shellDockerWorld(t, withShellPace(shellPace{db: 2 * time.Second}))
 	sess, err := openShell(t, w, by, "w1", nil, nil)
 	must(t, err)
 	release := holdMain(t, w)
-	within(t, "Finish", func() { sess.Finish("test") })
+	began := time.Now()
+	sess.Finish("test")
+	// it returns before the database gives up on both tries (4s)
+	if el := time.Since(began); el > 3500*time.Millisecond {
+		t.Errorf("Finish took %v with the database held", el)
+	}
+	time.Sleep(time.Until(began.Add(5 * time.Second))) // both tries are over
 	release()
 	if n := len(events(t, w, securitylog.NodeShellClose)); n != 0 {
 		t.Fatalf("close rows = %d, want the write to have timed out", n)
@@ -338,6 +344,24 @@ func TestNodeShellFinishDoesNotWaitForTheDatabase(t *testing.T) {
 	must(t, w.orch.reconcileShells(context.Background()))
 	if n := len(events(t, w, securitylog.NodeShellClose)); n != 1 {
 		t.Errorf("close rows after boot = %d, want 1", n)
+	}
+}
+
+// A backup that lets go between the two tries costs nothing: the row has the
+// real reason, and boot adds none.
+func TestNodeShellCloseRowIsTriedTwice(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t, withShellPace(shellPace{db: 2 * time.Second}))
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	release := holdMain(t, w)
+	time.AfterFunc(3*time.Second, release)
+	sess.Finish("revoked")
+	time.Sleep(2 * time.Second) // Finish is back at 2s, the second try ends by 4s
+	release()
+	must(t, w.orch.reconcileShells(context.Background()))
+	if n := len(events(t, w, securitylog.NodeShellClose)); n != 1 || closeRows(t, w, "revoked") != 1 {
+		t.Errorf("close rows = %d, want one with the real reason", n)
 	}
 }
 
@@ -379,7 +403,7 @@ func TestNodeShellSweepBoundsItself(t *testing.T) {
 	within(t, "sweepShells", func() { w.orch.sweepShells(context.Background(), "w1") })
 }
 
-// Three heartbeats in a row that fail, or never return, end the shell: the
+// Three heartbeats in a row that fail end the shell: the
 // line to the node is dead. A good one starts the count again.
 func TestNodeShellDeadLine(t *testing.T) {
 	t.Parallel()
@@ -391,7 +415,6 @@ func TestNodeShellDeadLine(t *testing.T) {
 		ends bool
 	}{
 		{"every touch fails", 20 * time.Millisecond, func(context.Context, int32) error { return bad }, true},
-		{"a touch never returns", 20 * time.Millisecond, func(ctx context.Context, _ int32) error { <-ctx.Done(); return ctx.Err() }, true},
 		// slow enough that a stalled test does not count a running touch
 		{"every third touch works", 200 * time.Millisecond, func(_ context.Context, n int32) error {
 			if n%3 == 0 {
@@ -433,6 +456,42 @@ func TestNodeShellDeadLine(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the shell stayed open on a dead line")
 			}
+		})
+	}
+}
+
+// A touch is a miss once its deadline passes, whether or not Docker ever
+// returns, and a success that comes after it does not count.
+func TestNodeShellLateTouchIsAMiss(t *testing.T) {
+	t.Parallel()
+	for name, after := range map[string]time.Duration{"never returns": 0, "succeeds late": 15 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				var n atomic.Int32
+				f := &shellFake{Fake: dockerfake.New()}
+				f.exec = func(context.Context) error { // ignores ctx
+					n.Add(1)
+					if after == 0 {
+						<-release
+					}
+					time.Sleep(after)
+					return nil
+				}
+				s := &shellRun{o: &Orchestrator{docker: f}, nodeID: "w1", name: "stackr-shell-l1",
+					closed: make(chan string, 1), done: make(chan struct{})}
+				p := shellPace{beat: 30 * time.Second, exec: 10 * time.Second, check: 24 * time.Hour, max: time.Hour, grace: 24 * time.Hour}
+				began := time.Now()
+				go s.watch(context.Background(), p)
+				r := <-s.closed
+				if got := time.Since(began); r != ShellUnreachable || got != 3*p.beat+p.exec || n.Load() != 3 {
+					t.Errorf("closed = %q after %v and %d touches; want the third miss", r, got, n.Load())
+				}
+				close(s.done)
+				close(release)
+				time.Sleep(time.Minute) // the late ones return
+			})
 		})
 	}
 }
@@ -1043,4 +1102,192 @@ func (f failingSettings) Get(ctx context.Context, k string) (string, bool, error
 		return "", false, errors.New("settings read failed")
 	}
 	return f.SettingStore.Get(ctx, k)
+}
+
+// boomIO is a socket whose Read and Write blow up.
+type boomIO struct{ net.Conn }
+
+func (boomIO) Read([]byte) (int, error)  { panic("boom") }
+func (boomIO) Write([]byte) (int, error) { panic("boom") }
+
+// A panic in the session's own Read, Write or Resize, which the pump calls,
+// ends the shell as a panel error, not as a lost line.
+func TestNodeShellSessionPanicIsPanelError(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]func(*NodeShellSession) error{
+		"read": func(s *NodeShellSession) error {
+			n, err := s.Conn.Read(make([]byte, 1))
+			if n != 0 || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		},
+		"write":  func(s *NodeShellSession) error { _, err := s.Conn.Write([]byte("x")); return err },
+		"resize": func(s *NodeShellSession) error { return s.Resize(80, 24) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, by := shellDockerWorld(t)
+			client, server := net.Pipe()
+			t.Cleanup(func() { _ = server.Close() })
+			steer(w).tty = func(context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+				return boomIO{client}, func(uint, uint) error { panic("boom") }, nil, nil
+			}
+			sess, err := openShell(t, w, by, "w1", nil, nil)
+			must(t, err)
+			defer sess.Finish("late")
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("the panic got out: %v", r)
+					}
+				}()
+				if call(sess) == nil {
+					t.Error("no error from a call that panicked")
+				}
+			}()
+			select {
+			case r := <-sess.Closed:
+				if r != ShellPanic {
+					t.Errorf("closed = %q, want %q", r, ShellPanic)
+				}
+				sess.Finish(r)
+			default:
+				t.Fatal("Closed had no reason when the call returned")
+			}
+			if n := closeRows(t, w, "panel error"); n != 1 {
+				t.Errorf("close rows = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A panic after the opened row committed still closes it.
+func TestNodeShellRecheckPanicClosesTheRow(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic was swallowed")
+			}
+		}()
+		_, _ = openShell(t, w, by, "w1", nil, func() error { panic("boom") })
+	}()
+	if _, open, closed := rows(t, w); open != 1 || closed != 1 || closeRows(t, w, "panel error") != 1 {
+		t.Errorf("rows = %d open, %d close; want one of each with panel error", open, closed)
+	}
+	if n := callCount(w, "StopRemove", "stackr-shell-"); n != 1 {
+		t.Errorf("removals = %d, want 1", n)
+	}
+}
+
+// A backup holds the main connection: nothing on the way to a shell waits for
+// it, each step fails closed.
+func TestNodeShellOpenDoesNotWaitForTheDatabase(t *testing.T) {
+	t.Parallel()
+	bg := context.Background()
+	pace := withShellPace(shellPace{db: time.Second})
+	t.Run("ticket, shell, status", func(t *testing.T) {
+		t.Parallel()
+		w, by := shellDockerWorld(t, pace)
+		tk, err := w.orch.NodeShellTicket(bg, by, "sess-1", "w1", adminPW, pwMeta)
+		must(t, err)
+		release := holdMain(t, w)
+		within(t, "NodeShellTicket", func() {
+			if tk, err := w.orch.NodeShellTicket(bg, by, "sess-1", "w1", adminPW, pwMeta); err == nil || tk != "" {
+				t.Errorf("a ticket with the database held: %v", err)
+			}
+		})
+		within(t, "NodeShell", func() {
+			if s, err := w.orch.NodeShell(bg, by, "sess-1", "w1", tk, pwMeta, io.Discard, func() error { return nil }); err == nil || s != nil {
+				t.Errorf("a shell with the database held: %v", err)
+			}
+		})
+		within(t, "NodeShellState", func() {
+			if _, err := w.orch.NodeShellState(bg, by.User.ID, "w1"); err == nil {
+				t.Error("the state read with the database held")
+			}
+		})
+		release()
+		if n := callCount(w, "Run", ""); n != 0 {
+			t.Errorf("Run calls = %d, want 0", n)
+		}
+		sess, err := openShell(t, w, by, "w1", nil, nil)
+		must(t, err)
+		sess.Finish("test")
+	})
+	t.Run("switching on", func(t *testing.T) {
+		t.Parallel()
+		w, by := shellDockerWorld(t, pace)
+		must(t, w.orch.settings.Set(bg, "node_shell", "false"))
+		ctx := WithPassword(WithActor(bg, by.User.ID, ""), adminPW)
+		release := holdMain(t, w)
+		within(t, "SetSettings", func() {
+			if err := w.orch.SetSettings(ctx, map[string]string{"node_shell": "true"}); err == nil {
+				t.Error("switched on with the database held")
+			}
+		})
+		within(t, "setNodeShell", func() {
+			if err := w.orch.setNodeShell(ctx, "true"); err == nil {
+				t.Error("written with the database held")
+			}
+		})
+		release()
+		if on, err := w.orch.NodeShellOn(bg); err != nil || on {
+			t.Errorf("on = %v, %v; want the switch unchanged", on, err)
+		}
+		must(t, w.orch.SetSettings(ctx, map[string]string{"node_shell": "true"}))
+		sess, err := openShell(t, w, by, "w1", nil, nil)
+		must(t, err)
+		sess.Finish("test")
+	})
+}
+
+// The opened row times out: the helper comes off first, and the refusal row has
+// only what is left of the same budget, not a second one.
+func TestNodeShellOpenRowTimeoutRemovesTheHelperFirst(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t, withShellPace(shellPace{db: 2 * time.Second}))
+	f := steer(w)
+	var release func()
+	var held time.Time
+	f.run = func(context.Context) error { release, held = holdMain(t, w), time.Now(); return nil }
+	var removed time.Duration
+	f.remove = func() error { removed = time.Since(held); return nil }
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	total := time.Since(held)
+	release()
+	if sess != nil || !refusedAs(err, ShellLogFailed) {
+		t.Fatalf("sess = %v, err = %v; want reason %q", sess, err, ShellLogFailed)
+	}
+	if removed > 3500*time.Millisecond || total > 3500*time.Millisecond {
+		t.Errorf("helper removed after %v, returned after %v; want about one db budget", removed, total)
+	}
+	if n := callCount(w, "ExecTTY", ""); n != 0 {
+		t.Errorf("ExecTTY calls = %d, want 0", n)
+	}
+}
+
+// A slow cleanup does not cost a normal exit its code: the pump gives up at 5
+// seconds. The row is still written once, and Close waits for it.
+func TestNodeShellSlowCleanupKeepsTheExitCode(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t)
+	f := steer(w)
+	w.fake.TTYExit = 7
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	f.remove = func() error { time.Sleep(4 * time.Second); return nil }
+	began := time.Now()
+	code := sess.Finish(ShellExited)
+	if el := time.Since(began); code != 7 || el > 3*time.Second {
+		t.Errorf("Finish = %d after %v; want 7 in under 3s", code, el)
+	}
+	must(t, w.orch.Close())
+	var details []string
+	must(t, w.st.DB().Select(&details, `SELECT detail FROM security_events WHERE action = ?`, securitylog.NodeShellClose))
+	if len(details) != 1 || !strings.Contains(details[0], "exit 7") {
+		t.Errorf("close rows = %q, want one with exit 7", details)
+	}
 }
