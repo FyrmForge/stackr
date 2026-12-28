@@ -999,7 +999,7 @@ func TestForcedToNoUplinkStaysBlocked(t *testing.T) {
 	}
 }
 
-// A new forced env is not in the block before its ladder runs.
+// A new forced env is in the block before its ladder runs.
 func TestNewForcedEnvNotFencedBeforeLadder(t *testing.T) {
 	ctx := context.Background()
 	s, _, spy := applied(t, forcedSpec("nx"))
@@ -1008,7 +1008,7 @@ func TestNewForcedEnvNotFencedBeforeLadder(t *testing.T) {
 	if err := s.ApplyMesh(ctx, to); err == nil {
 		t.Fatal("apply did not fail")
 	}
-	if script := fenceScript(spy); strings.Contains(script, "10.213.2.0/24") {
+	if script := fenceScript(spy); !strings.Contains(script, "-s 10.213.2.0/24") {
 		t.Fatalf("block:\n%s", script)
 	}
 }

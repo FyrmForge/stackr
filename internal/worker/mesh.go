@@ -352,6 +352,13 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	}
 	// The env ranges this apply leaves without their own line.
 	fenced := slices.Compact(slices.Sorted(slices.Values(slices.Concat(spec.NoUplink, forcedSources(spec.Ladders)))))
+	// One restore puts in every range that must be blocked and lets out every
+	// range that need not be, before anything moves. It does not depend on what
+	// an earlier failed apply left. A missing DOCKER-USER fails it: tryHold
+	// makes the chain, and the call at the end works.
+	if err := s.meshFence(ctx, run, fenced); err != nil {
+		slog.Warn("worker: exit fence", "err", err) // tried again at the end
+	}
 	// Held until the end of this apply: what it routes anew (all of it on a
 	// first apply) or takes the rules or the link from under, not all of them,
 	// one silent exit would cut every env. The hold leaves out ladders with an
@@ -372,6 +379,13 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 			hold.Ladders = append(hold.Ladders, l)
 		}
 	}
+	// A hold a failed apply left is taken away when this one holds nothing: the
+	// envs it cut may use their line now.
+	if s.mesh.fenceSure && holdScript(hold) == "" {
+		if err := s.liftHold(ctx); err != nil {
+			slog.Warn("worker: lift exit hold", "err", err)
+		}
+	}
 	// No hold, no change: the old links and rules stay and the next apply tries
 	// again. DOCKER-USER is made here when Docker has not yet, as at boot.
 	// An empty hold runs nothing.
@@ -379,20 +393,6 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		return fmt.Errorf("hold forced exit traffic: %w", err)
 	}
 	s.mesh.dirty = dirty
-
-	// The block shrinks before anything moves: an env that may use its own line
-	// again is let out now, not after a step that may fail.
-	var was []string
-	if s.mesh.fenceSure {
-		was = s.mesh.fence.Sources
-	}
-	was = slices.Compact(slices.Sorted(slices.Values(slices.Concat(was, prev.NoUplink, forcedSources(prev.Ladders)))))
-	keep := slices.DeleteFunc(slices.Clone(was), func(src string) bool { return !slices.Contains(fenced, src) })
-	if len(keep) < len(was) {
-		if err := s.meshFence(ctx, run, keep); err != nil {
-			return err
-		}
-	}
 
 	// Stop what changed or went and clear its rules before links move.
 	for base, rl := range s.mesh.ladders {
@@ -607,8 +607,8 @@ func (s *Server) putFence(ctx context.Context, run exits.Runner, want exits.Fenc
 	return exits.Apply(ctx, run, []exits.Step{jump})
 }
 
-// meshFence brings the uplink fence to the wanted env subnets. It runs after
-// the ladders, so the blackhole is up before the fence is. The chain is
+// meshFence brings the uplink fence to the wanted env subnets. It runs before
+// the hold and the links, and again at the end of an apply. The chain is
 // replaced by one restore, so a range is never without its drop in between.
 func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []string) error {
 	if len(noUplink) == 0 {

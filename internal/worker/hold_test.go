@@ -20,7 +20,7 @@ const holdFlush = "-F STACKR-EXITHOLD"
 func TestApplyMeshLiftsHold(t *testing.T) {
 	ctx := context.Background()
 	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
-	if err := s.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	if run.count(holdFlush) != 1 || run.count("-D DOCKER-USER -j STACKR-EXITHOLD") != 1 {
@@ -38,7 +38,7 @@ func TestApplyMeshLiftsHold(t *testing.T) {
 
 	s2, run2, _ := newMeshServer(t, t.TempDir(), &pingFake{})
 	s2.cfg.Runner = failOn{run2, "ip link add"}
-	if err := s2.ApplyMesh(ctx, meshSpec()); err == nil {
+	if err := s2.ApplyMesh(ctx, exitOnlySpec()); err == nil {
 		t.Fatal("apply did not fail")
 	}
 	if run2.count(holdFlush) != 0 {
@@ -205,7 +205,7 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	}
 	held := slices.Index(run.calls, "iptables -w 5 -I DOCKER-USER 1 -j STACKR-EXITHOLD")
 	changed := slices.IndexFunc(run.calls, func(c string) bool {
-		return strings.HasPrefix(c, "ip link") || strings.HasPrefix(c, "ip rule") || strings.HasPrefix(c, "iptables -t")
+		return strings.HasPrefix(c, "ip link") || strings.HasPrefix(c, "ip rule") || ruleChange(c)
 	})
 	lift := slices.Index(run.calls, "iptables -w 5 "+holdFlush)
 	if held < 0 || held > changed || lift < changed {
@@ -225,7 +225,8 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	if err := s3.ApplyMesh(ctx, exitOnlySpec()); err == nil {
 		t.Fatal("apply did not fail")
 	}
-	if run3.count("iptables-restore") != 1 || run3.count(holdFlush) != 0 {
+	if run3.count("iptables-restore") != 2 || // the block and the hold
+		run3.count(holdFlush) != 0 {
 		t.Errorf("failed tick: %q", run3.calls)
 	}
 }
@@ -620,7 +621,12 @@ func TestFreshApplyHoldsNewEnv(t *testing.T) {
 	wantHeld(t, run, spy, "10.213.1.0/24 10.213.2.0/24")
 }
 
-// An apply that cannot put its hold in changes nothing, and leaves nothing to
+// ruleChange says c changes a rule that is not the block's.
+func ruleChange(c string) bool {
+	return strings.HasPrefix(c, "iptables -w 5 -t") && !strings.Contains(c, exits.FenceChain)
+}
+
+// An apply that cannot put its hold in changes nothing but the block, and leaves nothing to
 // clean up.
 func TestApplyMeshStopsWithoutHold(t *testing.T) {
 	ctx := context.Background()
@@ -631,9 +637,12 @@ func TestApplyMeshStopsWithoutHold(t *testing.T) {
 			t.Fatalf("%s: apply did not fail", broken)
 		}
 		for _, c := range run.calls {
-			if strings.HasPrefix(c, "ip ") || strings.HasPrefix(c, "wg ") || strings.HasPrefix(c, "iptables -t") {
+			if strings.HasPrefix(c, "ip ") && !strings.HasPrefix(c, "ip -o route get") || strings.HasPrefix(c, "wg ") || ruleChange(c) {
 				t.Errorf("%s: changed without a hold: %s", broken, c)
 			}
+		}
+		if broken == "iptables-restore" {
+			s.cfg.Runner = spy // the block has to be written again
 		}
 		// nothing touched, so no hold is needed and none can fail it
 		if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
