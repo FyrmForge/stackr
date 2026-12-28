@@ -279,6 +279,7 @@ With a list, traffic moves to the next exit when one is down. With one exit and 
 Known limits for an env whose internet leaves through another node:
 
 - **Published ports.** While all its exits are down, an app there does not answer visitors from the internet on a published port. Visitors on the LAN get an answer, and so do visitors of its [domain](domains.md).
+- **UDP replies.** An app that sends UDP from its published port to a visitor it just answered uses its own node's line, also when it is not an answer.
 - **Managed Postgres.** Its standbys and connection poolers use their own node's line, not the exit. So does the primary after a switchover or failover.
 
 **Default exit.** A node without `egress` still needs a way out. Give it exits:

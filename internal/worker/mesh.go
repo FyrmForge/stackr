@@ -558,7 +558,8 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 }
 
 // putReplies puts the port reply rules in. A failure is logged and tried again
-// on the next apply: the exits and the fence do not wait for it.
+// on the next apply: the exits and the fence do not wait for it. They stay
+// until uninstall: without a ladder they change nothing.
 func (s *Server) putReplies(ctx context.Context, run exits.Runner) {
 	if s.cfg.Runner == nil {
 		return
@@ -567,7 +568,25 @@ func (s *Server) putReplies(ctx context.Context, run exits.Runner) {
 		slog.Error("worker: port replies", "err", err)
 		return
 	}
+	out, err := s.cfg.Runner.Run(ctx, nil, "ip", "rule", "show")
+	if err != nil || !strings.Contains(string(out), fmt.Sprintf("fwmark %#x lookup main", exits.ReplyMark)) {
+		slog.Error("worker: port replies: the kernel does not list the rule", "err", err)
+		return
+	}
 	s.mesh.replySure = true
+}
+
+// putFence restores the fence chain from want in one step, then puts its
+// jump in. The callers decide what fenceSure says.
+func (s *Server) putFence(ctx context.Context, run exits.Runner, want exits.Fence) error {
+	script, jump, err := want.Up()
+	if err != nil {
+		return err
+	}
+	if out, err := s.cfg.Runner.Run(ctx, []byte(script), "iptables-restore", "-w", "5", "--noflush"); err != nil {
+		return fmt.Errorf("fence: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return exits.Apply(ctx, run, []exits.Step{jump})
 }
 
 // meshFence brings the uplink fence to the wanted env subnets. It runs after
@@ -581,7 +600,11 @@ func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []str
 		s.mesh.fenceSure = false
 		_ = exits.Apply(ctx, run, exits.Fence{}.Down())
 		// read back: a jump that stayed would keep the old block in place
-		if out, _ := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-S", "DOCKER-USER"); strings.Contains(string(out), "-j "+exits.FenceChain) {
+		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-S")
+		if err != nil {
+			return fmt.Errorf("fence: read back: %w", err)
+		}
+		if slices.Contains(strings.Split(string(out), "\n"), "-A DOCKER-USER -j "+exits.FenceChain) {
 			return fmt.Errorf("fence: the jump is still in place")
 		}
 		s.mesh.fence, s.mesh.fenceSure = exits.Fence{}, true
@@ -595,15 +618,8 @@ func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []str
 	if s.mesh.fenceSure && reflect.DeepEqual(want, s.mesh.fence) {
 		return nil
 	}
-	script, jump, err := want.Up()
-	if err != nil {
-		return err
-	}
 	s.mesh.fenceSure = false
-	if out, err := s.cfg.Runner.Run(ctx, []byte(script), "iptables-restore", "-w", "5", "--noflush"); err != nil {
-		return fmt.Errorf("fence: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	if err := exits.Apply(ctx, run, []exits.Step{jump}); err != nil {
+	if err := s.putFence(ctx, run, want); err != nil {
 		return err
 	}
 	s.mesh.fence, s.mesh.fenceSure = want, true
@@ -621,6 +637,12 @@ func (s *Server) reassert(ctx context.Context) error {
 	if a == nil {
 		return nil
 	}
+	// The block first, whole: a reload of the firewall can empty it.
+	if s.mesh.fenceSure && len(s.mesh.fence.Sources) > 0 {
+		if err := s.putFence(ctx, s.exitRunner(), s.mesh.fence); err != nil {
+			return err
+		}
+	}
 	var steps []exits.Step
 	for _, l := range a.Links {
 		up, err := l.Up()
@@ -635,13 +657,6 @@ func (s *Server) reassert(ctx context.Context) error {
 			return err
 		}
 		steps = append(steps, checked(up)...)
-	}
-	if len(s.mesh.fence.Sources) > 0 {
-		_, jump, err := s.mesh.fence.Up()
-		if err != nil {
-			return err
-		}
-		steps = append(steps, checked([]exits.Step{jump})...)
 	}
 	if s.mesh.replySure {
 		// all of it: a firewall reload can take the chain too

@@ -36,6 +36,13 @@ func (r *meshRunner) Run(_ context.Context, _ []byte, name string, args ...strin
 		return nil, errors.New("no such rule")
 	case name == "ip" && len(args) > 1 && args[1] == "route" && args[0] == "-o":
 		return []byte("1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5"), nil
+	case name == "ip" && slicesHas(args, "show"):
+		// the reply rule is listed once its add went in
+		out := "0:\tfrom all lookup local\n"
+		if slicesHas(r.calls, replyRule) {
+			out += "9999:\tfrom all fwmark 0x4f00 lookup main\n"
+		}
+		return []byte(out), nil
 	}
 	return nil, nil
 }
@@ -739,5 +746,143 @@ func TestPortRepliesFailureKeepsExits(t *testing.T) {
 	}
 	if _, err := os.Stat(s.meshPath()); err != nil {
 		t.Errorf("spec not saved: %v", err)
+	}
+}
+
+// failRead fails every read back of the filter table (iptables -S) while *on.
+type failRead struct {
+	Runner
+	on *bool
+}
+
+func (f failRead) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if *f.on && slicesHas(args, "-S") {
+		return nil, errors.New("failed")
+	}
+	return f.Runner.Run(ctx, in, name, args...)
+}
+
+// readOut answers the read back of the filter table with out.
+type readOut struct {
+	Runner
+	out string
+}
+
+func (f readOut) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if slicesHas(args, "-S") {
+		return []byte(f.out), nil
+	}
+	return f.Runner.Run(ctx, in, name, args...)
+}
+
+// dropReplyRule refuses the reply rule add without an error to the caller,
+// as a kernel that refuses it quietly would look.
+type dropReplyRule struct {
+	Runner
+	on *bool
+}
+
+func (f dropReplyRule) Run(ctx context.Context, in []byte, name string, args ...string) ([]byte, error) {
+	if *f.on && name+" "+strings.Join(args, " ") == replyRule {
+		return nil, errors.New("refused")
+	}
+	return f.Runner.Run(ctx, in, name, args...)
+}
+
+// A failed read back fails the removal and leaves the block as it was.
+func TestFenceRemovalReadFails(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	failing := true
+	s.cfg.Runner = failRead{Runner: spy, on: &failing}
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err == nil {
+		t.Fatal("a failed read back passed the removal")
+	}
+	if s.mesh.fenceSure || len(s.mesh.fence.Sources) != 1 {
+		t.Errorf("fence sure %v, sources %v", s.mesh.fenceSure, s.mesh.fence.Sources)
+	}
+}
+
+// The removal runs again on the next apply after a failed read back.
+func TestFenceRemovalRetriedAfterFailedRead(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	failing := true
+	s.cfg.Runner = failRead{Runner: spy, on: &failing}
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	failing = false
+	s.cfg.Runner = spy
+	run.calls = nil
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("-X STACKR-FENCE") != 1 || !s.mesh.fenceSure || len(s.mesh.fence.Sources) != 0 {
+		t.Errorf("removal not run again:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// Only the whole line -A DOCKER-USER -j STACKR-FENCE is the jump, not a chain
+// with a longer name.
+func TestFenceReadMatchesExactLine(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	s.cfg.Runner = readOut{Runner: spy, out: "-A DOCKER-USER -j STACKR-FENCE2\n"}
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err != nil {
+		t.Fatalf("a longer chain name stopped the removal: %v", err)
+	}
+	if !s.mesh.fenceSure {
+		t.Error("fence not known after the removal")
+	}
+}
+
+// A block emptied behind the worker's back is restored by reassert, contents
+// and jump.
+func TestReassertRefillsBlock(t *testing.T) {
+	s, run, spy := applied(t, forcedSpec("nx"))
+	if err := s.Reassert(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fenceScript(spy), "-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP") {
+		t.Errorf("block not restored:\n%s", fenceScript(spy))
+	}
+	if run.count("-I DOCKER-USER 1 -j STACKR-FENCE") != 1 {
+		t.Errorf("jump not put back:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// While the kernel's fence is not known, reassert leaves it alone.
+func TestReassertLeavesUnsureBlock(t *testing.T) {
+	s, run, spy := applied(t, forcedSpec("nx"))
+	s.mesh.fenceSure = false
+	if err := s.Reassert(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fenceRestores(spy) != 0 || run.count("STACKR-FENCE") != 0 {
+		t.Errorf("reassert touched an unsure block:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// A reply rule the kernel does not list is logged: replySure stays false and
+// the next apply puts it in.
+func TestPortReplyRuleMissing(t *testing.T) {
+	ctx := context.Background()
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	refused := true
+	s.cfg.Runner = dropReplyRule{Runner: run, on: &refused}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if s.mesh.replySure {
+		t.Fatal("replySure without the rule listed")
+	}
+	refused = false
+	s.cfg.Runner = run
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.mesh.replySure || run.count(replyRule) != 1 {
+		t.Errorf("next apply did not put the rule in:\n%s", strings.Join(run.calls, "\n"))
 	}
 }

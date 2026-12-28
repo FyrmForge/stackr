@@ -455,6 +455,12 @@ func PortReplies(pool string) []Step {
 		quiet(ipt("mangle", "-N", chain)...),
 		once("mangle", chain, "", "-s", pool, "-m", "mark", "--mark", "0", "-m", "conntrack", "--ctstate", "DNAT", "--ctdir", "REPLY", "-j", "MARK", "--set-mark", m),
 		once("mangle", "PREROUTING", "", "-j", chain),
-		quiet("ip", "rule", "add", "pref", strconv.Itoa(ReplyMarkPref), "fwmark", m, "lookup", "main"),
+		quiet(append([]string{"ip", "rule"}, ReplyRule("add")...)...),
 	}
+}
+
+// ReplyRule is the ip rule of the reply mark after "ip rule": verb, then the
+// selectors. A delete with all of them leaves any other rule at the priority.
+func ReplyRule(verb string) []string {
+	return []string{verb, "pref", strconv.Itoa(ReplyMarkPref), "fwmark", fmt.Sprintf("%#x", ReplyMark), "lookup", "main"}
 }

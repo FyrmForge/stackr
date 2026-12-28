@@ -395,7 +395,7 @@ func (e uninstallEnv) mesh(ctx context.Context, dir string, try func(string, ...
 		e.delPref(try, p)
 	}
 	// the reply rule outlives the last ladder, so it goes on every uninstall
-	e.delPref(try, exits.ReplyMarkPref)
+	try("ip", append([]string{"rule"}, exits.ReplyRule("del")...)...)
 	for _, l := range spec.Ladders {
 		for _, st := range l.Subject.Clear() {
 			if p, err := strconv.Atoi(st.Argv[len(st.Argv)-1]); err == nil {
@@ -414,12 +414,11 @@ func (e uninstallEnv) delPref(try func(string, ...string), p int) {
 }
 
 // stackr's own ip numbers, from internal/service/mesh.go: link tables
-// 1000+slot and serve tables 1300+slot (slot 1..254), the port reply rule at
-// 9999 (exits.ReplyMarkPref), ladder rule priorities from 10000 in blocks
-// below 20000, serve priorities 20000+slot.
+// 1000+slot and serve tables 1300+slot (slot 1..254), ladder rule priorities
+// from 10000 in blocks below 20000, serve priorities 20000+slot.
 var (
 	tableRanges = [][2]int{{1001, 1254}, {1301, 1554}}
-	prefRanges  = [][2]int{{9999, 20254}}
+	prefRanges  = [][2]int{{10000, 20254}}
 	// exitIface is exits.Iface: wgx- and ten hex digits.
 	exitIface = regexp.MustCompile("^" + exitIfacePrefix + "[0-9a-f]{10}$")
 )

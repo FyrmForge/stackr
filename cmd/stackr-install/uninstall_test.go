@@ -482,7 +482,7 @@ func TestUninstallRemovesPortReplyRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := flat(r.out.String())
-	for _, want := range []string{"ip rule del pref 9999"} {
+	for _, want := range []string{"ip rule del pref 9999 fwmark 0x4f00 lookup main"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
