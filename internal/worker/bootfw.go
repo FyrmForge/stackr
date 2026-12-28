@@ -89,9 +89,10 @@ func LoadClosed(stateDir string) ([]netip.Prefix, error) {
 }
 
 // FilterSection is the *filter table of a saved Chains script, ready for
-// iptables-restore --noflush. The nat and raw tables are left out: their
-// rules point at container addresses that are gone after a reboot, and the
-// worker replays them at start anyway. found is false when the script has no
+// iptables-restore --noflush. The nat and raw tables and the replicas' LAN
+// grants are left out: they point at container addresses another app may hold
+// after a reboot, and the worker replays them at start anyway. found is
+// false when the script has no
 // filter table at all (an error when one starts and never commits).
 func FilterSection(chains string) (section string, found bool, err error) {
 	var out []string
@@ -106,6 +107,9 @@ func FilterSection(chains string) (section string, found bool, err error) {
 		case strings.HasPrefix(l, "*"):
 			in = false
 		case in && l != "":
+			if replicaField(strings.Fields(l)) == 3 { // a replica's LAN grant
+				continue
+			}
 			out = append(out, l)
 		}
 	}
@@ -172,15 +176,11 @@ func HasSavedMesh(stateDir string) (bool, error) {
 	return len(m.Peers)+len(m.Links)+len(m.Serves)+len(m.Ladders)+len(m.NoUplink) > 0, nil
 }
 
-// holdScript drops what the ladder sources send to the internet. Replies of
-// published ports and private destinations pass, as with exits.Fence. "" when
-// spec holds nothing.
-func holdScript(spec *MeshSpec) string {
-	if spec == nil || !spec.Hold {
-		return ""
-	}
+// forcedSources are the IPv4 env ranges of the ladders that may not use the
+// own line, sorted, without duplicates. A ladder with no rung is forced too.
+func forcedSources(ladders []LadderSpec) []string {
 	var sources []string
-	for _, l := range spec.Ladders {
+	for _, l := range ladders {
 		if slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
 			continue // may use the own line: nothing to leak
 		}
@@ -191,16 +191,27 @@ func holdScript(spec *MeshSpec) string {
 			}
 		}
 	}
+	slices.Sort(sources)
+	return slices.Compact(sources)
+}
+
+// holdScript drops what the ladder sources send to the internet. Replies of
+// published ports and private destinations pass, as with exits.Fence. "" when
+// spec holds nothing.
+func holdScript(spec *MeshSpec) string {
+	if spec == nil || !spec.Hold {
+		return ""
+	}
+	sources := forcedSources(spec.Ladders)
 	if len(sources) == 0 {
 		return ""
 	}
-	slices.Sort(sources)
 	var w strings.Builder
 	w.WriteString("*filter\n:" + HoldChain + " - [0:0]\n-A " + HoldChain + " -m conntrack --ctstate DNAT -j RETURN\n")
 	for _, d := range exits.Refused {
 		w.WriteString("-A " + HoldChain + " -d " + d + " -j RETURN\n")
 	}
-	for _, src := range slices.Compact(sources) {
+	for _, src := range sources {
 		w.WriteString("-A " + HoldChain + " -s " + src + " -j DROP\n")
 	}
 	w.WriteString("COMMIT\n")

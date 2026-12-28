@@ -617,10 +617,19 @@ func TestEnded(t *testing.T) {
 	started(t, g)
 	close(g.release)
 	waitState(t, l, ran, job.Done)
-	mu.Lock()
-	defer mu.Unlock()
+	has := func(id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ended[id]
+	}
+	for range 200 { // the row says done just before Ended is called
+		if has(ran) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	for _, id := range []string{cancelled, superseded, ran} {
-		if !ended[id] {
+		if !has(id) {
 			t.Errorf("job %s: Ended not called", id)
 		}
 	}

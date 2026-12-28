@@ -471,3 +471,32 @@ func TestUninstallRefusesOddStateDirs(t *testing.T) {
 		}
 	}
 }
+
+// The two port reply rules go even when the saved mesh has no ladder left.
+func TestUninstallRemovesPortReplyRules(t *testing.T) {
+	r := newUninstallRig(t)
+	if err := os.WriteFile(filepath.Join(r.state, "mesh.json"), []byte(`{"Links":[],"Serves":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env(true, "").run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	out := flat(r.out.String())
+	for _, want := range []string{"ip rule del pref 9999 fwmark 0x4f00 lookup main"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// The reply chain and its jump in mangle are in the purge payload.
+func TestIptablesPurgeSweepsPortReplies(t *testing.T) {
+	save := "*mangle\n:PREROUTING ACCEPT [0:0]\n:STACKR-REPLY - [0:0]\n-A PREROUTING -j STACKR-REPLY\n" +
+		"-A STACKR-REPLY -s 10.208.0.0/12 -m mark --mark 0 -m conntrack --ctstate DNAT --ctdir REPLY -j MARK --set-mark 0x4f00\nCOMMIT\n"
+	lines := strings.Split(strings.TrimSpace(iptablesPurge(save)), "\n")
+	for _, want := range []string{"*mangle", "-D PREROUTING -j STACKR-REPLY", "-F STACKR-REPLY", "-X STACKR-REPLY"} {
+		if !contains(lines, want) {
+			t.Errorf("payload lacks %q:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
