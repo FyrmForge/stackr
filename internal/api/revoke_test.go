@@ -155,11 +155,17 @@ func TestTerminalRevokedInputBlocked(t *testing.T) {
 	r := newRevoked(t)
 	ws := r.dial(t, tilePath+"api/terminal")
 	shell := r.env.Docker.TTYServer
+	if _, b, err := ws.Read(context.Background()); err != nil || string(b) != `{"type":"ready"}` {
+		t.Fatalf("first frame = %q, %v; want ready", b, err)
+	}
 	if err := ws.Write(context.Background(), websocket.MessageBinary, []byte("rm -rf /\r")); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	at := r.disable(t)
+	if _, b, err := ws.Read(context.Background()); err != nil || !strings.Contains(string(b), `"reason":"revoked"`) {
+		t.Fatalf("exit frame = %q, %v; want reason revoked", b, err)
+	}
 	_, _, err := ws.Read(context.Background())
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("close = %v, want 1008", err)

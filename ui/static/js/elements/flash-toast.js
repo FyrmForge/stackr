@@ -3,7 +3,11 @@ const FADE_MS = 500;
 const RECONNECT_MS = 10000;
 const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
+const polls = new WeakSet();
 function background(d) {
+    const from = d.requestConfig?.elt ?? d.elt;
+    if (from && polls.has(from))
+        return true;
     const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
     return /\bevery\b/.test(t);
 }
@@ -32,8 +36,11 @@ class FlashToast extends HTMLElement {
     };
     onConfigRequest = (e) => {
         const d = e.detail;
-        if (background(d))
+        if (background(d)) {
             d.timeout = POLL_TIMEOUT_MS;
+            if (d.elt)
+                polls.add(d.elt);
+        }
     };
     onTimeout = (e) => {
         if (background(e.detail))
@@ -54,6 +61,8 @@ class FlashToast extends HTMLElement {
         }
     };
     backgroundFailed() {
+        if (document.getElementById("stale-page")?.hidden === false)
+            return;
         const now = Date.now();
         if (!this.failingSince)
             this.failingSince = now;

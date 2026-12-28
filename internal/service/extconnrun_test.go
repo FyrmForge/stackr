@@ -752,14 +752,14 @@ func TestConnectorLogs(t *testing.T) {
 	w.up(t, w.wFake, in)
 	ensure(t, w, in.ID)
 	w.wFake.StreamOut = []string{"O 2026-12-04T10:00:00Z hello"}
-	lines, stop, err := w.orch.ConnectorLogs(ctx, in.ID, 10)
+	lines, stop, err := w.orch.ConnectorLogs(ctx, in.ID, 10, nil)
 	must(t, err)
 	defer stop()
 	if l := <-lines; !strings.Contains(l, "hello") || !sawCall(w.wFake, "StreamLogs(c1") {
 		t.Fatalf("line %q, calls %v", l, callNames(w.wFake))
 	}
 	w.wFake.Locked(func() { w.wFake.Containers[0].State = "exited" })
-	if _, stop2, err := w.orch.ConnectorLogs(ctx, in.ID, 10); err != nil {
+	if _, stop2, err := w.orch.ConnectorLogs(ctx, in.ID, 10, nil); err != nil {
 		t.Fatalf("a crash looping container has no log: %v", err)
 	} else {
 		stop2()

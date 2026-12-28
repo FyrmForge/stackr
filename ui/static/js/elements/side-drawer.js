@@ -121,7 +121,8 @@ class SideDrawer extends HTMLElement {
         if (!this.hasAttribute("open") || !body || !d?.target || !body.contains(d.target))
             return;
         e.preventDefault();
-        if (d.xhr?.status === 404)
+        const gone = d.xhr?.status === 404;
+        if (gone && !this.dirty)
             return this.close(true);
         body.querySelector("[data-loading]")?.remove();
         body.querySelector("[data-request-error]")?.remove();
@@ -130,7 +131,7 @@ class SideDrawer extends HTMLElement {
         p.setAttribute("role", "alert");
         p.dataset.requestError = "";
         const id = d.xhr?.getResponseHeader("X-Request-ID");
-        p.textContent = "Something went wrong. Try again." + (id ? ` Request id: ${id}` : "");
+        p.textContent = gone ? "This no longer exists." : "Something went wrong. Try again." + (id ? ` Request id: ${id}` : "");
         (body.querySelector("#drawer-view")?.lastElementChild ?? body).prepend(p);
     };
     onKey = (e) => {

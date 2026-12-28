@@ -133,8 +133,9 @@ func EnsureReserved(
 
 type logsSinceKey struct{}
 
-// WithLogsSince makes a log read start at t (and take every line from there,
-// whatever its tail). It rides in ctx so the Docker interface stays as it is.
+// WithLogsSince makes a log read start at t: a tail >= 0 keeps only that many
+// of the newest lines from there, a negative one takes them all. It rides in
+// ctx so the Docker interface stays as it is.
 func WithLogsSince(ctx context.Context, t time.Time) context.Context {
 	return context.WithValue(ctx, logsSinceKey{}, t)
 }

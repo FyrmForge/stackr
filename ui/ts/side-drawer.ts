@@ -148,13 +148,15 @@ class SideDrawer extends HTMLElement {
 
   // An error aimed into the open drawer is the drawer's to show, so the
   // toast stands down (defaultPrevented). A 404 means what it showed is
-  // gone (a deleted tile's refresh after its job): close, quietly.
+  // gone (a deleted tile's refresh after its job): a clean drawer closes,
+  // quietly; one with typed edits stays, with the note in place of the error.
   private onError = (e: Event): void => {
     const d = (e as CustomEvent<Failed>).detail;
     const body = this.body();
     if (!this.hasAttribute("open") || !body || !d?.target || !body.contains(d.target)) return;
     e.preventDefault();
-    if (d.xhr?.status === 404) return this.close(true);
+    const gone = d.xhr?.status === 404;
+    if (gone && !this.dirty) return this.close(true);
     body.querySelector("[data-loading]")?.remove();
     body.querySelector("[data-request-error]")?.remove();
     const p = document.createElement("p");
@@ -162,7 +164,7 @@ class SideDrawer extends HTMLElement {
     p.setAttribute("role", "alert");
     p.dataset.requestError = "";
     const id = d.xhr?.getResponseHeader("X-Request-ID");
-    p.textContent = "Something went wrong. Try again." + (id ? ` Request id: ${id}` : "");
+    p.textContent = gone ? "This no longer exists." : "Something went wrong. Try again." + (id ? ` Request id: ${id}` : "");
     (body.querySelector("#drawer-view")?.lastElementChild ?? body).prepend(p);
   };
 
