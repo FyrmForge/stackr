@@ -435,3 +435,26 @@ func (f Fence) Down() []Step {
 		quiet(ipt("filter", "-X", FenceChain)...),
 	}
 }
+
+// Reply marks: a packet that answers a connection opened from outside on a
+// published port goes out by main, not by the env's exit rule.
+const (
+	ReplyMark     = 0x4f00
+	ReplyMarkPref = 9999 // marked replies use main
+)
+
+// PortReplies sends the replies of published ports back by main: the env's own
+// rule would send them into the exit. Only answers to a connection opened from
+// outside get the mark, what an app opens itself is ORIGINAL. With all exits
+// down the port still stays silent: the kernel's reverse path check of the
+// request meets the blackhole rule. Safe to repeat.
+func PortReplies(pool string) []Step {
+	const chain = "STACKR-REPLY"
+	m := fmt.Sprintf("%#x", ReplyMark)
+	return []Step{
+		quiet(ipt("mangle", "-N", chain)...),
+		once("mangle", chain, "", "-s", pool, "-m", "mark", "--mark", "0", "-m", "conntrack", "--ctstate", "DNAT", "--ctdir", "REPLY", "-j", "MARK", "--set-mark", m),
+		once("mangle", "PREROUTING", "", "-j", chain),
+		quiet("ip", "rule", "add", "pref", strconv.Itoa(ReplyMarkPref), "fwmark", m, "lookup", "main"),
+	}
+}

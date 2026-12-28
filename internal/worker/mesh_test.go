@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -616,5 +617,127 @@ func TestPingErrOneLine(t *testing.T) {
 		if got := pingErr([]byte(c.out), errors.New("exit status 2")).Error(); got != c.want {
 			t.Errorf("pingErr(%q) = %q, want %q", c.out, got, c.want)
 		}
+	}
+}
+
+// callIndex is the first recorded command equal to c, -1 when none ran.
+func callIndex(calls []string, c string) int {
+	for i, x := range calls {
+		if x == c {
+			return i
+		}
+	}
+	return -1
+}
+
+const replyRule = "ip rule add pref 9999 fwmark 0x4f00 lookup main"
+
+// A forced env's reply rules go in before its ladder routes it.
+func TestPortRepliesBeforeLadder(t *testing.T) {
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	if err := s.ApplyMesh(context.Background(), forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	reply, ladder := callIndex(run.calls, replyRule), callIndex(run.calls, "ip rule add pref 10000 from 10.213.1.0/24 lookup main suppress_prefixlength 0")
+	if reply < 0 || ladder < 0 || reply > ladder {
+		t.Errorf("reply rule at %d, ladder at %d:\n%s", reply, ladder, strings.Join(run.calls, "\n"))
+	}
+	if run.count("-A PREROUTING -j STACKR-REPLY") != 1 {
+		t.Errorf("jump not appended once:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// An env with an own line rung gets them too; a node without ladders does not.
+func TestPortRepliesOnlyWithLadders(t *testing.T) {
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	if err := s.ApplyMesh(context.Background(), meshSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if run.count(replyRule) != 1 {
+		t.Errorf("own line env has no reply rule:\n%s", strings.Join(run.calls, "\n"))
+	}
+	s2, run2, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	if err := s2.ApplyMesh(context.Background(), MeshSpec{Address: meshSpec().Address, ListenPort: 51820}); err != nil {
+		t.Fatal(err)
+	}
+	if run2.count("STACKR-REPLY") != 0 || run2.count("fwmark 0x4f00") != 0 {
+		t.Errorf("node without ladders runs reply rules:\n%s", strings.Join(run2.calls, "\n"))
+	}
+}
+
+// An unchanged push runs no reply command.
+func TestPortRepliesUnchangedPushRunsNothing(t *testing.T) {
+	ctx := context.Background()
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	run.calls = nil
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("STACKR-REPLY") != 0 || run.count("fwmark 0x4f00") != 0 {
+		t.Errorf("unchanged push ran reply commands:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// A reassert puts a missing jump back.
+func TestPortRepliesReassert(t *testing.T) {
+	ctx := context.Background()
+	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	run.calls = nil
+	if err := s.Reassert(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if run.count("-A PREROUTING -j STACKR-REPLY") != 1 {
+		t.Errorf("reassert did not put the jump back:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// A new process on the same state dir runs the reply rules again.
+func TestPortRepliesAfterRestart(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s, _, _ := newMeshServer(t, dir, &pingFake{})
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	s.Stop()
+	s2, run, _ := newMeshServer(t, dir, &pingFake{})
+	if err := s2.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+		t.Fatal(err)
+	}
+	if run.count(replyRule) != 1 {
+		t.Errorf("restarted process did not run the reply rules:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// A failing reply rule is logged: the exits, the fence and the hold end up as
+// without it, and the apply is good.
+func TestPortRepliesFailureKeepsExits(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := spiedServer(t, t.TempDir())
+	s.cfg.Runner = failOn{spy, "STACKR-REPLY"}
+	spec := forcedSpec("nx")
+	spec.NoUplink = []string{"10.213.9.0/24"}
+	if err := s.ApplyMesh(ctx, spec); err != nil {
+		t.Fatalf("a failing reply rule failed the apply: %v", err)
+	}
+	if run.count("STACKR-REPLY") == 0 {
+		t.Error("no reply rule was tried")
+	}
+	if len(mustInfo(t, s).Ladders) != 1 || run.count("ip rule add pref 10000") == 0 {
+		t.Error("ladder not routed")
+	}
+	if !strings.Contains(fenceScript(spy), "10.213.9.0/24 -o eth0") {
+		t.Errorf("fence missing:\n%s", fenceScript(spy))
+	}
+	if run.count(holdFlush) != 1 {
+		t.Error("hold not lifted")
+	}
+	if _, err := os.Stat(s.meshPath()); err != nil {
+		t.Errorf("spec not saved: %v", err)
 	}
 }

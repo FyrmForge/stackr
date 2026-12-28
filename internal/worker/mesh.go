@@ -116,6 +116,8 @@ type meshState struct {
 	// holds exactly that fence: false after a restart or a failed step.
 	fence     exits.Fence
 	fenceSure bool
+	// replySure says the port reply rules are in (exits.PortReplies).
+	replySure bool
 	// legacyGone is set once the pre-stackr0 wg0 was checked for.
 	legacyGone bool
 }
@@ -445,6 +447,9 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		}
 	}
 
+	if len(spec.Ladders) > 0 && !s.mesh.replySure {
+		s.putReplies(ctx, run)
+	}
 	// The first tick of every new ladder runs here, before the caller starts
 	// containers on this node.
 	if s.mesh.ladders == nil {
@@ -552,6 +557,19 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 	return st
 }
 
+// putReplies puts the port reply rules in. A failure is logged and tried again
+// on the next apply: the exits and the fence do not wait for it.
+func (s *Server) putReplies(ctx context.Context, run exits.Runner) {
+	if s.cfg.Runner == nil {
+		return
+	}
+	if err := exits.Apply(ctx, run, exits.PortReplies(mesh.Supernet.String())); err != nil {
+		slog.Error("worker: port replies", "err", err)
+		return
+	}
+	s.mesh.replySure = true
+}
+
 // meshFence brings the uplink fence to the wanted env subnets. It runs after
 // the ladders, so the blackhole is up before the fence is. The chain is
 // replaced by one restore, so a range is never without its drop in between.
@@ -624,6 +642,10 @@ func (s *Server) reassert(ctx context.Context) error {
 			return err
 		}
 		steps = append(steps, checked([]exits.Step{jump})...)
+	}
+	if s.mesh.replySure {
+		// all of it: a firewall reload can take the chain too
+		steps = append(steps, exits.PortReplies(mesh.Supernet.String())...)
 	}
 	return exits.Apply(ctx, s.exitRunner(), steps)
 }

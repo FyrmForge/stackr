@@ -543,3 +543,26 @@ func TestFence(t *testing.T) {
 	}
 	has(t, joined(f.Down()), "iptables -t filter -X STACKR-FENCE")
 }
+
+// PortReplies marks only DNAT replies, the jump is appended, and the two ip
+// rules are quiet so a second run is no error.
+func TestPortReplies(t *testing.T) {
+	steps := PortReplies("10.208.0.0/12")
+	want := []string{
+		"iptables -t mangle -N STACKR-REPLY",
+		"iptables -t mangle -A STACKR-REPLY -s 10.208.0.0/12 -m mark --mark 0 -m conntrack --ctstate DNAT --ctdir REPLY -j MARK --set-mark 0x4f00",
+		"iptables -t mangle -A PREROUTING -j STACKR-REPLY",
+		"ip rule add pref 9999 fwmark 0x4f00 lookup main",
+	}
+	if got := joined(steps); !reflect.DeepEqual(got, want) {
+		t.Fatalf("steps:\n%s", strings.Join(got, "\n"))
+	}
+	for i, st := range steps {
+		if st.IgnoreErr != (i == 0 || i == 3) {
+			t.Errorf("step %d tolerance = %v", i, st.IgnoreErr)
+		}
+	}
+	if steps[1].Check == nil || steps[2].Check == nil {
+		t.Error("rule or jump has no check, a second run would add it again")
+	}
+}
