@@ -275,8 +275,9 @@ func TestRollbackToHalfWrittenDataKeepsTheMark(t *testing.T) {
 	ctx, err := r.orch.withTileNode(context.Background(), r.pg.ID)
 	must(t, err)
 	u := r.begin(t, 18)
-	r.markedHalf(t, u.sv)
 	must(t, u.run(ctx))
+	r.restored(t, u.sv, job.Failed, time.Now().Add(-time.Hour)) // before the change, which refuses such data now
+	r.orch.restoreProblem(ctx, u.sv.ID)
 	must(t, r.orch.runPGRollback(ctx, &jobs.Run{Log: io.Discard}, pgUpgradeJob{TileID: r.pg.ID}))
 	if err := r.orch.runGateTile(withRanFirst(ctx, time.Now()), r.pg.ID); err == nil {
 		t.Error("the mark was cleared")
