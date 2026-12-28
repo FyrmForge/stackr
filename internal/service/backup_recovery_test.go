@@ -45,10 +45,10 @@ func TestRecoveryKeyBootRevealConfirm(t *testing.T) {
 	if g, unsaved := w.orch.RecoveryStatus(); g != 1 || !unsaved {
 		t.Fatalf("status = gen %d unsaved %v", g, unsaved)
 	}
-	if _, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "not the password"); err == nil {
+	if _, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "not the password", RequestMeta{}); err == nil {
 		t.Fatal("the key was shown behind a wrong password")
 	}
-	key, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery")
+	key, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery", RequestMeta{})
 	must(t, err)
 	if strings.Contains(readFile(t, w.orch.cfg.DataDir, installspec.RecoveryPubFile), "AGE-SECRET-KEY") {
 		t.Error("the private half is in recovery.pub")
@@ -70,7 +70,7 @@ func TestRecoveryKeyBootRevealConfirm(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.orch.cfg.DataDir, installspec.RecoveryPendingFile)); err == nil {
 		t.Error("the private half is still on the box after confirm")
 	}
-	if _, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery"); err == nil {
+	if _, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery", RequestMeta{}); err == nil {
 		t.Error("a saved key was shown again")
 	}
 }
@@ -83,19 +83,19 @@ func TestRotateRecoveryKey(t *testing.T) {
 	ctx := context.Background()
 	admin, err := w.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, "correct horse battery"), "Adm")
 	must(t, err)
-	oldKey, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery")
+	oldKey, err := w.orch.RevealRecoveryKey(ctx, admin.ID, "correct horse battery", RequestMeta{})
 	must(t, err)
 	old, err := w.orch.panelBackup(ctx, io.Discard, "manual", "")
 	must(t, err)
 
-	if _, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "correct horse battery"); err == nil {
+	if _, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "correct horse battery", RequestMeta{}); err == nil {
 		t.Fatal("rotated while the current key was unsaved")
 	}
 	must(t, w.orch.ConfirmRecoveryKey())
-	if _, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "wrong"); err == nil {
+	if _, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "wrong", RequestMeta{}); err == nil {
 		t.Fatal("rotated behind a wrong password")
 	}
-	newKey, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "correct horse battery")
+	newKey, err := w.orch.RotateRecoveryKey(ctx, admin.ID, "correct horse battery", RequestMeta{})
 	must(t, err)
 	if g, unsaved := w.orch.RecoveryStatus(); g != 2 || !unsaved {
 		t.Errorf("after rotation: gen %d unsaved %v", g, unsaved)

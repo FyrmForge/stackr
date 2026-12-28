@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,16 +44,35 @@ type (
 
 func (o *Orchestrator) Users(ctx context.Context) ([]User, error) { return o.users.List(ctx) }
 
-func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string) error {
-	old, hash, err := o.users.HashChange(ctx, userID, current, next)
+// ChangePassword is the user's own change. The current password has its own
+// limit: one per panel session (sessionID), and one for every API key of the
+// user when sessionID is "". The row commits with the change or the change
+// does not happen.
+func (o *Orchestrator) ChangePassword(ctx context.Context, userID, sessionID, current, next string, meta RequestMeta) error {
+	limit := userID + "/key"
+	if sessionID != "" {
+		limit = userID + "/" + sessionID
+	}
+	var old, hash string
+	err := o.guardPasswordKey(ctx, limit, userID, "change password", "current_password", meta, func() (err error) {
+		old, hash, err = o.users.HashChange(ctx, userID, current, next)
+		return err
+	})
 	if err != nil {
 		return err
 	}
+	by, key := store.ActorFrom(ctx)
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).ReplaceHash(ctx, userID, old, hash); err != nil {
 			return err
 		}
-		return o.resets(tx).EndAllFor(ctx, userID)
+		if err := o.resets(tx).EndAllFor(ctx, userID); err != nil {
+			return err
+		}
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.PasswordChange, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
 	})
 	if err != nil {
 		return err
@@ -61,13 +81,7 @@ func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next
 	if u, uerr := o.users.Get(ctx, userID); uerr == nil {
 		o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByYouMail(ctx, time.Now()))
 	}
-	return o.noted(ctx, nil, securitylog.PasswordChange, "user", userID, "")
-}
-
-// VerifyPassword re-checks a user's password before a sensitive act and
-// changes nothing; a wrong one is a refusal on the password field.
-func (o *Orchestrator) VerifyPassword(ctx context.Context, userID, password string) error {
-	return o.users.VerifyPassword(ctx, userID, password)
+	return nil
 }
 
 // SetTheme is the user's own look: system, light or dark.
@@ -81,24 +95,32 @@ func (o *Orchestrator) SetTimeZone(ctx context.Context, userID, zone string) err
 }
 
 // SetPassword is the admin reset. The user is told by mail which admin did
-// it; with no actor in ctx (an internal caller; the API and CLI carry one)
-// nothing is mailed or logged.
+// it. With no actor in ctx (an internal caller; the API and CLI carry one)
+// nothing is mailed. The row always commits with the reset: the node shell's
+// 24 hour hold reads it.
 func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) error {
 	hash, err := user.HashPassword(next)
 	if err != nil {
 		return err
 	}
+	by, key := store.ActorFrom(ctx)
+	meta := metaFrom(ctx)
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, userID, hash); err != nil {
 			return err
 		}
-		return o.resets(tx).EndAllFor(ctx, userID)
+		if err := o.resets(tx).EndAllFor(ctx, userID); err != nil {
+			return err
+		}
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.PasswordSet, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
 	})
 	if err != nil {
 		return err
 	}
 	o.accessChanged(userID)
-	by, _ := store.ActorFrom(ctx)
 	if by == "" {
 		return nil
 	}
@@ -107,7 +129,7 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 			o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByAdminMail(ctx, whoName(admin), time.Now()))
 		}
 	}
-	return o.noted(ctx, nil, securitylog.PasswordSet, "user", userID, "")
+	return nil
 }
 
 // MintKey makes an API key bound to orgID with the minter's live role
@@ -405,6 +427,9 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, 
 		if key == "root_domain" {
 			write = func() error { return o.setRootDomain(ctx, raw, strings.Join(confirm, "")) } // renames the instance domain resource
 		}
+		if key == "node_shell" {
+			write = func() error { return o.setNodeShell(ctx, raw) }
+		}
 		if err := write(); err != nil {
 			return err
 		}
@@ -440,6 +465,68 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, 
 		return errors.Join(err, o.sync.Sync(ctx))
 	}
 	return err
+}
+
+// serverFileKey marks a save the server file's apply made, so the log says so.
+type serverFileKey struct{}
+
+func withServerFile(ctx context.Context) context.Context {
+	return context.WithValue(ctx, serverFileKey{}, true)
+}
+
+// nodeShellOn is the switch's meaning: only "true" is on, anything else is off.
+func nodeShellOn(v string) bool { return v == "true" }
+
+// setNodeShell writes the node shell switch and, only when its value really
+// changes, one log row. Turning it on writes the row in the same transaction,
+// so it never switches on unlogged. Turning it off must still work, so a row
+// that cannot be written is logged and the switch goes off anyway.
+func (o *Orchestrator) setNodeShell(ctx context.Context, raw string) error {
+	db := o.shellLive.timing().db
+	ctx, cancel := context.WithTimeout(ctx, db)
+	defer cancel()
+	was, err := o.settings.Get(ctx, "node_shell")
+	if err != nil {
+		return err
+	}
+	// stored as true or false only, so every reader sees the same two values
+	on := nodeShellOn(raw)
+	stored := strconv.FormatBool(on)
+	if on == nodeShellOn(was) {
+		return o.settings.Set(ctx, "node_shell", stored)
+	}
+	word, from := "off", "panel"
+	if on {
+		word = "on"
+	}
+	if ctx.Value(serverFileKey{}) != nil {
+		from = "server file"
+	}
+	user, key := store.ActorFrom(ctx)
+	meta := metaFrom(ctx)
+	row := securitylog.Event{
+		Action: securitylog.NodeShellSetting, ActorID: user, KeyID: key,
+		TargetKind: ScopeServer, TargetID: ScopeServer, Detail: word + ", " + from,
+		IP: meta.IP, UserAgent: meta.agent(),
+	}
+	if !on {
+		if err := o.settings.Set(ctx, "node_shell", stored); err != nil {
+			return err
+		}
+		// the switch is off: a hang up now must not lose its row
+		rctx, stop := context.WithTimeout(context.WithoutCancel(ctx), db)
+		defer stop()
+		if err := securitylog.New(o.store.SecurityEvents).Append(rctx, row); err != nil {
+			slog.Error("audit", "action", row.Action, "error", err.Error())
+		}
+		return nil
+	}
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := audit(tx).Append(ctx, row); err != nil {
+			return err
+		}
+		return tx.Settings.Set(ctx, "node_shell", stored)
+	})
 }
 
 // checkSetting is one key's refusal; a panel domain is stored cleaned.
@@ -512,6 +599,9 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 		if err := o.checkRootDomain(ctx, raw); err != nil {
 			return err
 		}
+	}
+	if key == "node_shell" {
+		return o.checkNodeShellOn(ctx, raw)
 	}
 	return nil
 }

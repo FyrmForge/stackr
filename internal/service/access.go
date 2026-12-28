@@ -135,27 +135,67 @@ func (o *Orchestrator) Resolve(ctx context.Context, org, stack, env, tile string
 
 // DisableUser turns the account off and closes all its access (B16).
 func (o *Orchestrator) DisableUser(ctx context.Context, userID string) error {
-	defer o.accessChanged(userID) // after the commit
-	return o.userTx(ctx, func(u *user.Leaf) error { return u.SetActive(ctx, userID, false) })
+	defer o.accessChanged(userID) // also on an error: the row may have changed
+	return o.setActive(ctx, userID, false)
 }
 
 // EnableUser turns the account back on. Only the flag returns: the sessions
 // and keys DisableUser closed stay closed.
 func (o *Orchestrator) EnableUser(ctx context.Context, userID string) error {
-	return o.users.SetActive(ctx, userID, true)
+	return o.setActive(ctx, userID, true)
+}
+
+// setActive flips the flag and its row in one transaction, as SetAdmin does.
+// A repeat of the same change writes no row. The node shell's hold reads the
+// enable rows.
+func (o *Orchestrator) setActive(ctx context.Context, userID string, active bool) error {
+	by, key := store.ActorFrom(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		users := user.New(tx.Users, tx.Sessions, tx.APIKeys)
+		u, err := users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if err := users.SetActive(ctx, userID, active); err != nil || u.Active == active {
+			return err
+		}
+		action := securitylog.UserDisable
+		if active {
+			action = securitylog.UserEnable
+		}
+		meta := metaFrom(ctx)
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: action, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
+	})
 }
 
 // SetAdmin grants or takes the stackr admin role. Taking it closes the
-// user's sessions and keys (B16).
+// user's sessions and keys (B16). A real change commits with its log row: the
+// node shell's 24 hour hold reads it.
 func (o *Orchestrator) SetAdmin(ctx context.Context, userID string, admin bool) error {
 	defer o.accessChanged(userID)
-	return o.userTx(ctx, func(u *user.Leaf) error { return u.SetAdmin(ctx, userID, admin) })
-}
-
-// userTx runs fn on the user leaf in one transaction: the row, the last admin
-// check and the closed access hold or fail together.
-func (o *Orchestrator) userTx(ctx context.Context, fn func(*user.Leaf) error) error {
-	return o.store.Tx(ctx, func(tx store.Tx) error { return fn(user.New(tx.Users, tx.Sessions, tx.APIKeys)) })
+	by, key := store.ActorFrom(ctx)
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		users := user.New(tx.Users, tx.Sessions, tx.APIKeys)
+		u, err := users.Get(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if err := users.SetAdmin(ctx, userID, admin); err != nil || u.Admin() == admin {
+			return err
+		}
+		word := adminRemoved
+		if admin {
+			word = adminGranted
+		}
+		meta := metaFrom(ctx)
+		return audit(tx).Append(ctx, securitylog.Event{
+			Action: securitylog.UserAdmin, ActorID: by, KeyID: key, TargetKind: "user", TargetID: userID, Detail: word,
+			IP: meta.IP, UserAgent: meta.agent(),
+		})
+	})
 }
 
 // standingTx changes a membership (change answers the old role and the new,

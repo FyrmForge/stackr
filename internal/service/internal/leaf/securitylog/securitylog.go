@@ -25,6 +25,7 @@ const (
 	PasswordSet          = "password.set"       // an admin set a user's password (target: the user)
 	PasswordResetAsk     = "password.reset_ask" // a reset link was asked for (target: email; detail "limited" when the limit held it back)
 	PasswordReset        = "password.reset"     // a user set a new password through a reset link
+	PasswordRefused      = "password.refused"   // a password prompt was answered wrong or limited (detail: the prompt)
 	JobQueue             = "job.queue"          // a deploy, promote, rollback, restart, delete ... was queued (detail: kind)
 	OrgDelete            = "org.delete"
 	StackDelete          = "stack.delete"
@@ -76,6 +77,13 @@ const (
 	DNSProofFail         = "dns.proof_fail"         // the proof of a zone failed and nothing was managed (detail: connector, org, why)
 	ProblemDismiss       = "problem.dismiss"        // a banner problem or group was hidden (target: its key; detail: how many)
 	ConnectorRefresh     = "connector.refresh"      // an outside connector asked for its connections to be checked again
+	NodeShellRefused     = "node.shell_refused"     // a node shell was turned away (detail: why, node name)
+	NodeShellOpen        = "node.shell_open"        // a node shell's helper is up (detail: shell id, node name)
+	NodeShellClose       = "node.shell_close"       // a node shell ended (detail: shell id, duration, exit code, reason)
+	NodeShellSetting     = "node.shell_setting"     // the node shell switch really changed (detail: on or off, panel or server file)
+	UserAdmin            = "user.admin"             // a user was made or unmade admin (detail: granted or removed)
+	UserEnable           = "user.enable"            // a user's account was turned back on
+	UserDisable          = "user.disable"           // a user's account was turned off
 )
 
 // Event is what a caller records; Append stamps the id and time.
