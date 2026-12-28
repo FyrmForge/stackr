@@ -171,6 +171,18 @@ func (o *Orchestrator) runSeed(ctx context.Context, r *jobs.Run, p seedJob) (err
 	if p.Source.Kind == "slice" {
 		ids = ids[1:] // a branch goes onto an instance that is already running
 	}
+	var src, srcInst Tile
+	if p.Source.Kind == "slice" && p.Source.At == "" { // before the slice is made on an instance
+		if src, err = o.tiles.Get(ctx, p.Source.SliceID); err != nil {
+			return err
+		}
+		if srcInst, err = o.postgresOf(ctx, src); err != nil {
+			return err
+		}
+		if err = o.refuseHalfWritten(ctx, srcInst); err != nil {
+			return err
+		}
+	}
 	for _, id := range ids {
 		if err := o.deploy.Redeploy(o.guarded(ctx, id), id, r.Log, r.Swap); err != nil {
 			o.downAfterFailedDeploy(ctx, id, err)
@@ -188,7 +200,7 @@ func (o *Orchestrator) runSeed(ctx context.Context, r *jobs.Run, p seedJob) (err
 		return o.seedFromSliceAt(ctx, r, s, p)
 	}
 	if p.Source.Kind == "slice" {
-		return o.seedFromSlice(ctx, r, s, p)
+		return o.seedFromSlice(ctx, r, s, src, srcInst, p)
 	}
 	dump, err := p.Source.open()
 	if err != nil {
@@ -222,18 +234,7 @@ func (o *Orchestrator) refuseHalfWritten(ctx context.Context, inst Tile) error {
 
 // seedFromSlice pipes pg_dump of the source slice, run on its instance,
 // into the load of s: no file. A failure on either side fails the job.
-func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s Tile, p seedJob) error {
-	src, err := o.tiles.Get(ctx, p.Source.SliceID)
-	if err != nil {
-		return err
-	}
-	srcInst, err := o.postgresOf(ctx, src)
-	if err != nil {
-		return err
-	}
-	if err := o.refuseHalfWritten(ctx, srcInst); err != nil {
-		return err
-	}
+func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s, src, srcInst Tile, p seedJob) error {
 	dctx, err := o.withTileNode(ctx, srcInst.ID) // the dump runs where the source does, the load where s does
 	if err != nil {
 		return err

@@ -115,6 +115,9 @@ func TestHalfDataSeedJobRefusedAfterButton(t *testing.T) {
 		if c.Method == "ExecStream" && strings.Contains(strings.Join(c.Args, " "), "pg_dump") {
 			t.Errorf("pg_dump ran for a refused branch")
 		}
+		if strings.Contains(strings.Join(c.Args, " "), "CREATE DATABASE") {
+			t.Errorf("a database was made on the instance with incomplete data")
+		}
 	}
 }
 
@@ -175,6 +178,14 @@ func TestHalfDataUnfinishedUpgradeRefused(t *testing.T) {
 	halfRow(t, r.branchRig, u.sv, job.Failed, time.Now())
 	if _, err := r.orch.ChangePGMajor(ctx, roleP(r.org, "member"), r.pg.ID, 18); !errors.Is(err, errs.ErrRefused) {
 		t.Errorf("resume = %v, want a refusal", err)
+	}
+	// the jobs too: the one a panel restart queues, and a dry run queued before the restore failed
+	ran := len(r.steps())
+	for name, p := range map[string]pgUpgradeJob{"change": {TileID: r.pg.ID, To: 18}, "dry run": {TileID: r.pg.ID, To: 18, Check: true}} {
+		err := r.orch.runPGUpgrade(ctx, &jobs.Run{Job: store.Job{CreatedAt: time.Now().Add(time.Hour)}, Log: io.Discard}, p)
+		if !errors.Is(err, errs.ErrRefused) || len(r.steps()) != ran {
+			t.Errorf("%s = %v, want a refusal and no helper", name, err)
+		}
 	}
 }
 

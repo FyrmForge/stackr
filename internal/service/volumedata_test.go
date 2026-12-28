@@ -569,7 +569,7 @@ func TestWipeVolumeBackupFirstFailure(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	v := w.dataVol(t)
-	w.mountedBy(t, "api", true)
+	api := w.mountedBy(t, "api", true)
 	w.deadS3(t)
 	j, err := w.orch.WipeVolume(ctx, v.ID, true, true)
 	must(t, err)
@@ -583,6 +583,9 @@ func TestWipeVolumeBackupFirstFailure(t *testing.T) {
 	if calls := w.callsFrom(0, "Stop", "Start"); !slices.Equal(calls, []string{"Stop c-api", "Start c-api"}) {
 		t.Errorf("tiles = %v, want stopped and started again", calls)
 	}
+	if off, err := w.orch.stoppedByUser(ctx, api); err != nil || off {
+		t.Errorf("stoppedByUser = %v, %v: it was started again", off, err)
+	}
 }
 
 // A wipe that fails part way leaves its running app stopped: it must not start
@@ -592,7 +595,7 @@ func TestWipeVolumeFailureKeepsAppStopped(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	v := w.dataVol(t)
-	w.mountedBy(t, "api", true)
+	api := w.mountedBy(t, "api", true)
 	w.fake.Err = map[string]error{"UntarVolume": errors.New("disk full")}
 	j, err := w.orch.WipeVolume(ctx, v.ID, true, false)
 	must(t, err)
@@ -605,6 +608,28 @@ func TestWipeVolumeFailureKeepsAppStopped(t *testing.T) {
 	}
 	if _, l, err := w.orch.PollJob(ctx, j.ID, 0); err != nil || !strings.Contains(string(l.Chunk), "Not started again: api.") {
 		t.Errorf("job log = %q, %v, want the same line", l.Chunk, err)
+	}
+	// a disk check or move does not start it either
+	if off, err := w.orch.stoppedByUser(ctx, api); err != nil || !off {
+		t.Errorf("stoppedByUser = %v, %v, want true", off, err)
+	}
+}
+
+// A panic in the wipe leaves the app stopped too.
+func TestWipeVolumePanicKeepsAppStopped(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	v := w.dataVol(t)
+	w.mountedBy(t, "api", true)
+	w.fake.OnUntar = func(string) { panic("wipe") }
+	j, err := w.orch.WipeVolume(ctx, v.ID, true, false)
+	must(t, err)
+	if got := w.wait(t, j.ID); got.State != "failed" {
+		t.Fatalf("job = %s %q, want failed", got.State, got.Error)
+	}
+	if calls := w.callsFrom(0, "Stop", "Start"); !slices.Equal(calls, []string{"Stop c-api"}) {
+		t.Errorf("tiles = %v, want stopped and not started", calls)
 	}
 }
 

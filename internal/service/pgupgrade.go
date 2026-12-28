@@ -418,10 +418,15 @@ func (o *Orchestrator) runPGUpgrade(ctx context.Context, r *jobs.Run, p pgUpgrad
 		return err
 	}
 	u := &pgupRun{o: o, r: r, t: t, m: m, sv: sv}
+	st, ok := o.pgupOf(ctx, m.ID)
+	if p.Check || !st.Swapped { // a change picked up again too, until its data is swapped in
+		if err := o.refuseHalfWritten(ctx, t); err != nil {
+			return err
+		}
+	}
 	if p.Check {
 		return u.check(ctx, p.To)
 	}
-	st, ok := o.pgupOf(ctx, m.ID)
 	if !ok || st.Done || st.To != p.To {
 		return errs.Conflictf("there is no change to postgres %d to run; start one again", p.To)
 	}
@@ -626,9 +631,6 @@ func (u *pgupRun) stop(ctx context.Context) error {
 	}
 	// the data it would convert: not what a restore left part way
 	if err := u.o.runGateTile(ctx, u.t.ID); err != nil {
-		return err
-	}
-	if err := u.o.refuseHalfWritten(ctx, u.t); err != nil {
 		return err
 	}
 	if !u.o.tileRunning(ctx, u.t) {
