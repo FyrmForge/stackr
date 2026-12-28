@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -195,4 +196,48 @@ func (o *Orchestrator) ranBeforeRestore(ctx context.Context, t Tile) (bool, erro
 		}
 	}
 	return false, nil
+}
+
+// bootVolVerdicts runs before the jobs start. A write the last stop cut left
+// its volume incomplete. After a panel restore so may a restore that was
+// queued or running in the archive: it can have written since.
+func (o *Orchestrator) bootVolVerdicts(ctx context.Context) error {
+	s := o.store.Settings
+	if _, err := os.Stat(filepath.Join(o.cfg.DataDir, installspec.RestoredMarker)); err == nil {
+		js, err := o.jobRows.List(ctx, job.Queued, job.Waiting, job.Running)
+		if err != nil {
+			return err
+		}
+		for _, j := range js {
+			if j.Kind != string(kindRestore) {
+				continue
+			}
+			var p restoreJob
+			if err := json.Unmarshal([]byte(j.Payload), &p); err != nil {
+				return fmt.Errorf("restore job %s: %w", j.ID, err)
+			}
+			if _, err := setVolVerdict(ctx, s, p.TargetVolumeID, volVerdict{State: volIncomplete}); err != nil {
+				return err
+			}
+		}
+	}
+	recs, err := s.ListPrefix(ctx, volVerdictKey)
+	if err != nil {
+		return err
+	}
+	for key := range recs {
+		id := strings.TrimPrefix(key, volVerdictKey)
+		r, _, err := getVolVerdict(ctx, s, id)
+		switch {
+		case errors.Is(err, errVolVerdict): // refuses its volume as it is
+			slog.Warn("volumes: record left as it is", "volume", id, "err", err)
+		case err != nil:
+			return err
+		case r.State == volWriting:
+			if _, err := setVolVerdict(ctx, s, id, volVerdict{State: volIncomplete, Wipe: r.Wipe}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
