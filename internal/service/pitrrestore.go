@@ -961,6 +961,9 @@ func (o *Orchestrator) swapData(ctx context.Context, sv, cv store.Volume) error 
 		if err := tx.Volumes.Update(ctx, sv); err != nil {
 			return err
 		}
-		return tx.Volumes.Update(ctx, cv)
+		if err := tx.Volumes.Update(ctx, cv); err != nil {
+			return err
+		}
+		return exchangeVolVerdicts(ctx, tx.Settings, sv.ID, cv.ID)
 	})
 }

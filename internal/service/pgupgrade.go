@@ -844,6 +844,9 @@ func (o *Orchestrator) swapMajor(ctx context.Context, sv, cv store.Volume, tileI
 				return err
 			}
 		}
+		if err := exchangeVolVerdicts(ctx, tx.Settings, sv.ID, cv.ID); err != nil {
+			return err
+		}
 		if extra != nil {
 			return extra(tx)
 		}

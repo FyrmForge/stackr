@@ -603,6 +603,9 @@ func (m *volumeMove) swap(ctx context.Context, idx []int) error {
 			}); err != nil {
 				return err
 			}
+			if err := copyVolVerdict(ctx, tx.Settings, cur.ID, id); err != nil {
+				return err
+			}
 			cur.Name = it.Target
 			if err := tx.Volumes.Update(ctx, cur); err != nil {
 				return err
