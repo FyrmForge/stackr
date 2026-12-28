@@ -105,6 +105,8 @@ arrives, "after a drop" the state once the socket is back.
   its last 200 lines. At 20 lines a second a cut of 20 s lost 230 lines on
   screen and one of 60 s 1,038 (v0.8.65: 215 and 985). The row "Some lines
   may be missing here." now says so.
+- That row and "N lines skipped." stay visible under a search or a level: a
+  narrow search in a noisy log shows runs of "N lines skipped." rows.
 - A deploy that changes a route drops every socket: live views are back
   within about 1.5 s, but an open terminal of any app ends with
   "[disconnected]", as before the sockets.
@@ -128,6 +130,11 @@ arrives, "after a drop" the state once the socket is back.
   it ends.
 - When the line to Docker drops before a new shell has said its number, that
   shell can stay behind in the container.
+- The hang up of a closed terminal gives up after 30 tries, about a minute: a
+  node cut off for longer keeps the shell.
+- When Docker takes the hang up's start and never answers, the hang up stops
+  there: the shell stays, and the panel keeps that one connection to Docker
+  until it ends.
 - One view that sends more than the others can delay them: the turn taking
   is not strictly fair.
 - Views that wait for room hold their update outside the 2 MiB queue, so one
