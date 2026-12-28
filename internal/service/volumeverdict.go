@@ -21,6 +21,7 @@ type volVerdict struct {
 	Since      time.Time `json:"since"`
 	Dump       bool      `json:"dump,omitempty"`
 	FromBackup bool      `json:"from_backup,omitempty"`
+	Wipe       bool      `json:"wipe,omitempty"` // a wipe did it, not a restore
 }
 
 type volState string

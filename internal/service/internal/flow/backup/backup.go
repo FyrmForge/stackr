@@ -56,6 +56,9 @@ type Flow struct {
 	// HalfWritten says the volume was half written at t: a good backup taken
 	// then prunes nothing.
 	HalfWritten func(ctx context.Context, volumeID string, t time.Time) (bool, error)
+	// Started runs right after a backup's run row is made. An error ends the
+	// run as failed before anything is touched. nil = none.
+	Started func(ctx context.Context, r store.BackupRun) error
 
 	mu      sync.Mutex
 	running map[string]bool // volume id → claimed
@@ -148,6 +151,12 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	}
 	if err != nil {
 		return r, err
+	}
+	if f.Started != nil {
+		if serr := f.Started(ctx, r); serr != nil {
+			r, _ = f.Backups.Finish(ctx, r, "", 0, serr)
+			return r, serr
+		}
 	}
 	// A remote destination that is down (or accepts and never answers) is
 	// known now, with its cause, before the WAL position is read, an image is

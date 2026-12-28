@@ -616,10 +616,20 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	if err := errors.Join(err, terr); err != nil {
 		return err
 	}
+	before, hadBefore, err := getVolVerdict(ctx, o.store.Settings, v.ID)
+	if err != nil {
+		return err
+	}
+	marked, err := isBadBackup(ctx, o.store.Settings, p.RunID)
+	if err != nil {
+		return err
+	}
+	badSource = badSource || marked
+	badTarget = badTarget || hadBefore // waiting too: the backup before holds no data to go back to
 	if badSource {
 		_, _ = fmt.Fprintln(r.Log, "warning: this backup was taken while the volume was half written, so the volume stays marked")
 	}
-	return o.backup.Restore(ctx, fbackup.Restore{
+	err = o.backup.Restore(ctx, fbackup.Restore{
 		TargetHalf:     badTarget,
 		SourceHalf:     badSource,
 		RunID:          p.RunID,
@@ -636,18 +646,57 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			return r.Swap()
 		},
 		Half: func(half *bool) error {
-			if badSource && half != nil && !*half {
-				return nil // keep the mark
-			}
-			old := r.Job.Payload
-			r.Job.Payload = withHalfWritten(old, half)
-			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row
-			if err != nil && half != nil && *half {
-				r.Job.Payload = old // nothing gets written
-			}
-			return err
+			return o.saveRestoreHalf(ctx, r, v.ID, before, hadBefore, badSource, half)
 		},
 	}, r.Log)
+	return errors.Join(err, o.leftCutRestore(ctx, v.ID, badSource && err == nil))
+}
+
+// saveRestoreHalf saves what a restore does to the volume: its record first,
+// then the job's mark. A mark that fails takes the record back.
+func (o *Orchestrator) saveRestoreHalf(ctx context.Context, r *jobs.Run, volID string, before volVerdict, hadBefore, badSource bool, half *bool) error {
+	ctx = context.WithoutCancel(ctx)
+	s := o.store.Settings
+	restore := func() error { return moveVolVerdict(ctx, s, volID, before, hadBefore) }
+	switch {
+	case half == nil: // rolled back to what was there
+		if err := restore(); err != nil {
+			return err
+		}
+	case *half:
+		if _, err := setVolVerdict(ctx, s, volID, volVerdict{State: volWriting}); err != nil {
+			return err
+		}
+	case badSource:
+		if _, err := setVolVerdict(ctx, s, volID, volVerdict{State: volIncomplete, FromBackup: true}); err != nil {
+			return err
+		}
+		return nil // keep the mark
+	default:
+		if err := clearVolVerdict(ctx, s, volID); err != nil {
+			return err
+		}
+	}
+	old := r.Job.Payload
+	r.Job.Payload = withHalfWritten(old, half)
+	err := o.jobRows.SetLock(ctx, r.Job) // writes the row
+	if err != nil && half != nil && *half {
+		r.Job.Payload = old // nothing gets written
+		err = errors.Join(err, restore())
+	}
+	return err
+}
+
+// leftCutRestore marks the volume incomplete when the restore stopped after
+// its writing record and before a Half call said otherwise.
+func (o *Orchestrator) leftCutRestore(ctx context.Context, volID string, fromBackup bool) error {
+	ctx = context.WithoutCancel(ctx)
+	r, ok, err := getVolVerdict(ctx, o.store.Settings, volID)
+	if err != nil || !ok || r.State != volWriting {
+		return err
+	}
+	_, err = setVolVerdict(ctx, o.store.Settings, volID, volVerdict{State: volIncomplete, FromBackup: fromBackup})
+	return err
 }
 
 // restoreHolders are the tiles that hold v now: by their rows, and by the

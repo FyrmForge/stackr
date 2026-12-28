@@ -843,7 +843,27 @@ func (o *Orchestrator) pmRestoreEnv(ctx context.Context, by *Principal, e store.
 		if err := tx.Volumes.PinKept(ctx, e.ID, e.NodeID); err != nil {
 			return err
 		}
-		return tx.Environments.SetNode(ctx, e.ID, toNode)
+		if err := tx.Environments.SetNode(ctx, e.ID, toNode); err != nil {
+			return err
+		}
+		// the new server holds none of the data yet: a live volume with no record waits
+		live, err := tx.Volumes.ListByScope(ctx, "env", e.ID)
+		if err != nil {
+			return err
+		}
+		for _, v := range live {
+			_, has, err := getVolVerdict(ctx, tx.Settings, v.ID)
+			if err != nil {
+				return err
+			}
+			if has || v.OrphanedAt != nil {
+				continue
+			}
+			if _, err := setVolVerdict(ctx, tx.Settings, v.ID, volVerdict{State: volWaiting}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return Job{}, err
 	}
@@ -930,24 +950,34 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			continue
 		}
 		c, err := o.volumes.ReadContents(ctx, v)
-		switch c {
-		case volume.ContentsUnknown:
+		if c == volume.ContentsUnknown {
 			why = append(why, "Could not read "+v.Slug+".")
 			readErr = append(readErr, fmt.Errorf("read %s: %w", v.Slug, err))
 			continue
-		case volume.ContentsData:
+		}
+		rec, has, err := getVolVerdict(ctx, o.store.Settings, v.ID)
+		if err != nil {
+			return Job{}, notes, err
+		}
+		if c == volume.ContentsData {
 			// a restore that failed part way leaves data too
 			rs, err := o.jobRows.Restores(ctx, v.ID)
 			if err != nil {
 				return Job{}, notes, err
 			}
-			if len(rs) > 0 { // running, or left half written
+			if len(rs) > 0 || has && rec.State != volWaiting { // running, or left half written
 				why = append(why, "The last restore of "+v.Slug+" did not finish.")
 				readErr = append(readErr, errs.Refusedf("the last restore of %s did not finish", v.Slug))
 				continue
 			}
-			notes = append(notes, v.Slug+" holds data; not restored from a backup")
-			continue
+			if !rec.Dump {
+				if err := clearVolVerdict(ctx, o.store.Settings, v.ID); err != nil {
+					return Job{}, notes, err
+				}
+				notes = append(notes, v.Slug+" holds data; not restored from a backup")
+				continue
+			}
+			// waiting with a dump: the engine started and its dump never came
 		}
 		// empty here: what was half written is not on it
 		if err := o.wipedRestores(ctx, v.ID); err != nil {
@@ -957,6 +987,11 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		if errors.Is(err, errOnlyHalfBackups) {
 			why = append(why, "Every backup of "+v.Slug+" was taken while it was half restored.")
 			readErr = append(readErr, err)
+			if !has {
+				if err := volWaits(ctx, o.store.Settings, v.ID, false); err != nil {
+					return Job{}, notes, err
+				}
+			}
 			continue
 		}
 		if err != nil {
@@ -964,6 +999,9 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		}
 		if newest == nil {
 			notes = append(notes, "no backup for "+v.Slug+"; it starts empty")
+			if err := clearVolVerdict(ctx, o.store.Settings, v.ID); err != nil {
+				return Job{}, notes, err
+			}
 			continue
 		}
 		if strings.HasSuffix(newest.ObjectKey, ".sql.gz.age") && v.InstanceID != nil {
@@ -972,6 +1010,9 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 				errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
 				why = append(why, notQueued(v.Slug))
 				continue
+			}
+			if err := volWaits(ctx, o.store.Settings, v.ID, true); err != nil {
+				return Job{}, notes, err
 			}
 			dumps[it.ID] = append(dumps[it.ID], dump{newest.ID, v})
 			continue
@@ -997,6 +1038,9 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
 			why = append(why, notQueued(v.Slug))
 			continue
+		}
+		if err := volWaits(ctx, o.store.Settings, v.ID, false); err != nil {
+			return Job{}, notes, err
 		}
 		j, err := o.queueRestore(ctx, newest.ID, v, v, hold...)
 		if err != nil {
@@ -1048,6 +1092,17 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		}
 	}
 	return first, notes, errors.Join(errl...)
+}
+
+// volWaits sets the volume's record to waiting. One that already says so is
+// left alone, so its rev stays.
+func volWaits(ctx context.Context, s store.SettingStore, volID string, dump bool) error {
+	r, _, err := getVolVerdict(ctx, s, volID)
+	if err != nil || r.State == volWaiting && r.Dump == dump {
+		return err
+	}
+	_, err = setVolVerdict(ctx, s, volID, volVerdict{State: volWaiting, Dump: dump})
+	return err
 }
 
 // rebuildProblem says where, which apps were not started and why. The
@@ -1161,6 +1216,11 @@ func (o *Orchestrator) newestBackup(ctx context.Context, volumeID string) (*stor
 			if err != nil {
 				return nil, err
 			}
+			marked, err := isBadBackup(ctx, o.store.Settings, r.ID)
+			if err != nil {
+				return nil, err
+			}
+			half = half || marked
 			if bad = bad || half; !half {
 				newest = &runs[i]
 			}

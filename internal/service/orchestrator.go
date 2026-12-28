@@ -1054,6 +1054,15 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				return t
 			},
 			HalfWritten: orch.jobRows.HalfWrittenAt,
+			Started: func(ctx context.Context, r store.BackupRun) error {
+				if r.VolumeID == nil {
+					return nil
+				}
+				if _, ok, err := getVolVerdict(ctx, st.Settings, *r.VolumeID); err != nil || !ok {
+					return err
+				}
+				return markBadBackup(ctx, st.Settings, r.ID)
+			},
 		}
 	})
 	orch.container = build("flow/container", func() *container.Flow { return &container.Flow{Tiles: orch.tiles} })
