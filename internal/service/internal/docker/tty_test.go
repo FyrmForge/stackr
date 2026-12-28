@@ -57,8 +57,8 @@ func ttyDaemon(t *testing.T, running func() bool, reset bool, inspects *atomic.I
 // A shell that has ended ends its line with io.EOF, or a reset when the daemon
 // closed it with keys unread. Either is io.EOF once the exec is over. With the
 // shell still running the line is lost: a reset keeps its error, a plain close
-// is io.ErrUnexpectedEOF. A real exit may be marked a second late, so a plain
-// close waits up to 2 s before it is called lost.
+// is io.ErrUnexpectedEOF. A real exit may be marked a second late, so either
+// waits up to 2 s before it is called lost.
 func TestExecTTYEnd(t *testing.T) {
 	never := func(time.Time) bool { return false }
 	always := func(time.Time) bool { return true }
@@ -71,6 +71,7 @@ func TestExecTTYEnd(t *testing.T) {
 	}{
 		{"reset, exited", true, never, io.EOF},
 		{"reset, running", true, always, syscall.ECONNRESET},
+		{"reset, exits late", true, lateExit, io.EOF},
 		{"close, exited", false, never, io.EOF},
 		{"close, running", false, always, io.ErrUnexpectedEOF},
 		{"close, exits late", false, lateExit, io.EOF},
@@ -232,8 +233,27 @@ func TestExecTTYAttachNeverAnswersGivesUp(t *testing.T) {
 	}
 }
 
+// A daemon that never answers the hang-up does not hold Close.
+func TestExecTTYCloseSilentDaemon(t *testing.T) {
+	stop := make(chan struct{})
+	d := fakeShell(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("4242\n"))
+		<-stop
+	}, func(int32) (int, bool) { <-stop; return http.StatusOK, false }, nil)
+	t.Cleanup(func() { close(stop) }) // before the daemon closes
+	conn, _, _, err := d.ExecTTY(context.Background(), "c", []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_ = conn.Close()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("Close took %v", took)
+	}
+}
+
 // The first hang-up inspects fail: Close returns at once and the hang-up is
-// retried until the exec answers, so the kill still arrives.
+// retried until the exec answers, and again while the shell ignores it.
 func TestExecTTYCloseRetriesHangUp(t *testing.T) {
 	old := hupEvery
 	hupEvery = 10 * time.Millisecond
@@ -259,12 +279,14 @@ func TestExecTTYCloseRetriesHangUp(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("Close took %v", took)
 	}
-	select {
-	case body := <-kills:
-		if !strings.Contains(body, `"4242"`) {
-			t.Errorf("hang-up exec = %s", body)
+	for range 2 {
+		select {
+		case body := <-kills:
+			if !strings.Contains(body, `"4242"`) {
+				t.Errorf("hang-up exec = %s", body)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the hang-up was never retried")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the hang-up was never retried")
 	}
 }
