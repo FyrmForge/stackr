@@ -28,23 +28,31 @@ const (
 // published port is never open while stackr is still coming up. Ordering
 // only: Docker starts whether or not this succeeds. It is ordered after the
 // host firewalls that rewrite the filter table at their own start.
-func firewallUnit(state string) string {
+// On a worker it also runs when Docker restarts, and drops the VIP routes: the
+// replicas come back on other addresses, and the worker, which a started Docker
+// does not bring along by itself, routes them again.
+func firewallUnit(state string, onWorker bool) string {
+	var part, flush, docker string
+	if onWorker {
+		part, docker = "PartOf=docker.service\nWants=stackr-worker.service\n", " docker.service"
+		flush = "ExecStartPre=-/bin/sh -c 'iptables -w 5 -t nat -F STACKR-VIP'\n"
+	}
 	return fmt.Sprintf(`# managed by stackr
 [Unit]
 Description=stackr boot firewall
 After=local-fs.target network-pre.target firewall.service firewalld.service ufw.service nftables.service iptables.service netfilter-persistent.service
 Before=docker.service
-RequiresMountsFor=%s
+%sRequiresMountsFor=%s
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=20
-ExecStart=%s firewall-boot --state %s
+%sExecStart=%s firewall-boot --state %s
 
 [Install]
-WantedBy=multi-user.target
-`, filepath.Dir(state), joinInstaller, state)
+WantedBy=multi-user.target%s
+`, part, filepath.Dir(state), flush, joinInstaller, state, docker)
 }
 
 // ensureFirewallBoot installs the unit for the state file at state. Every
@@ -52,7 +60,7 @@ WantedBy=multi-user.target
 // finished by the next; the unit is not started (the node's rules are already
 // live).
 func (r runner) ensureFirewallBoot(ctx context.Context, state string) error {
-	want := firewallUnit(state)
+	want := firewallUnit(state, state == workerStateFile())
 	if r.dry {
 		if old, err := os.ReadFile(fwUnitPath); err != nil || string(old) != want {
 			r.say("  would write", fwUnitPath, "to restore stackr's firewall before Docker at boot")

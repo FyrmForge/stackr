@@ -75,7 +75,11 @@ func (o *Orchestrator) HoldDNSKicks() (release func()) {
 // it joined one that was running.
 func (o *Orchestrator) noticesForTest(ctx context.Context) {
 	o.addressNotices(ctx)
-	o.addr.note.Wait()
+	// Not note.Wait: a pass that starts while it returns panics on the reused
+	// WaitGroup, and takes the whole package down.
+	for o.addr.note.isBusy() {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // SettleForTest waits for the records sync and for every detached job it or

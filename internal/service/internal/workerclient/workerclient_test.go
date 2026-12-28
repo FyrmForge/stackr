@@ -50,9 +50,6 @@ func TestClientRoundTrip(t *testing.T) {
 	if err != nil || f.Docker != "29.1" {
 		t.Fatalf("%+v %v", f, err)
 	}
-	if err := c.ApplyIPTables(ctx, "*nat\nCOMMIT\n"); err != nil {
-		t.Fatal(err)
-	}
 	st := worker.State{Chains: "*filter\nCOMMIT\n"}
 	if err := c.PutState(ctx, st); err != nil {
 		t.Fatal(err)
@@ -62,6 +59,10 @@ func TestClientRoundTrip(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if err := c.Replay(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// After the replay: one that follows a push leaves the pushed rules in.
+	if err := c.ApplyIPTables(ctx, "*nat\nCOMMIT\n"); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.calls) != 2 {

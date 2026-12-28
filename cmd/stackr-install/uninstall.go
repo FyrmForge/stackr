@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/clusterca"
+	"github.com/FyrmForge/stackr/internal/exits"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/paneldb"
@@ -393,6 +394,8 @@ func (e uninstallEnv) mesh(ctx context.Context, dir string, try func(string, ...
 	for _, p := range prefs {
 		e.delPref(try, p)
 	}
+	// the reply rule outlives the last ladder, so it goes on every uninstall
+	try("ip", append([]string{"rule"}, exits.ReplyRule("del")...)...)
 	for _, l := range spec.Ladders {
 		for _, st := range l.Subject.Clear() {
 			if p, err := strconv.Atoi(st.Argv[len(st.Argv)-1]); err == nil {

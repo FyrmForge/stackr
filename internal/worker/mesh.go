@@ -40,9 +40,10 @@ type MeshSpec struct {
 	Links   []exits.Link
 	Serves  []exits.Serve
 	Ladders []LadderSpec
-	// NoUplink are the env subnets of a node without egress: the worker drops
-	// whatever of theirs would leave by the uplink (exits.Fence). Empty from
-	// an old controller = no fence.
+	// NoUplink are the env subnets of a node without egress. Together with the
+	// ranges of forced exits (forcedSources) the worker drops whatever of theirs
+	// would leave by the uplink (exits.Fence). An old controller sends none, so
+	// only the forced ranges are fenced then.
 	NoUplink []string `json:",omitempty"`
 	// Controller is the controller's mesh listener,
 	// https://<controller transit>:<panel port>, where the node cert renews
@@ -111,8 +112,12 @@ type meshState struct {
 	// iface, the newest entry of each.
 	dirty map[string]interface{ Down() []exits.Step }
 	reMu  sync.Mutex
-	// fence is the applied exits.Fence; zero = none.
-	fence exits.Fence
+	// fence is the applied exits.Fence; zero = none. fenceSure says the kernel
+	// holds exactly that fence: false after a restart or a failed step.
+	fence     exits.Fence
+	fenceSure bool
+	// replySure says the port reply rules are in (exits.PortReplies).
+	replySure bool
 	// legacyGone is set once the pre-stackr0 wg0 was checked for.
 	legacyGone bool
 }
@@ -442,6 +447,9 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		}
 	}
 
+	if len(spec.Ladders) > 0 && !s.mesh.replySure {
+		s.putReplies(ctx, run)
+	}
 	// The first tick of every new ladder runs here, before the caller starts
 	// containers on this node.
 	if s.mesh.ladders == nil {
@@ -473,7 +481,8 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		// them before its new ladder has routed it.
 		_ = exits.Apply(ctx, run, staleRules(prev.Ladders, spec.Ladders))
 	}
-	if err := s.meshFence(ctx, run, spec.NoUplink); err != nil {
+	fenced := slices.Sorted(slices.Values(slices.Concat(spec.NoUplink, forcedSources(spec.Ladders))))
+	if err := s.meshFence(ctx, run, slices.Compact(fenced)); err != nil {
 		return err
 	}
 	// Last: every exit rule is in, so the boot hold can go.
@@ -548,34 +557,72 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 	return st
 }
 
-// meshFence brings the uplink fence to the wanted env subnets. It runs after
-// the ladders, so the blackhole is up before the fence is.
-func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []string) error {
-	var want exits.Fence
-	if len(noUplink) > 0 {
-		up, err := s.uplink(ctx)
-		if err != nil {
-			return err
-		}
-		want = exits.Fence{Sources: slices.Sorted(slices.Values(noUplink)), Uplink: up}
+// putReplies puts the port reply rules in. A failure is logged and tried again
+// by the upkeep: the exits and the fence do not wait for it. They stay
+// until uninstall: without a ladder they change nothing.
+func (s *Server) putReplies(ctx context.Context, run exits.Runner) {
+	if s.cfg.Runner == nil {
+		return
 	}
-	if reflect.DeepEqual(want, s.mesh.fence) {
+	if err := exits.Apply(ctx, run, exits.PortReplies(mesh.Supernet.String())); err != nil {
+		slog.Error("worker: port replies", "err", err)
+		return
+	}
+	out, err := s.cfg.Runner.Run(ctx, nil, "ip", "rule", "show")
+	if err != nil || !strings.Contains(string(out), fmt.Sprintf("fwmark %#x lookup main", exits.ReplyMark)) {
+		slog.Error("worker: port replies: the kernel does not list the rule", "err", err)
+		return
+	}
+	s.mesh.replySure = true
+}
+
+// putFence restores the fence chain from want in one step, then puts its
+// jump in. The callers decide what fenceSure says.
+func (s *Server) putFence(ctx context.Context, run exits.Runner, want exits.Fence) error {
+	script, jump, err := want.Up()
+	if err != nil {
+		return err
+	}
+	if out, err := s.cfg.Runner.Run(ctx, []byte(script), "iptables-restore", "-w", "5", "--noflush"); err != nil {
+		return fmt.Errorf("fence: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return exits.Apply(ctx, run, []exits.Step{jump})
+}
+
+// meshFence brings the uplink fence to the wanted env subnets. It runs after
+// the ladders, so the blackhole is up before the fence is. The chain is
+// replaced by one restore, so a range is never without its drop in between.
+func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []string) error {
+	if len(noUplink) == 0 {
+		if (s.mesh.fenceSure && len(s.mesh.fence.Sources) == 0) || s.cfg.Runner == nil {
+			return nil // no commands, nothing to take down
+		}
+		s.mesh.fenceSure = false
+		_ = exits.Apply(ctx, run, exits.Fence{}.Down())
+		// read back: a jump that stayed would keep the old block in place
+		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-S")
+		if err != nil {
+			return fmt.Errorf("fence: read back: %w", err)
+		}
+		if slices.Contains(strings.Split(string(out), "\n"), "-A DOCKER-USER -j "+exits.FenceChain) {
+			return fmt.Errorf("fence: the jump is still in place")
+		}
+		s.mesh.fence, s.mesh.fenceSure = exits.Fence{}, true
 		return nil
 	}
-	if len(s.mesh.fence.Sources) > 0 {
-		_ = exits.Apply(ctx, run, s.mesh.fence.Down())
+	up, err := s.uplink(ctx)
+	if err != nil {
+		return err
 	}
-	s.mesh.fence = exits.Fence{}
-	if len(want.Sources) > 0 {
-		steps, err := want.Up()
-		if err == nil {
-			err = exits.Apply(ctx, run, steps)
-		}
-		if err != nil {
-			return err
-		}
-		s.mesh.fence = want
+	want := exits.Fence{Sources: noUplink, Uplink: up}
+	if s.mesh.fenceSure && reflect.DeepEqual(want, s.mesh.fence) {
+		return nil
 	}
+	s.mesh.fenceSure = false
+	if err := s.putFence(ctx, run, want); err != nil {
+		return err
+	}
+	s.mesh.fence, s.mesh.fenceSure = want, true
 	return nil
 }
 
@@ -589,6 +636,12 @@ func (s *Server) reassert(ctx context.Context) error {
 	a := s.mesh.applied
 	if a == nil {
 		return nil
+	}
+	// The block first, whole: a reload of the firewall can empty it. The rest
+	// does not wait for it.
+	var fenceErr error
+	if s.mesh.fenceSure && len(s.mesh.fence.Sources) > 0 {
+		fenceErr = s.putFence(ctx, s.exitRunner(), s.mesh.fence)
 	}
 	var steps []exits.Step
 	for _, l := range a.Links {
@@ -605,14 +658,10 @@ func (s *Server) reassert(ctx context.Context) error {
 		}
 		steps = append(steps, checked(up)...)
 	}
-	if len(s.mesh.fence.Sources) > 0 {
-		up, err := s.mesh.fence.Up()
-		if err != nil {
-			return err
-		}
-		steps = append(steps, checked(up)...)
+	if len(a.Ladders) > 0 {
+		s.putReplies(ctx, s.exitRunner())
 	}
-	return exits.Apply(ctx, s.exitRunner(), steps)
+	return errors.Join(fenceErr, exits.Apply(ctx, s.exitRunner(), steps))
 }
 
 func checked(in []exits.Step) []exits.Step {
