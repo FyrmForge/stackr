@@ -221,6 +221,9 @@ func (o *Orchestrator) stoppedByOtherJob(ctx context.Context, v Volume, mounting
 	return nil
 }
 
+// leftOff starts the error of a wipe that left its apps stopped.
+const leftOff = "Not started again: "
+
 func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeDataJob) (runErr error) {
 	v, err := o.volumes.Get(ctx, p.VolumeID)
 	if err != nil {
@@ -237,6 +240,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 	if err := o.volumes.EnsureTool(ctx, v); err != nil {
 		return err
 	}
+	halfWiped := false
 	if p.StopTiles && len(running) > 0 {
 		_, _ = fmt.Fprintf(r.Log, "stopping %s\n", tileSlugs(running))
 		resume, err := o.tiles.QuiesceChecked(ctx, mounting)
@@ -244,6 +248,12 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 			return err
 		}
 		defer func() {
+			if halfWiped {
+				runErr = fmt.Errorf(leftOff+"%s. The wipe of %s failed and may have deleted part of it. Wipe it again or restore a backup, then start %[1]s. (%[3]w)", tileSlugs(running), v.Slug, runErr) //nolint:staticcheck // a sentence the user reads
+				// in the log too: a cancelled job drops the error
+				_, _ = fmt.Fprintln(r.Log, runErr)
+				return
+			}
 			if rerr := resume(); rerr != nil {
 				_, _ = fmt.Fprintf(r.Log, "could not start the tiles again: %v\n", rerr)
 				runErr = errors.Join(runErr, fmt.Errorf("tiles did not start again (%s), start them from their pages: %w", tileSlugs(running), rerr))
@@ -260,9 +270,11 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 		}
 	}
 	_, _ = fmt.Fprintf(r.Log, "wiping %s\n", v.Slug)
+	halfWiped = true // before the call: a panic in it must not start the apps either
 	if err := o.volumes.Wipe(ctx, v); err != nil {
 		return fmt.Errorf("wiping %s: %w", v.Slug, err)
 	}
+	halfWiped = false
 	_, _ = fmt.Fprintln(r.Log, "wiped")
 	return o.wipedRestores(ctx, v.ID)
 }

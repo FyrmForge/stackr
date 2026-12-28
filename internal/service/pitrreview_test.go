@@ -332,12 +332,12 @@ func TestSeedFromSliceDumpsOnTheSourceNode(t *testing.T) {
 		fake.ExecOut = "PGDMP"
 		return inst, slice
 	}
-	_, src := mk(n.edge, "src", n.wFake)
+	srcInst, src := mk(n.edge, "src", n.wFake)
 	dstInst, dst := mk(n.dev, "dst", n.ctlFake)
 
 	tctx, err := o.withTileNode(ctx, dstInst.ID) // runSeed's context: the target's node
 	must(t, err)
-	err = o.seedFromSlice(tctx, &jobs.Run{Log: io.Discard}, dst, seedJob{Format: mflow.DumpCustom, Source: seedSource{Kind: "slice", SliceID: src.ID}})
+	err = o.seedFromSlice(tctx, &jobs.Run{Log: io.Discard}, dst, src, srcInst, seedJob{Format: mflow.DumpCustom, Source: seedSource{Kind: "slice", SliceID: src.ID}})
 	must(t, err)
 	if !sawCall(n.wFake, "ExecStream(c-src, ") {
 		t.Errorf("the dump did not run on the source's node: %v", callNames(n.wFake))

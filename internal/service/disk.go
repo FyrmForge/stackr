@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -772,6 +773,10 @@ func (o *Orchestrator) stoppedByUser(ctx context.Context, t Tile) (bool, error) 
 		switch jobs.Kind(j.Kind) {
 		case kindStop:
 			return true, nil
+		case kindVolumeWipe:
+			if strings.HasPrefix(j.Error, leftOff) { // half wiped: a person starts it
+				return true, nil
+			}
 		case kindDeploy, kindStart, kindRestart, kindPromote:
 			return false, nil
 		}

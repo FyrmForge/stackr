@@ -139,6 +139,9 @@ func (o *Orchestrator) pgChangeOf(ctx context.Context, by *Principal, tileID str
 	if err != nil {
 		return c, err
 	}
+	if err := o.refuseHalfWritten(ctx, c.t); err != nil {
+		return c, err
+	}
 	c.to = to
 	if err := noCustomImageForChange(c.t, c.m, to); err != nil {
 		return c, err
@@ -323,6 +326,11 @@ func (o *Orchestrator) beginPGChange(ctx context.Context, by *Principal, tileID 
 		return
 	}
 	st, have := o.pgupOf(ctx, c.m.ID)
+	if !have || st.Done || !st.Swapped { // one under way too, until its data is swapped in
+		if err = o.refuseHalfWritten(ctx, c.t); err != nil {
+			return
+		}
+	}
 	if have && !st.Done {
 		if st.To != to {
 			err = errs.Conflictf("a change to postgres %d is in progress; wait for it to end", st.To)
@@ -410,10 +418,15 @@ func (o *Orchestrator) runPGUpgrade(ctx context.Context, r *jobs.Run, p pgUpgrad
 		return err
 	}
 	u := &pgupRun{o: o, r: r, t: t, m: m, sv: sv}
+	st, ok := o.pgupOf(ctx, m.ID)
+	if p.Check || !st.Swapped { // a change picked up again too, until its data is swapped in
+		if err := o.refuseHalfWritten(ctx, t); err != nil {
+			return err
+		}
+	}
 	if p.Check {
 		return u.check(ctx, p.To)
 	}
-	st, ok := o.pgupOf(ctx, m.ID)
 	if !ok || st.Done || st.To != p.To {
 		return errs.Conflictf("there is no change to postgres %d to run; start one again", p.To)
 	}
