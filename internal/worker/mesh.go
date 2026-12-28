@@ -558,7 +558,7 @@ func staleRules(old, cur []LadderSpec) []exits.Step {
 }
 
 // putReplies puts the port reply rules in. A failure is logged and tried again
-// on the next apply: the exits and the fence do not wait for it. They stay
+// by the upkeep: the exits and the fence do not wait for it. They stay
 // until uninstall: without a ladder they change nothing.
 func (s *Server) putReplies(ctx context.Context, run exits.Runner) {
 	if s.cfg.Runner == nil {
@@ -637,11 +637,11 @@ func (s *Server) reassert(ctx context.Context) error {
 	if a == nil {
 		return nil
 	}
-	// The block first, whole: a reload of the firewall can empty it.
+	// The block first, whole: a reload of the firewall can empty it. The rest
+	// does not wait for it.
+	var fenceErr error
 	if s.mesh.fenceSure && len(s.mesh.fence.Sources) > 0 {
-		if err := s.putFence(ctx, s.exitRunner(), s.mesh.fence); err != nil {
-			return err
-		}
+		fenceErr = s.putFence(ctx, s.exitRunner(), s.mesh.fence)
 	}
 	var steps []exits.Step
 	for _, l := range a.Links {
@@ -658,11 +658,10 @@ func (s *Server) reassert(ctx context.Context) error {
 		}
 		steps = append(steps, checked(up)...)
 	}
-	if s.mesh.replySure {
-		// all of it: a firewall reload can take the chain too
-		steps = append(steps, exits.PortReplies(mesh.Supernet.String())...)
+	if len(a.Ladders) > 0 {
+		s.putReplies(ctx, s.exitRunner())
 	}
-	return exits.Apply(ctx, s.exitRunner(), steps)
+	return errors.Join(fenceErr, exits.Apply(ctx, s.exitRunner(), steps))
 }
 
 func checked(in []exits.Step) []exits.Step {

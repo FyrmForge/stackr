@@ -852,6 +852,27 @@ func TestReassertRefillsBlock(t *testing.T) {
 	}
 }
 
+// A refill that fails (no DOCKER-USER after a flush) is reported, and the rules
+// that do not need it come back all the same, the block on the next tick.
+func TestReassertGoesOnWithoutTheBlock(t *testing.T) {
+	ctx := context.Background()
+	s, run, spy := applied(t, forcedSpec("nx"))
+	run.calls = nil
+	s.cfg.Runner = failOn{spy, "-I DOCKER-USER 1 -j " + exits.FenceChain}
+	if err := s.Reassert(ctx); err == nil {
+		t.Error("the failed refill was not reported")
+	}
+	for _, want := range []string{"-I STACKR-NAT 1 -o " + exits.Iface("nx"), "-A PREROUTING -j STACKR-REPLY"} {
+		if run.count(want) != 1 {
+			t.Errorf("not put back: %s", want)
+		}
+	}
+	s.cfg.Runner, spy.scripts = spy, nil
+	if err := s.Reassert(ctx); err != nil || fenceRestores(spy) != 1 {
+		t.Errorf("next tick did not refill the block: %v", err)
+	}
+}
+
 // While the kernel's fence is not known, reassert leaves it alone.
 func TestReassertLeavesUnsureBlock(t *testing.T) {
 	s, run, spy := applied(t, forcedSpec("nx"))
@@ -865,7 +886,7 @@ func TestReassertLeavesUnsureBlock(t *testing.T) {
 }
 
 // A reply rule the kernel does not list is logged: replySure stays false and
-// the next apply puts it in.
+// the upkeep puts it in.
 func TestPortReplyRuleMissing(t *testing.T) {
 	ctx := context.Background()
 	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
@@ -879,10 +900,10 @@ func TestPortReplyRuleMissing(t *testing.T) {
 	}
 	refused = false
 	s.cfg.Runner = run
-	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {
+	if err := s.Reassert(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !s.mesh.replySure || run.count(replyRule) != 1 {
-		t.Errorf("next apply did not put the rule in:\n%s", strings.Join(run.calls, "\n"))
+		t.Errorf("the upkeep did not put the rule in:\n%s", strings.Join(run.calls, "\n"))
 	}
 }
