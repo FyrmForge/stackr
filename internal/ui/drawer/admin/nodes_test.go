@@ -251,3 +251,35 @@ func TestTrustSectionIsFlat(t *testing.T) {
 		t.Errorf("a box inside a section card\n%s", out)
 	}
 }
+
+// The forget dialog says which apps lose their internet, and that the default
+// exit going is a loss for every app on it.
+func TestForgetDialogNamesNoInternet(t *testing.T) {
+	var b strings.Builder
+	if err := ForgetWarning(ForgetBody{Name: "h4", NoInternet: []string{"acme/shop/dev"}, DefaultExit: true}).Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"These apps lose their internet: acme/shop/dev.", "Apps on the default exit have no internet until you pick another."} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in\n%s", want, b.String())
+		}
+	}
+}
+
+// A default exit whose server is gone is named, with a Clear button that posts
+// an empty node to the existing route.
+func TestDeadDefaultExitShowsClear(t *testing.T) {
+	var b strings.Builder
+	err := Traffic(TrafficView{Defaults: &DefaultsView{
+		ExitAction: "/-/admin/nodes/default-exit", ExitGone: "h4",
+	}}).Render(t.Context(), &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"h4 is gone.", `hx-post="/-/admin/nodes/default-exit"`, ">Clear<"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}

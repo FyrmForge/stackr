@@ -26,13 +26,27 @@ var Heartbeat = 15 * time.Second
 var PollEvery = 500 * time.Millisecond
 
 // detach keeps the stream's own work running past request-context errors so
-// it can finish its last write; gone reports any such error (the client left,
-// or a timeout ended the request), which ends the loop.
+// it can finish its last write; gone reports that the client left or access
+// ended, which ends the loop. The context ends with the guard.
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
-func detach(c *echo.Context) (ctx context.Context, gone func() bool) {
+func detach(c *echo.Context, g *Guard) (ctx context.Context, gone func() bool) {
 	req := c.Request().Context()
-	return context.WithoutCancel(req), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() }
+	return g.Context(), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() || !g.Live() }
+}
+
+// cutWrites frees a write stuck on a slow reader when the stream is cut.
+func cutWrites(c *echo.Context, g *Guard) {
+	rc := http.NewResponseController(c.Response())
+	g.OnCut(func(error) { _ = rc.SetWriteDeadline(time.Now()) })
+}
+
+// pause waits one poll, or less when access ends.
+func pause(g *Guard) {
+	select {
+	case <-time.After(PollEvery):
+	case <-g.Context().Done():
+	}
 }
 
 var (
@@ -141,16 +155,25 @@ func pollAs(
 		start(c)
 		return nil
 	}
-	ctx, gone := detach(c)
+	g, release, err := Open(c)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx, gone := detach(c, g)
 	var from int64
 	if resumable {
 		from, _ = strconv.ParseInt(c.Request().Header.Get("Last-Event-ID"), 10, 64)
 	}
 	v, next, end, err := poll(ctx, max(from, 0))
+	if !g.Live() {
+		return g.Refused()
+	}
 	if err != nil {
 		return err // before any byte: the JSON error path still applies
 	}
 	start(c)
+	cutWrites(c, g)
 	offset := int64(-1)
 	lastWrite := time.Now()
 	lastState := ""
@@ -158,6 +181,9 @@ func pollAs(
 		state := ""
 		if value, ok := v.(interface{ PollState() string }); ok {
 			state = value.PollState()
+		}
+		if !g.Live() {
+			return nil
 		}
 		switch {
 		case end:
@@ -180,8 +206,11 @@ func pollAs(
 		if gone() {
 			return nil
 		}
-		time.Sleep(PollEvery)
+		pause(g)
 		if v, next, end, err = poll(ctx, offset); err != nil {
+			if !g.Live() {
+				return nil
+			}
 			return failed(c, err)
 		}
 	}
@@ -191,16 +220,26 @@ func pollAs(
 // client leaves; stop releases the source.
 func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error {
 	defer stop()
-	_, gone := detach(c)
-	start(c)
 	if head(c) {
+		start(c)
 		return nil
 	}
+	g, release, err := Open(c)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, gone := detach(c, g)
+	start(c)
+	cutWrites(c, g)
 	tick := time.NewTicker(Heartbeat)
 	defer tick.Stop()
 	for {
 		select {
 		case l, ok := <-lines:
+			if !g.Live() {
+				return nil
+			}
 			if !ok {
 				return event(c, "end", nil)
 			}
@@ -211,6 +250,8 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 			if ping(c) != nil || gone() {
 				return nil
 			}
+		case <-g.Context().Done():
+			return nil
 		case <-stopping:
 			return nil
 		}
@@ -219,14 +260,28 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 
 // Pipe copies r to the response as it comes, flushing each read.
 func Pipe(c *echo.Context, contentType string, r io.Reader) error {
+	if head(c) {
+		c.Response().Header().Set(echo.HeaderContentType, contentType)
+		c.Response().WriteHeader(http.StatusOK)
+		return nil // r stays the caller's to close
+	}
+	g, release, err := Open(c)
+	if err != nil {
+		return err
+	}
+	defer release()
 	c.Response().Header().Set(echo.HeaderContentType, contentType)
 	c.Response().WriteHeader(http.StatusOK)
-	if head(c) {
-		return nil // r stays the caller's to close
+	cutWrites(c, g)
+	if rd, ok := r.(io.Closer); ok {
+		g.OnCut(func(error) { _ = rd.Close() })
 	}
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(buf)
+		if !g.Live() {
+			return nil
+		}
 		if n > 0 {
 			if _, werr := c.Response().Write(buf[:n]); werr != nil {
 				return nil
@@ -264,7 +319,12 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		start(c)
 		return nil
 	}
-	ctx, gone := detach(c)
+	g, release, err := Open(c)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx, gone := detach(c, g)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req := c.Request().Context()
@@ -278,6 +338,9 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		}
 	}()
 	ms, err := poll(ctx)
+	if !g.Live() {
+		return g.Refused()
+	}
 	if err != nil {
 		if gone() {
 			return nil
@@ -285,8 +348,31 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		return err
 	}
 	start(c)
+	last, _ := c.Get(lastWordKey).(func() []Msg)
+	rc := http.NewResponseController(c.Response())
+	g.OnCut(func(cause error) {
+		by := time.Now()
+		if last != nil && errors.Is(cause, ErrRevoked) {
+			by = by.Add(closeWait)
+		}
+		_ = rc.SetWriteDeadline(by)
+	})
+	// bye sends the last word of a stream whose access ended
+	bye := func() error {
+		if last != nil && errors.Is(g.Cause(), ErrRevoked) {
+			for _, m := range last() {
+				if event(c, m.Name, m.Body) != nil {
+					break
+				}
+			}
+		}
+		return nil
+	}
 	lastWrite := time.Now()
 	for {
+		if !g.Live() {
+			return bye()
+		}
 		for _, m := range ms {
 			if event(c, m.Name, m.Body) != nil {
 				return nil
@@ -300,10 +386,16 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 			lastWrite = time.Now()
 		}
 		if gone() {
-			return nil
+			return bye()
 		}
-		time.Sleep(PollEvery)
+		pause(g)
+		if !g.Live() {
+			return bye()
+		}
 		if ms, err = poll(ctx); err != nil {
+			if !g.Live() {
+				return bye()
+			}
 			if gone() || errors.Is(err, ErrEnd) {
 				return nil
 			}

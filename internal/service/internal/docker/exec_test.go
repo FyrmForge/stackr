@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -96,5 +97,47 @@ func TestCopyUntilDoneCancels(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("copy still blocked after ctx ended")
+	}
+}
+
+// A terminal whose setup hangs before the shell's pid arrives returns when
+// its ctx ends: the attach is closed under the read.
+func TestExecTTYCancelDuringPID(t *testing.T) {
+	d := daemonAt(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/start") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Api-Version", "1.45")
+			_, _ = w.Write([]byte(`{"Id":"e"}`))
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = conn.Write([]byte("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"))
+		_, _ = conn.Read(make([]byte, 1)) // no pid line, ever
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.ExecTTY(ctx, "c", []string{"sh"})
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("returned before the cancel: %v", err)
+	default:
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cut setup answered no error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("still reading the pid after ctx ended")
 	}
 }

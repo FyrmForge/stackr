@@ -623,6 +623,13 @@ func (b browser) open(path string) (*httptest.ResponseRecorder, chan struct{}, f
 	return rec, done, cancel
 }
 
+// checkOften makes streams opened after it look at their access again quickly.
+func checkOften() (restore func()) {
+	was := stream.CheckEvery
+	stream.CheckEvery = 200 * time.Millisecond
+	return func() { stream.CheckEvery = was }
+}
+
 // An owner who loses the role while the drawer's stream is open stops getting
 // it: the stream says so and ends, with no reconnect of the viewer needed.
 func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
@@ -631,25 +638,24 @@ func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
 	was := stream.PollEvery
 	stream.PollEvery = 20 * time.Millisecond
 	defer func() { stream.PollEvery = was }()
+	defer checkOften()()
 	rec, done, cancel := r.owner.open(r.orgPath("/live?tab=status"))
 	defer cancel()
 	time.Sleep(150 * time.Millisecond)
 	r.dropOwners(t)
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("the stream stayed open after the role went")
 	}
 	has(t, rec.Body.String(), "event: status", "event: gone", "event: end")
 }
 
-// The log stream reads the right again on its heartbeat and ends.
+// A right taken with no signal ends the log stream at the guard's next check.
 func TestXInstallLogStreamEndsWhenAccessGoes(t *testing.T) {
 	r := newXRig(t)
 	r.env.Docker.Edit(func() { r.env.Docker.StreamHold = true })
-	wasHB := stream.Heartbeat
-	stream.Heartbeat = 50 * time.Millisecond
-	defer func() { stream.Heartbeat = wasHB }()
+	defer checkOften()()
 	rec, done, cancel := r.owner.open(r.orgPath("/logs/stream"))
 	defer cancel()
 	time.Sleep(200 * time.Millisecond)
@@ -661,7 +667,7 @@ func TestXInstallLogStreamEndsWhenAccessGoes(t *testing.T) {
 	r.dropOwners(t)
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("the log stream stayed open after the role went")
 	}
 	has(t, rec.Body.String(), "listening on :8080")

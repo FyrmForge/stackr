@@ -418,6 +418,8 @@ func (o *Orchestrator) runPGUpgrade(ctx context.Context, r *jobs.Run, p pgUpgrad
 		return errs.Conflictf("there is no change to postgres %d to run; start one again", p.To)
 	}
 	u.st = st
+	ctx = jobCtx(ctx, r.Job)
+	ranFirstOf(ctx).person = true // started before: its resume after a panel restart has no actor
 	return u.run(ctx)
 }
 
@@ -614,6 +616,10 @@ func (u *pgupRun) stop(ctx context.Context) error {
 	if err := u.buildImages(ctx); err != nil { // before anything is stopped
 		return err
 	}
+	// the data it would convert: not what a restore left part way
+	if err := u.o.runGateTile(ctx, u.t.ID); err != nil {
+		return err
+	}
 	if !u.o.tileRunning(ctx, u.t) {
 		return nil
 	}
@@ -686,7 +692,7 @@ func (u *pgupRun) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.o.deploy.Redeploy(ctx, cand.ID, u.r.Log, u.r.Swap); err != nil {
+	if err := u.o.deploy.Redeploy(u.o.guarded(ctx, cand.ID), cand.ID, u.r.Log, u.r.Swap); err != nil {
 		return fmt.Errorf("the new cluster did not start: %w%s", err, u.o.logTail(ctx, cand))
 	}
 	return nil
@@ -847,7 +853,7 @@ func (o *Orchestrator) swapMajor(ctx context.Context, sv, cv store.Volume, tileI
 
 func (u *pgupRun) restart(ctx context.Context) error {
 	o := u.o
-	if err := o.deploy.Redeploy(ctx, u.t.ID, u.r.Log, nil); err != nil {
+	if err := o.deploy.Redeploy(o.guarded(ctx, u.t.ID), u.t.ID, u.r.Log, nil); err != nil {
 		o.downAfterFailedDeploy(ctx, u.t.ID, err)
 		return err
 	}
@@ -1017,8 +1023,16 @@ func (o *Orchestrator) runPGRollback(ctx context.Context, r *jobs.Run, p pgUpgra
 			return err
 		}
 	}
+	// the old data is back under the row: a later half written mark is not of it
+	if half, err := o.jobRows.HalfWrittenAt(ctx, sv.ID, st.At); err != nil {
+		return err
+	} else if !half {
+		if err := o.wipedRestores(ctx, sv.ID); err != nil {
+			return err
+		}
+	}
 	_, _ = fmt.Fprintf(r.Log, "start the instance on it\n")
-	if err := o.deploy.Redeploy(ctx, t.ID, r.Log, nil); err != nil {
+	if err := o.deploy.Redeploy(o.guarded(ctx, t.ID), t.ID, r.Log, nil); err != nil {
 		o.downAfterFailedDeploy(ctx, t.ID, err)
 		return err
 	}

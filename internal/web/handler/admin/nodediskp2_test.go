@@ -165,10 +165,16 @@ func forgottenDisk(t *testing.T, s *webtest.Site, diskID string) {
 	must(t, err)
 	d.NodeID = "old"
 	must(t, s.Store.NodeDisks.Update(t.Context(), d))
+	forgottenNode(t, s, "old", "oldbox")
+}
+
+// forgottenNode records a node as forgotten.
+func forgottenNode(t *testing.T, s *webtest.Site, id, name string) {
+	t.Helper()
 	mk := reflect.ValueOf(s.Store.ForgottenNodes.Create)
 	f := reflect.New(mk.Type().In(1)).Elem()
-	f.FieldByName("ID").SetString("old")
-	f.FieldByName("Name").SetString("oldbox")
+	f.FieldByName("ID").SetString(id)
+	f.FieldByName("Name").SetString(name)
 	f.FieldByName("ForgottenAt").Set(reflect.ValueOf(time.Now()))
 	if out := mk.Call([]reflect.Value{reflect.ValueOf(t.Context()), f}); !out[0].IsNil() {
 		t.Fatal(out[0].Interface())

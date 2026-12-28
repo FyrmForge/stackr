@@ -6,10 +6,11 @@ A domain is only usable once it is active on Cloudflare's name servers. Cloudfla
 
 ## Make a token
 
-1. In Cloudflare, open My Profile, API Tokens, Create Token, Create Custom Token.
-2. Give it these permissions: Zone Read, DNS Edit, Zone Settings Read.
-3. Pick the zones it may reach.
-4. Create the token and copy it.
+1. In Cloudflare, open your profile, API credentials, API tokens, Create token.
+2. Pick Start from scratch, then Start with a Zone policy.
+3. Choose the zones it may reach.
+4. Under DNS & Zones tick DNS Edit, Zone Read and Zone Settings Read.
+5. Create the token and copy it.
 
 The token reaches only the zones you picked. Treat it like a password.
 

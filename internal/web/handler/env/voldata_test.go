@@ -111,9 +111,9 @@ func TestRemovedVolumeRestores(t *testing.T) {
 	create(t, s.Store.Volumes.Create, map[string]any{"ID": "v-gone", "ScopeKind": "env", "ScopeID": s.Tile.Env, "Slug": "gone", "Name": "gone", "CreatedAt": time.Now(), "OrphanedAt": &at})
 	base := "/acme/shop/dev/-/volumes/v-gone"
 	settings := s.As(t, root, "GET", base+"?tab=settings", nil).Body.String()
-	hasAll(t, "removed settings", settings, "Restore", base+"/restore-volume")
-	if strings.Contains(settings, "Delete volume") || strings.Contains(settings, "Wipe contents") {
-		t.Errorf("a removed volume offers delete or wipe\n%s", settings)
+	hasAll(t, "removed settings", settings, "Restore", base+"/restore-volume", "Delete volume", base+"/delete", "cannot be brought back")
+	if strings.Contains(settings, "Wipe contents") {
+		t.Errorf("a removed volume offers wipe\n%s", settings)
 	}
 	if strings.Contains(s.As(t, root, "GET", base, nil).Body.String(), "Set up backup") {
 		t.Error("a removed volume offers backup setup")
@@ -125,5 +125,30 @@ func TestRemovedVolumeRestores(t *testing.T) {
 	hasAll(t, "restored", rec.Body.String(), "Volume restored.")
 	if v, err := s.Orch.Volume(t.Context(), "v-gone"); err != nil || v.OrphanedAt != nil {
 		t.Errorf("still removed: %v %v", v.OrphanedAt, err)
+	}
+}
+
+// A kept volume deletes through the live delete route, at once, and a viewer
+// without tile.write is refused.
+func TestRemovedVolumeDeletes(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	at := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
+	create(t, s.Store.Volumes.Create, map[string]any{"ID": "v-gone", "ScopeKind": "env", "ScopeID": s.Tile.Env, "Slug": "gone", "Name": "gone", "CreatedAt": time.Now(), "OrphanedAt": &at})
+	base := "/acme/shop/dev/-/volumes/v-gone"
+	viewer := s.User(t, "viewer@acme.test", false)
+	s.Member(t, s.Org, viewer, "viewer")
+	if rec := s.As(t, s.Session(t, viewer), "POST", base+"/delete", nil); rec.Code != 403 {
+		t.Fatalf("viewer delete of a kept volume = %d, want 403", rec.Code)
+	}
+	if _, err := s.Orch.Volume(t.Context(), "v-gone"); err != nil {
+		t.Fatalf("a refused delete removed it: %v", err)
+	}
+	rec := s.As(t, root, "POST", base+"/delete", nil)
+	if rec.Code != 200 || rec.Header().Get("HX-Redirect") != "/acme/shop/dev" {
+		t.Fatalf("delete = %d redirect %q\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	if _, err := s.Orch.Volume(t.Context(), "v-gone"); err == nil {
+		t.Error("the kept volume is still there")
 	}
 }

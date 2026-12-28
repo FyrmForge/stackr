@@ -246,3 +246,29 @@ func TestCutRetryKeepsItsPlace(t *testing.T) {
 		t.Errorf("row %+v", r)
 	}
 }
+
+// A good archive whose app did not start again after a stop backup says that,
+// not that it may be paused.
+func TestSavedButNotStartedProblem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := quietWorld(t)
+	o := w.orch
+	v := w.dataVol(t)
+	app := w.mountedBy(t, "api", true)
+	ss, err := o.backups.Schedules(ctx, v.ID)
+	must(t, err)
+	leaveRetryWindow(t, w, ss[0].ID)
+	_, err = w.st.DB().ExecContext(ctx, "UPDATE backup_schedules SET mode = 'stop' WHERE id = ?", ss[0].ID)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Start": errors.New("daemon down")} })
+	b, _ := json.Marshal(backupJob{ScheduleID: ss[0].ID, VolumeID: v.ID, Method: "volume"})
+	j := store.Job{Payload: string(b), LockSet: []string{app.ID}}
+	if err := o.handlers()[kindBackup](ctx, &jobs.Run{Job: j, Log: io.Discard}); err == nil {
+		t.Fatal("the run ended done with the app down")
+	}
+	row := readRow(t, o, "backup.schedule."+ss[0].ID)
+	if !strings.Contains(row.Message, "saved, but api did not start again.") {
+		t.Errorf("message %q", row.Message)
+	}
+}

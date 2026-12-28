@@ -153,6 +153,7 @@ type BackupMoveReview struct {
 	Env, From, To, Destination, Action, Vals string
 	ChangeDNS, DNSVals, DNSChoice            string
 	Volumes                                  []string
+	Stays                                    string
 	DNS                                      DNSView
 }
 
@@ -183,6 +184,9 @@ templ backupMoveBody(v BackupMoveReview) {
 			</div>
 		} else {
 			<p class="text-sm">There are no volumes to transfer.</p>
+		}
+		if v.Stays != "" {
+			<p class="text-sm">Kept volumes stay on { v.From }: { v.Stays }.</p>
 		}
 		<p class="text-sm text-rw-muted">Stackr keeps the backups and checks the destination before cleaning up the source.</p>
 		if !v.DNS.Empty() {

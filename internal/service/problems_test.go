@@ -299,3 +299,53 @@ func TestBootRulesSaveFailureIsAProblem(t *testing.T) {
 		t.Errorf("problems after good save = %+v", ps)
 	}
 }
+
+// Exit, move and rebuild problems link to the page that fixes them, are
+// removed with their row, and go when their env or move is gone.
+func TestExitRebuildAndMoveProblemsLink(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := quietWorld(t)
+	o := w.orch
+	must(t, o.store.Moves.Create(ctx, store.EnvMove{ID: "mv1", EnvID: w.env, Format: store.EnvMoveLegacy,
+		Phase: "starting", StartedAt: time.Now().UTC()}))
+	for _, tt := range []struct{ key, link string }{
+		{"exitgone." + w.env, "/acme/shop/dev"},
+		{"exitgone.default", "/-/admin/traffic"},
+		{"exitstale", "/-/admin/traffic"},
+		{"legacymove.mv1", "/acme/shop/dev"},
+		{"rebuildfailed." + w.env, "/acme/shop/dev"},
+	} {
+		o.openProblem(ctx, "alert."+tt.key, SevWarning, "x")
+		ps, err := o.Problems(ctx)
+		must(t, err)
+		if len(ps) != 1 || ps[0].Key != tt.key || ps[0].Link != tt.link || ps[0].LinkText == "" {
+			t.Fatalf("%s: %+v", tt.key, ps)
+		}
+		if strings.HasPrefix(tt.key, "rebuildfailed.") && !ps[0].CanDismiss {
+			t.Errorf("%s cannot be dismissed", tt.key)
+		}
+		o.clearProblem(ctx, "alert."+tt.key)
+		if ps, _ = o.Problems(ctx); len(ps) != 0 || hasRow(t, o, "problem."+tt.key) {
+			t.Errorf("%s after clear: %+v", tt.key, ps)
+		}
+	}
+}
+
+// A row whose env, move or rebuild is gone is dropped with its alert row.
+func TestGoneExitRebuildAndMoveProblemsAreDropped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := quietWorld(t).orch
+	for _, key := range []string{"exitgone.nope", "legacymove.nomove", "rebuildfailed.nope"} {
+		o.openProblem(ctx, "alert."+key, SevWarning, "x")
+	}
+	if ps, _ := o.Problems(ctx); len(ps) != 0 {
+		t.Errorf("rows of gone subjects kept: %+v", ps)
+	}
+	for _, key := range []string{"exitgone.nope", "legacymove.nomove", "rebuildfailed.nope"} {
+		if hasRow(t, o, "problem."+key) {
+			t.Errorf("%s row kept", key)
+		}
+	}
+}

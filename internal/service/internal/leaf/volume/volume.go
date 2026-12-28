@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -48,6 +49,11 @@ type Leaf struct {
 	// Node, when set, is the node a scope's volumes live on: an env's own
 	// node; "" (a stack, an org, a share) is the controller.
 	Node func(ctx context.Context, scopeKind, scopeID string) (nodeID string, err error)
+	// Server, when set, names a node for a refusal; gone = it was forgotten.
+	// Unset, the node id is the name.
+	Server func(ctx context.Context, nodeID string) (name string, gone bool, err error)
+	// Moving, when set, says an env is moving to another server.
+	Moving func(ctx context.Context, envID string) (bool, error)
 	// Created, when set, is called with each volume Declare makes new (never
 	// an adopted orphan). The service uses it to give the volume its default
 	// backup schedule; a failure there never fails the declare.
@@ -67,6 +73,90 @@ type Leaf struct {
 func (l *Leaf) WithNode(f func(ctx context.Context, scopeKind, scopeID string) (string, error)) *Leaf {
 	l.Node = f
 	return l
+}
+
+// WithServers sets how the leaf names a node in a refusal.
+func (l *Leaf) WithServers(f func(ctx context.Context, nodeID string) (string, bool, error)) *Leaf {
+	l.Server = f
+	return l
+}
+
+// WithMoving sets how the leaf knows that an env is moving to another server.
+func (l *Leaf) WithMoving(f func(ctx context.Context, envID string) (bool, error)) *Leaf {
+	l.Moving = f
+	return l
+}
+
+// CheckHere refuses to take back a kept env volume whose data is on another
+// server than the env runs on: it would come back empty. So would one taken
+// back during a move, which does not carry it.
+func (l *Leaf) CheckHere(ctx context.Context, v store.Volume) error {
+	if v.OrphanedAt == nil || v.ScopeKind != "env" {
+		return nil
+	}
+	if l.Moving != nil {
+		if on, err := l.Moving(ctx, v.ScopeID); err != nil {
+			return err
+		} else if on {
+			return errs.Conflictf("%s cannot be added back while the environment moves. Try again when the move is done.", v.Slug)
+		}
+	}
+	if v.NodeID == "" || l.Node == nil {
+		return nil
+	}
+	here, err := l.Node(ctx, v.ScopeKind, v.ScopeID)
+	if err != nil || here == v.NodeID {
+		return err
+	}
+	name := func(id string) (string, bool, error) {
+		if l.Server == nil {
+			return id, false, nil
+		}
+		return l.Server(ctx, id)
+	}
+	kept, gone, err := name(v.NodeID)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return errs.Conflictf("%s: Server %s is gone. Delete the kept volume.", v.Slug, kept)
+	}
+	runs, _, err := name(here)
+	if err != nil {
+		return err
+	}
+	return errs.Conflictf("%s is kept on server %s. This environment now runs on %s. Move the environment back, or delete the kept volume.", v.Slug, kept, runs)
+}
+
+// takeBack writes v's row as live again, under the orphan lock and on a fresh
+// read of where the data is. A live volume names no node: it follows its env.
+// The orphan lock does not cover a node change, so the write does.
+func (l *Leaf) takeBack(ctx context.Context, v *store.Volume, set func(*store.Volume)) error {
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
+	cur, err := l.volumes.Get(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	if err := l.CheckHere(ctx, cur); err != nil {
+		return err
+	}
+	read := cur
+	if cur.OrphanedAt != nil && cur.ScopeKind == "env" && l.Node != nil {
+		cur.NodeID = ""
+	}
+	cur.OrphanedAt = nil
+	set(&cur)
+	*v = cur
+	if read.OrphanedAt == nil {
+		return l.volumes.Update(ctx, cur)
+	}
+	ok, err := l.volumes.TakeBack(ctx, read, cur)
+	if err == nil && !ok {
+		*v = read
+		err = errs.Conflictf("%s changed while it was added back. Try again.", read.Slug)
+	}
+	return err
 }
 
 // at is ctx for Docker calls on the node v lives on, and that node's id ("" when
@@ -179,10 +269,10 @@ func (l *Leaf) Declare(
 		return v, false, err
 	}
 	adopted = v.OrphanedAt != nil
-	v.OrphanedAt, v.InstanceID, v.FromInstance = nil, instanceID, false
-	l.orphanMu.Lock()
-	defer l.orphanMu.Unlock()
-	return v, adopted, l.volumes.Update(ctx, v)
+	err = l.takeBack(ctx, &v, func(cur *store.Volume) {
+		cur.InstanceID, cur.FromInstance = instanceID, false
+	})
+	return v, adopted, err
 }
 
 // Ensure makes the Docker volume; an existing one is fine. Returns its name.
@@ -232,42 +322,76 @@ func (l *Leaf) Expired(ctx context.Context, retention time.Duration, now time.Ti
 	return out, err
 }
 
-// HoldsData is the one answer to "is there anything to lose". Fails safe: a
-// size Docker cannot tell (-1) or an inspect error counts as data; only a
-// volume that is gone or measured empty does not. A disk volume is never
-// measured by Docker: only the disk's own answer can say empty, and a latched
-// or unreadable disk, a ghost or a failed lookup all count as data.
-func (l *Leaf) HoldsData(ctx context.Context, v store.Volume) bool {
+// Contents is what a volume holds: nothing, data, or unknown when the read
+// failed or Docker cannot size it. Unknown is neither empty nor data.
+type Contents int
+
+const (
+	ContentsEmpty Contents = iota
+	ContentsData
+	ContentsUnknown
+)
+
+// ReadContents reads what v holds. Unknown comes with the reason: the read
+// that failed, or a *MissingError or *GhostError. A disk volume is never
+// measured by Docker: only the disk's own answer can say empty.
+func (l *Leaf) ReadContents(ctx context.Context, v store.Volume) (Contents, error) {
 	ctx, node, err := l.at(ctx, v)
 	if err != nil {
-		return true
+		return ContentsUnknown, err
 	}
 	st, err := l.state(ctx, node)
 	if err != nil {
-		return true
+		return ContentsUnknown, err
 	}
 	if st != DiskNone {
 		p, err := l.resolve(ctx, node, v.Name, st)
 		if err != nil {
-			return true
+			return ContentsUnknown, err
 		}
 		switch p.rt {
-		case RouteMissing, RouteGhost:
-			return true
+		case RouteMissing:
+			return ContentsUnknown, &MissingError{Node: node}
+		case RouteGhost:
+			return ContentsUnknown, &GhostError{Name: v.Name, Device: p.obj.Device}
 		case RouteDisk:
 			if !p.hasRow && !p.obj.Found {
-				return false // nothing was ever made
+				return ContentsEmpty, nil // nothing was ever made
 			}
 			use, err := l.disk.Usage(ctx, node, UseEmpty, v.Name)
-			u := use[v.Name]
-			return err != nil || u.Missing || !u.Empty
+			if err != nil {
+				return ContentsUnknown, err
+			}
+			switch u, ok := use[v.Name]; {
+			case !ok:
+				return ContentsUnknown, fmt.Errorf("the disk gave no answer for %s", v.Name)
+			case u.Missing:
+				return ContentsUnknown, &MissingError{Node: node}
+			case !u.Empty:
+				return ContentsData, nil
+			}
+			return ContentsEmpty, nil
 		}
 	}
 	info, err := l.docker.InspectVolume(ctx, v.Name)
-	if errors.Is(err, docker.ErrNotFound) {
-		return false
+	switch {
+	case errors.Is(err, docker.ErrNotFound):
+		return ContentsEmpty, nil
+	case err != nil:
+		return ContentsUnknown, err
+	case info.SizeBytes < 0:
+		return ContentsUnknown, fmt.Errorf("docker cannot size %s", v.Name)
+	case info.SizeBytes > 0:
+		return ContentsData, nil
 	}
-	return err != nil || info.SizeBytes != 0
+	return ContentsEmpty, nil
+}
+
+// HoldsData is the one answer to "is there anything to lose". Fails safe: only
+// a volume that is gone or verified empty does not hold data.
+func (l *Leaf) HoldsData(ctx context.Context, v store.Volume) bool {
+	c, _ := l.ReadContents(ctx, v)
+	return c != ContentsEmpty
 }
 
 // Delete removes the Docker volume and the row: explicit, from the UI or
@@ -298,10 +422,6 @@ func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	if v.OrphanedAt == nil {
 		return false, nil
 	}
-	ctx, node, err := l.at(ctx, v)
-	if err != nil {
-		return false, err
-	}
 	l.orphanMu.Lock()
 	defer l.orphanMu.Unlock()
 	cur, err := l.volumes.Get(ctx, v.ID)
@@ -313,6 +433,11 @@ func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	}
 	if cur.OrphanedAt == nil || !cur.OrphanedAt.Truncate(time.Second).Equal(v.OrphanedAt.Truncate(time.Second)) {
 		return false, nil
+	}
+	// the node comes from the row read under the lock: a move may have noted it
+	ctx, node, err := l.at(ctx, cur)
+	if err != nil {
+		return false, err
 	}
 	if err := l.RemoveNamed(ctx, node, v.Name); err != nil {
 		return true, err
@@ -522,10 +647,8 @@ func (l *Leaf) Wipe(ctx context.Context, v store.Volume) error {
 // Restore takes an orphan back: it is live again with its data. Re-declaring
 // the same slug does the same.
 func (l *Leaf) Restore(ctx context.Context, v store.Volume) (store.Volume, error) {
-	v.OrphanedAt = nil
-	l.orphanMu.Lock()
-	defer l.orphanMu.Unlock()
-	return v, l.volumes.Update(ctx, v)
+	err := l.takeBack(ctx, &v, func(*store.Volume) {})
+	return v, err
 }
 
 // ensureOnDisk is at, plus EnsureNamed when the node has a disk row (or the

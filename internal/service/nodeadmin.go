@@ -71,10 +71,11 @@ func rejoin(n store.Node) bool { return n.Status == node.StatusPending && n.WGAd
 
 // NodeEnv is an env on a node.
 type NodeEnv struct {
-	ID, Path  string // "org / stack / env"
-	Placement string // the placement the env belongs to
-	Pin       string // where its placement came from
-	Tiles     int
+	ID        string `json:"id"`
+	Path      string `json:"path"`      // "org/stack/env"
+	Placement string `json:"placement"` // the placement the env belongs to
+	Pin       string `json:"pin"`       // where its placement came from
+	Tiles     int    `json:"tiles"`
 }
 
 // NodeCertInfo is one certificate of a node.
@@ -337,11 +338,13 @@ func (o *Orchestrator) SetNodeTags(ctx context.Context, by *Principal, id string
 			}
 		}
 	}
-	if slices.Contains(node.Tags(n), node.TagEgress) && !slices.Contains(tags, node.TagEgress) && o.DefaultExit(ctx) == n.ID {
-		return errs.Conflictf("%s is the default exit. Set another default exit (or clear it) first.", n.Name)
-	}
 	losesEgress := slices.Contains(node.Tags(n), node.TagEgress) && !slices.Contains(tags, node.TagEgress)
 	if losesEgress {
+		if def, _, err := defaultExit(ctx, o.store); err != nil {
+			return err
+		} else if def == n.ID {
+			return errs.Conflictf("%s is the default exit. Set another default exit (or clear it) first.", n.Name)
+		}
 		// Without egress its traffic leaves through other nodes, so it needs one.
 		if ex, err := scopeLadder(ctx, o.store, scopeNode, n.ID); err != nil {
 			return err
@@ -451,6 +454,39 @@ func (o *Orchestrator) workerNode(ctx context.Context, id string) (store.Node, e
 		return n, errs.Refusedf("%s is the controller; it cannot be removed.", n.Name)
 	}
 	return n, nil
+}
+
+// ForgetExits is what forgetting a node costs: the envs lost with it, and
+// those on other nodes that lose their internet.
+type ForgetExits struct {
+	Lost        []NodeEnv `json:"lost"`
+	NoInternet  []string  `json:"no_internet"`  // org/stack/env paths whose every exit is the node
+	DefaultExit bool      `json:"default_exit"` // the node is the default exit
+}
+
+// ForgetExits (server admin) is ForgetPreview with the exits.
+func (o *Orchestrator) ForgetExits(ctx context.Context, id string) (ForgetExits, error) {
+	out := ForgetExits{Lost: []NodeEnv{}, NoInternet: []string{}}
+	lost, err := o.ForgetPreview(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	out.Lost = append(out.Lost, lost...)
+	def, _, err := defaultExit(ctx, o.store)
+	if err != nil {
+		return out, err
+	}
+	out.DefaultExit = def == id
+	envs, err := nodeEnvExits(ctx, o.store)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range envs {
+		if e.node != id && !e.own && len(e.ladder) == 1 && e.ladder[0] == id {
+			out.NoInternet = append(out.NoInternet, e.path)
+		}
+	}
+	return out, nil
 }
 
 // ForgetPreview (server admin) is the envs that are lost if the node is forgotten.

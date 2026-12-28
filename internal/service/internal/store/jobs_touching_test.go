@@ -103,3 +103,36 @@ func TestJobsListTouchingPlan(t *testing.T) {
 		t.Errorf("plan = %s", p)
 	}
 }
+
+// With no kind named, backups are left out in SQL, so a run of them cannot
+// fill the limit and hide the tile's own job. Restores stay, and a named kind
+// still finds backups.
+func TestJobsListTouchingSkipsBackupsWhenNoKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := servicetest.Store(t)
+	mk := func(id, kind string, age int, lock ...string) {
+		mustNil(t, s.Jobs.Create(ctx, store.Job{ID: id, Kind: kind, State: "done", LockSet: lock, Payload: "{}",
+			CreatedAt: t0.Add(time.Duration(age) * time.Minute)}))
+	}
+	mk("own", "deploy", 1, "t9")
+	for i := range 25 {
+		mk("nb"+strings.Repeat("x", i), "backup", 2+i, "t9")
+	}
+	mk("r1", "restore", 0, "t9")
+	js, err := s.Jobs.ListTouching(ctx, []string{"t9"}, "", 1)
+	mustNil(t, err)
+	if len(js) != 1 || js[0].ID != "own" {
+		t.Errorf("no kind, limit 1 = %v, want the deploy", js)
+	}
+	js, err = s.Jobs.ListTouching(ctx, []string{"t9"}, "", 30)
+	mustNil(t, err)
+	if len(js) != 2 || js[1].ID != "r1" {
+		t.Errorf("no kind, limit 30 = %v, want the deploy and the restore", js)
+	}
+	js, err = s.Jobs.ListTouching(ctx, []string{"t9"}, "backup", 1)
+	mustNil(t, err)
+	if len(js) != 1 || js[0].Kind != "backup" {
+		t.Errorf("kind backup = %v, want a backup", js)
+	}
+}

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -125,5 +126,27 @@ func TestGapView(t *testing.T) {
 	s := gapView("secret", "db.password", nil)
 	if s.Field != "secret.db.password" || s.Post != "/-/admin/config/gaps/secret" {
 		t.Errorf("secret gap = %+v", s)
+	}
+}
+
+// A finished restore says its apps wait for their restores. A plain move and
+// a restore still running do not.
+func TestMoveProgressRestoreDoneLine(t *testing.T) {
+	const line = "Restores and deploys are queued. An app starts only when its restores ended well."
+	render := func(st service.PlacementMoveStatus) string {
+		var sb strings.Builder
+		if err := ui.MoveProgress(*moveProgressView("eu", st)).Render(context.Background(), &sb); err != nil {
+			t.Fatal(err)
+		}
+		return sb.String()
+	}
+	if body := render(service.PlacementMoveStatus{State: "done", Restore: true}); !strings.Contains(body, line) {
+		t.Errorf("finished restore lacks the line:\n%s", body)
+	}
+	if body := render(service.PlacementMoveStatus{State: "done"}); strings.Contains(body, line) {
+		t.Errorf("finished plain move shows the line:\n%s", body)
+	}
+	if body := render(service.PlacementMoveStatus{State: "running", Restore: true}); strings.Contains(body, line) {
+		t.Errorf("running restore shows the line:\n%s", body)
 	}
 }

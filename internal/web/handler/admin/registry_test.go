@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
 
@@ -30,5 +31,16 @@ func TestAdminRegistryTab(t *testing.T) {
 	}
 	if !strings.Contains(body, "the registry did not answer") && !strings.Contains(body, " in 0 versions") {
 		t.Errorf("neither the totals nor the registry's failure:\n%s", body)
+	}
+}
+
+// A saved cleanup result shows on the tab while the registry does not answer.
+func TestAdminRegistryLastCleanShownWhenDown(t *testing.T) {
+	s := webtest.NewWith(t, []service.Option{service.WithRegistry("http://127.0.0.1:1")})
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	must(t, s.Store.Settings.Set(t.Context(), "registry.clean.last", `{"At":"2026-12-24T10:00:00Z","Deleted":3,"Freed":1048576,"Errors":["sweep failed"]}`))
+	body := s.As(t, root, "GET", "/-/admin/registry", nil).Body.String()
+	if !strings.Contains(body, "did not answer") || !strings.Contains(body, "3 versions deleted, 1.0 MB freed.") || !strings.Contains(body, "sweep failed") {
+		t.Errorf("saved cleanup not shown:\n%s", body)
 	}
 }

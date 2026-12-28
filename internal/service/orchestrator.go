@@ -345,6 +345,13 @@ type Orchestrator struct {
 	dnsSync        dnsState
 	dnsBanner      sync.Mutex // one refreshDNSProblem at a time
 
+	// the open streams' re-check, on its own read only connection
+	// (accesschange.go)
+	reads        *Orchestrator
+	readDB       *sqlx.DB
+	readSessions store.SessionStore
+	access       accessSignals
+
 	users       *user.Leaf
 	orgs        *org.Leaf
 	orgPlans    *orgplan.Leaf
@@ -371,7 +378,6 @@ type Orchestrator struct {
 	hostgrant  *hostgrant.Leaf
 	creds      *credential.Leaf
 	regs       *registry.Leaf
-	regCleaned lastRegistryClean
 	conns      *connector.Leaf
 	extconn    *extconn.Leaf
 	extapi     *connAPI
@@ -559,6 +565,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return nil, err
 	}
 	cfg.DataDir = abs
+	if cfg.Metrics == nil {
+		cfg.Metrics = &metrics.Memory{}
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, err
 	}
@@ -630,6 +639,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if o.vip == nil {
 		t := vip.New()
 		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
+		exitsAfterRestore(t, func(ctx context.Context) error {
+			if orch == nil || orch.localWorker == nil {
+				return nil
+			}
+			return orch.localWorker.Reassert(ctx)
+		})
 		if cfg.HostRoot != "" { // a real host: the boot unit restores these before Docker
 			t.Save = func(full string) error {
 				err := worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full)
@@ -682,6 +697,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return nil, fmt.Errorf("controller node: adopt envs: %w", err)
 	} else if n > 0 {
 		slog.Info("nodes: envs placed on the controller", "count", n)
+	}
+	// Once, and before the first mesh plan, so the upgrade changes nobody's
+	// internet.
+	if err := upgradeExits(ctx, st); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("exit settings upgrade: %w", err)
 	}
 	if created {
 		if err := st.Tx(ctx, func(tx store.Tx) error {
@@ -809,7 +830,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.images = build("leaf/image", func() *image.Leaf { return image.New(st.Images, d).WithSubnets(nodes).WithFilter(orch.filterBuildNode) })
 	orch.params = build("leaf/params", func() *params.Leaf { return params.New(st.Params) })
 	orch.volumes = build("leaf/volume", func() *volume.Leaf {
-		v := volume.New(st.Volumes, d).WithShares(st.Shares).WithNode(orch.scopeNode).WithDisk(diskAdapter{orch})
+		v := volume.New(st.Volumes, d).WithShares(st.Shares).WithNode(orch.scopeNode).WithServers(orch.keptServer).WithMoving(orch.envMoving).WithDisk(diskAdapter{orch})
 		v.Created = orch.volumeCreated
 		return v
 	})
@@ -1032,6 +1053,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				t, _ := time.Parse(time.RFC3339, v)
 				return t
 			},
+			HalfWritten: orch.jobRows.HalfWrittenAt,
 		}
 	})
 	orch.container = build("flow/container", func() *container.Flow { return &container.Flow{Tiles: orch.tiles} })
@@ -1157,6 +1179,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			AfterRun: func(j store.Job) {
 				orch.connectorLifecycleEnded(j)
 				orch.backupMoveEnded(j)
+				orch.restoreEnded(j)
 			},
 			ParamSet: func(ctx context.Context, j store.Job) (bool, error) {
 				ask, approval := hostgrant.Parse(*j.WaitingParam)
@@ -1306,10 +1329,16 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("fence interrupted environment moves: %w", err)
 	}
+	if err := orch.openReads(cfg.DBPath, box); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open the access reader: %w", err)
+	}
 	if err := orch.jobs.Start(ctx); err != nil {
+		_ = orch.readDB.Close()
 		_ = db.Close()
 		return nil, fmt.Errorf("start job runner: %w", err)
 	}
+	orch.bootRestores(ctx) // AfterRun sees no row the boot failed
 	orch.reconcileConnectorLifecycle(ctx)
 	if orch.sharesWanted.Load() { // a worker came back during the first node probe
 		orch.reconcileShares(ctx)
@@ -1465,7 +1494,7 @@ func (o *Orchestrator) Close() error {
 	o.alertsDone.Wait()
 	o.sched.Stop()
 	o.jobs.Close()
-	return o.db.Close()
+	return errors.Join(o.readDB.Close(), o.db.Close())
 }
 
 // Ping reports whether the service can answer: the database is reachable.

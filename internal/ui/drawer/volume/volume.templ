@@ -524,6 +524,7 @@ templ History(b BackupsView) {
 				for _, r := range b.Runs {
 					<li class="flex flex-wrap items-center gap-2 text-xs">
 						<span class="text-rw-muted font-mono">@c.When(r.When)</span>
+						<span class="text-rw-faint font-mono" title={ r.ID }>{ runID(r.ID) }</span>
 						switch r.Status {
 							case "done":
 								<span class="text-rw-muted">{ r.Size }</span>
@@ -542,7 +543,8 @@ templ History(b BackupsView) {
 							<span class="text-rw-danger truncate">{ r.Error }</span>
 						}
 						if r.Restorable {
-							<span class="ml-auto">
+							// the History poll's hx-select is inherited here; the answer is the whole drawer
+							<span class="ml-auto" hx-select={ "#" + Root }>
 								@c.Confirm(restore(b, r))
 							</span>
 						}
@@ -551,6 +553,15 @@ templ History(b BackupsView) {
 			</ul>
 		}
 	</div>
+}
+
+// runID is the first eight characters of a run's id, the part a failed
+// restore names so it can be found in the list.
+func runID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func restore(b BackupsView, r Run) c.ConfirmView {
@@ -573,6 +584,7 @@ type Data struct {
 	Dest         string
 	Restore      string
 	Hint         string // "" = none
+	Removed      bool   // a kept volume: its delete says it cannot be brought back
 }
 
 // Settings is the size cap (cap nil = none to show), the wipe and the delete.
@@ -603,10 +615,19 @@ templ Settings(v View, blocked string, cap *CapCard, d Data) {
 			<p class="text-sm text-rw-muted">{ blocked }</p>
 		} else if d.Delete {
 			@c.DangerZone("Deleting this volume removes it and its data at once.", v.Name, "Backups already in a destination are kept.") {
-				@c.Confirm(DeleteConfirm(v.Name, v.Base+"/delete", "#"+Root, d.Dest))
+				@c.Confirm(deleteDialog(v.Name, v.Base, d))
 			}
 		}
 	</div>
+}
+
+// deleteDialog is the delete confirm; a kept volume's says it is final.
+func deleteDialog(name, base string, d Data) c.ConfirmView {
+	v := DeleteConfirm(name, base+"/delete", "#"+Root, d.Dest)
+	if d.Removed {
+		v.Warning = "Its data is deleted now and cannot be brought back."
+	}
+	return v
 }
 
 // restoreBtn takes a removed volume back.

@@ -88,6 +88,9 @@ func (a *app) sayEnvMovePlan(m map[string]any) {
 	if volumes := strs(m["volumes"]); len(volumes) > 0 {
 		a.say("Volumes to back up and restore: %s", strings.Join(volumes, ", "))
 	}
+	if stays := strs(m["stays"]); len(stays) > 0 {
+		a.say("Kept volumes stay on %s: %s.", cell(m["from_placement"]), strings.Join(stays, ", "))
+	}
 	a.sayMoveDNS(m)
 	if m["keep_dns"] == true {
 		a.say("Managed DNS stays unchanged.")

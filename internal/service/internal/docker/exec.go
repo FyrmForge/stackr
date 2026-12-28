@@ -139,7 +139,7 @@ func (d *Client) execResult(ctx context.Context, execID, stderr string) error {
 	var insp container.ExecInspect
 	var err error
 	for range 100 {
-		if insp, err = d.cli.ContainerExecInspect(context.WithoutCancel(ctx), execID); err != nil {
+		if insp, err = d.inspectExec(ctx, execID); err != nil {
 			return err
 		}
 		if !insp.Running {
@@ -155,6 +155,14 @@ func (d *Client) execResult(ctx context.Context, execID, stderr string) error {
 		return ExitError{Code: insp.ExitCode, Stderr: strings.TrimSpace(stderr)}
 	}
 	return nil
+}
+
+// inspectExec outlives ctx (the exit code of a cancelled exec still counts),
+// bounded so a silent daemon cannot hold the caller.
+func (d *Client) inspectExec(ctx context.Context, execID string) (container.ExecInspect, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return d.cli.ContainerExecInspect(ctx, execID)
 }
 
 type mergeKey struct{}
@@ -251,7 +259,10 @@ func (d *Client) ExecTTY(
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// a hijacked connection ignores ctx: close it if ctx ends before the pid
+	stop := context.AfterFunc(ctx, att.Close)
 	pid, err := readPid(att.Reader)
+	stop()
 	if err != nil {
 		att.Close()
 		return nil, nil, nil, err
@@ -263,7 +274,7 @@ func (d *Client) ExecTTY(
 	exit = func() (int, error) {
 		// The daemon may mark the exec finished a beat after the stream ends.
 		for range 20 {
-			insp, err := d.cli.ContainerExecInspect(context.WithoutCancel(ctx), execID.ID)
+			insp, err := d.inspectExec(ctx, execID.ID)
 			if err != nil || !insp.Running {
 				return insp.ExitCode, err
 			}

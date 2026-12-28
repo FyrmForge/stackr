@@ -13,8 +13,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+// parkedAsk stores a parked job as a boot finds it. The job runner is stopped:
+// its next tick would put a job it did not park itself back in the queue.
 func (w *world) parkedAsk(t *testing.T, id, what string, ask bool) {
 	t.Helper()
+	w.orch.jobs.Close()
 	payload := "{}"
 	if ask {
 		b, _ := json.Marshal(map[string]any{"host_access": hostAccess{Stack: w.stack, What: what}})
@@ -95,8 +98,8 @@ func TestBootDirectRetired(t *testing.T) {
 		}
 	}
 	j, _ = w.orch.GetJob(ctx, "internet")
-	if j.State != job.Waiting || *j.WaitingParam != "elevated access: api internet:open" {
-		t.Errorf("internet job touched: %s %q", j.State, *j.WaitingParam)
+	if j.State != job.Waiting || j.WaitingParam == nil || *j.WaitingParam != "elevated access: api internet:open" {
+		t.Errorf("internet job touched: %s %v", j.State, j.WaitingParam)
 	}
 
 	// a second boot does nothing

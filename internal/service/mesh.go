@@ -114,6 +114,11 @@ type meshSvc struct {
 
 	kick chan struct{}
 
+	// exitsDead hears every plan's envs with no exit left; nil = nobody.
+	exitsDead func(ctx context.Context, envs []meshEnvIn)
+	// saved is the controller's saved mesh, nil when none holds anything.
+	saved func() *worker.MeshSpec
+
 	mu     sync.Mutex
 	facts  map[string]worker.Facts
 	at     map[string]time.Time // when facts last came in, per node
@@ -125,6 +130,11 @@ type meshSvc struct {
 	up     map[[2]string]bool             // per pair (PairKey): its own tunnel carries traffic, from the last sync
 	rx     map[string]map[string]rxSample // per node, per peer key
 	specs  map[string]worker.MeshSpec
+
+	// ruled is per node the forced env subnets (no own rung) of its last good
+	// apply, and is cleared by a failed one. A panel start has none: the gate
+	// asks for an apply first.
+	ruled map[string]map[string]bool
 	// heard is the last rotated key and heardBy when the rotation gate stops
 	// waiting to hear it (rotate.go).
 	heard   string
@@ -143,7 +153,42 @@ func (m *meshSvc) Spec(nodeID string) (worker.MeshSpec, bool) {
 
 func newMeshSvc(st *store.Store, nodes MeshNodes) *meshSvc {
 	return &meshSvc{st: st, nodes: nodes, kick: make(chan struct{}, 1),
-		facts: map[string]worker.Facts{}, at: map[string]time.Time{}, down: map[[2]string]time.Time{}, rx: map[string]map[string]rxSample{}, exitPK: map[string]string{}, wgPK: map[string]string{}, pushed: map[string][32]byte{}}
+		facts: map[string]worker.Facts{}, at: map[string]time.Time{}, down: map[[2]string]time.Time{}, rx: map[string]map[string]rxSample{}, exitPK: map[string]string{}, wgPK: map[string]string{}, pushed: map[string][32]byte{}, ruled: map[string]map[string]bool{}}
+}
+
+// Ruled reports whether nodeID's last good apply ruled the forced env subnet.
+func (m *meshSvc) Ruled(nodeID, subnet string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ruled[nodeID][subnet]
+}
+
+// Forced reports whether env e must leave nodeID through another server: its
+// effective ladder there has no own rung. It resolves the exits the way the
+// plan does.
+func (m *meshSvc) Forced(ctx context.Context, e store.Environment, n store.Node) (bool, error) {
+	st, err := m.st.Stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return false, err
+	}
+	res, own, err := envResolution(ctx, m.st, e, st.OrgID, n)
+	if err != nil {
+		return false, err
+	}
+	return !own && !slices.Contains(res.Nodes, n.ID), nil
+}
+
+// forcedSubnets are the env subnets of spec that may not use the own line.
+func forcedSubnets(spec worker.MeshSpec) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range spec.Ladders {
+		if !slices.ContainsFunc(l.Rungs, func(r exits.Rung) bool { return r.Own }) {
+			for _, s := range l.Subject.Sources {
+				out[s] = true
+			}
+		}
+	}
+	return out
 }
 
 // Via is a's first hop towards b, "" when they connect directly.
@@ -234,7 +279,7 @@ func (m *meshSvc) Sync(ctx context.Context, only string, force bool) error {
 	defer m.syncMu.Unlock()
 	in, specs, err := m.plan(ctx)
 	if err != nil {
-		return err
+		return errors.Join(err, m.applySaved(ctx))
 	}
 	// Exit sides first, so a client's first probe finds its link answering.
 	ids := make([]string, 0, len(specs))
@@ -286,7 +331,54 @@ func (m *meshSvc) plan(ctx context.Context) (meshIn, map[string]worker.MeshSpec,
 	if changed {
 		m.saveRoutes(ctx, in.Next)
 	}
+	if m.exitsDead != nil {
+		m.exitsDead(ctx, deadEnvs(in, specs))
+	}
 	return in, specs, nil
+}
+
+// deadEnvs are the envs whose ladder, as built for its node, ended empty.
+func deadEnvs(in meshIn, specs map[string]worker.MeshSpec) []meshEnvIn {
+	var out []meshEnvIn
+	for _, n := range in.Nodes {
+		for _, l := range specs[n.ID].Ladders {
+			if len(l.Rungs) > 0 {
+				continue
+			}
+			for _, e := range n.Envs {
+				if e.Subnet == l.Subject.Sources[0] {
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// applySaved gives the controller the mesh it saved when there is no plan to
+// push and this process has not applied one yet: a reboot blocks what the
+// saved one names until an apply.
+func (m *meshSvc) applySaved(ctx context.Context) error {
+	m.mu.Lock()
+	_, applied := m.pushed[m.ctlID]
+	m.mu.Unlock()
+	if m.saved == nil || applied {
+		return nil
+	}
+	spec := m.saved()
+	cl, ok := m.nodes(m.ctlID)
+	if spec == nil || !ok {
+		return nil
+	}
+	if err := cl.ApplyMesh(ctx, *spec); err != nil {
+		return fmt.Errorf("saved mesh: %w", err)
+	}
+	b, _ := json.Marshal(*spec)
+	m.mu.Lock()
+	m.pushed[m.ctlID] = sha256.Sum256(b)
+	m.ruled[m.ctlID] = forcedSubnets(*spec)
+	m.mu.Unlock()
+	return nil
 }
 
 // push sends ids their specs, in that order; unchanged ones are skipped
@@ -310,49 +402,42 @@ func (m *meshSvc) push(ctx context.Context, in meshIn, specs map[string]worker.M
 		if err := cl.ApplyMesh(ctx, spec); err != nil {
 			m.mu.Lock()
 			delete(m.pushed, id)
+			delete(m.ruled, id) // the failed apply may have changed the rules
 			m.mu.Unlock()
 			errs = append(errs, fmt.Errorf("node %s: %w", in.nameOf(id), err))
 			continue
 		}
 		m.mu.Lock()
 		m.pushed[id] = sum
+		m.ruled[id] = forcedSubnets(spec)
 		m.mu.Unlock()
 	}
 	return errors.Join(errs...)
 }
 
-// RemoveNode takes the node out of every exit ladder and tells it to drop its
-// mesh and exits (best effort: it may be gone). Call it before deleting the
-// row; the caller kicks the sync of the others after.
+// RemoveNode takes the node out of the ladders that name it and tells it to
+// drop its mesh and exits (best effort: it may be gone). Rungs naming a
+// placement on it stay: a ladder with nothing left is no internet. Call it
+// before deleting the row; the caller kicks the sync of the others after.
 func (m *meshSvc) RemoveNode(ctx context.Context, nodeID string) error {
 	_ = m.st.Settings.Delete(ctx, publicKey(nodeID))
 	_ = m.st.Settings.Delete(ctx, memoryKey(nodeID)) // the map forgets it too
-	targets, err := nodeTargets(ctx, m.st.Placements, nodeID)
+	rungs, err := m.st.ExitLadders.ListByTarget(ctx, nodeID)
 	if err != nil {
 		return err
 	}
-	scopes := map[[2]string]bool{}
-	for _, t := range targets {
-		rungs, err := m.st.ExitLadders.ListByTarget(ctx, t)
-		if err != nil {
-			return err
-		}
-		for _, r := range rungs {
-			scopes[[2]string{r.ScopeKind, r.ScopeID}] = true
-		}
-	}
-	for sc := range scopes {
-		cur, err := m.st.ExitLadders.List(ctx, sc[0], sc[1])
+	for _, r := range rungs {
+		cur, err := m.st.ExitLadders.List(ctx, r.ScopeKind, r.ScopeID)
 		if err != nil {
 			return err
 		}
 		var keep []string
-		for _, r := range cur {
-			if !slices.Contains(targets, r.TargetID) {
-				keep = append(keep, r.TargetID)
+		for _, c := range cur {
+			if c.TargetID != nodeID {
+				keep = append(keep, c.TargetID)
 			}
 		}
-		if err := m.st.ExitLadders.Set(ctx, sc[0], sc[1], keep); err != nil {
+		if err := m.st.ExitLadders.Set(ctx, r.ScopeKind, r.ScopeID, keep); err != nil {
 			return err
 		}
 	}
@@ -363,6 +448,7 @@ func (m *meshSvc) RemoveNode(ctx context.Context, nodeID string) error {
 	}
 	m.mu.Lock()
 	delete(m.pushed, nodeID)
+	delete(m.ruled, nodeID)
 	delete(m.facts, nodeID)
 	delete(m.exitPK, nodeID)
 	delete(m.wgPK, nodeID)
@@ -513,6 +599,8 @@ type meshNodeIn struct {
 type meshEnvIn struct {
 	Subnet string
 	Ladder []string
+	ID     string
+	Source string // exits.Source*: the level the ladder came from
 }
 
 func (in meshIn) nameOf(id string) string {
@@ -597,12 +685,12 @@ func (m *meshSvc) gather(ctx context.Context) (meshIn, error) {
 			}
 			// own = the node's own uplink: no ladder. Anything else is
 			// routed, and a ladder with nothing left is a blackhole.
-			lad, own, err := envExits(ctx, m.st, e, org, n)
+			res, own, err := envResolution(ctx, m.st, e, org, n)
 			if err != nil {
 				return meshIn{}, err
 			}
 			if !own {
-				mn.Envs = append(mn.Envs, meshEnvIn{Subnet: e.Subnet, Ladder: lad})
+				mn.Envs = append(mn.Envs, meshEnvIn{Subnet: e.Subnet, Ladder: res.Nodes, ID: e.ID, Source: res.Source})
 			}
 		}
 		// a standby's network on this node: peers route to it, or the

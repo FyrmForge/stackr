@@ -46,8 +46,8 @@ const (
 	kindRestart           jobs.Kind = "restart"
 	kindStop              jobs.Kind = "stop"
 	kindStart             jobs.Kind = "start"
-	kindBackup            jobs.Kind = "backup"
-	kindRestore           jobs.Kind = "restore"
+	kindBackup            jobs.Kind = store.JobKindBackup
+	kindRestore           jobs.Kind = store.JobKindRestore
 	kindMoveArchiveExpiry jobs.Kind = "move-archive-expiry"
 	kindOrphans           jobs.Kind = "orphans"
 	kindPanelBackup       jobs.Kind = "panel-backup"
@@ -91,6 +91,9 @@ type tileJob struct {
 	// Cascade: a side effect of another change (a server setting, a param),
 	// not a deploy the actor asked for: it never auto-grants a widening.
 	Cascade bool `json:"cascade,omitempty"`
+	// Restores are the restore jobs queued before this deploy: it starts only
+	// if each ended done.
+	Restores []string `json:"restores,omitempty"`
 }
 
 type promoteJob struct {
@@ -175,36 +178,36 @@ func payload[P any](f func(context.Context, *jobs.Run, P) error) jobs.Handler {
 	}
 }
 
-// withStopped records where a failed promote stopped, keeping every other
-// key: RolloutStop reads it for the canvas.
-func withStopped(payload string, st *promote.Stopped) string {
+// setKey is payload with key set to v (nil drops it), every other key kept.
+func setKey(payload, key string, v any) string {
 	var m map[string]any
 	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
 		m = map[string]any{}
 	}
-	m["stopped_at"], m["not_deployed"] = st.Tile, st.Pending
+	m[key] = v
+	if v == nil {
+		delete(m, key)
+	}
 	b, _ := json.Marshal(m)
 	return string(b)
 }
 
+// withStopped records where a failed promote stopped: RolloutStop reads it
+// for the canvas.
+func withStopped(payload string, st *promote.Stopped) string {
+	return setKey(setKey(payload, "stopped_at", st.Tile), "not_deployed", st.Pending)
+}
+
 // withLeftOut records the domains a deploy's proxy build left out, one line
-// each (nil clears it), keeping every other key: JobView shows them as the
-// job's note.
+// each (nil clears it): JobView shows them as the job's note.
 func withLeftOut(payload string, lines []string) string {
-	if len(lines) == 0 && !strings.Contains(payload, `"left_out"`) {
-		return payload
+	switch {
+	case len(lines) > 0:
+		return setKey(payload, "left_out", lines)
+	case strings.Contains(payload, `"left_out"`):
+		return setKey(payload, "left_out", nil)
 	}
-	var m map[string]any
-	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
-		m = map[string]any{}
-	}
-	if len(lines) == 0 {
-		delete(m, "left_out")
-	} else {
-		m["left_out"] = lines
-	}
-	b, _ := json.Marshal(m)
-	return string(b)
+	return payload
 }
 
 // LeftOutNote is what a finished deploy, promote or sync says of the domains
@@ -240,30 +243,24 @@ func (o *Orchestrator) noteLeftOut(ctx context.Context, r *jobs.Run, tileIDs []s
 	r.Job.Payload = withLeftOut(r.Job.Payload, lines)
 }
 
-// withSkipped records the envs a push did not make and why, keeping every
-// other key: PushState reads it for a stack with no environments.
+// withSkipped records the envs a push did not make and why: PushState reads
+// it for a stack with no environments.
 func withSkipped(payload string, skipped []string) string {
 	if len(skipped) == 0 {
 		return payload
 	}
-	var m map[string]any
-	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
-		m = map[string]any{}
-	}
-	m["skipped"] = skipped
-	b, _ := json.Marshal(m)
-	return string(b)
+	return setKey(payload, "skipped", skipped)
 }
 
-// withOwed sets owed in a job payload, keeping every other key (org_id).
-func withOwed(payload string, owed []string) string {
-	var m map[string]any
-	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
-		m = map[string]any{}
+// withOwed sets owed in a job payload.
+func withOwed(payload string, owed []string) string { return setKey(payload, "owed", owed) }
+
+// withHalfWritten sets job.HalfWrittenKey, or drops it for nil.
+func withHalfWritten(payload string, half *bool) string {
+	if half == nil {
+		return setKey(payload, job.HalfWrittenKey, nil)
 	}
-	m["owed"] = owed
-	b, _ := json.Marshal(m)
-	return string(b)
+	return setKey(payload, job.HalfWrittenKey, *half)
 }
 
 // handlers names the node each job kind runs on:
@@ -285,11 +282,17 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 			}
 			r.Job.Payload = withLeftOut(r.Job.Payload, nil) // a parked job runs again: no stale note
+			if err := o.restoresRefused(ctx, p.TileID, p.Restores); err != nil {
+				return err
+			}
 			ctx, err := o.withTileNode(ctx, p.TileID)
 			if err != nil {
 				return err
 			}
-			ctx = withRanFirst(ctx, r.Job.CreatedAt)
+			ctx = jobCtx(ctx, r.Job)
+			if p.Cascade { // a person changed something else, not asked for this app
+				ranFirstOf(ctx).person = false
+			}
 			if err := o.runGateTile(ctx, p.TileID); err != nil {
 				return err
 			}
@@ -331,7 +334,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err != nil {
 				return err
 			}
-			ctx = withRanFirst(ctx, r.Job.CreatedAt)
+			ctx = jobCtx(ctx, r.Job)
 			if err := o.runGateEnv(ctx, p.EnvID); err != nil {
 				return err
 			}
@@ -352,7 +355,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err != nil {
 				return err
 			}
-			ctx = withRanFirst(ctx, r.Job.CreatedAt)
+			ctx = jobCtx(ctx, r.Job)
 			if err := o.runGateEnv(ctx, p.EnvID); err != nil {
 				return err
 			}
@@ -385,6 +388,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err != nil {
 				return err
 			}
+			ctx = jobCtx(ctx, r.Job)
 			if err := o.runGateTile(ctx, p.TileID); err != nil {
 				return err
 			}
@@ -416,7 +420,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(ctx, t.ID); err != nil {
+				if err := o.runGateTile(jobCtx(ctx, r.Job), t.ID, true); err != nil {
 					return err
 				}
 				if err := o.container.Restart(ctx, t, r.Log); err != nil {
@@ -440,7 +444,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(ctx, t.ID); err != nil {
+				if err := o.runGateTile(jobCtx(ctx, r.Job), t.ID, true); err != nil {
 					return err
 				}
 				if err := o.container.Start(ctx, t, r.Log); err != nil {

@@ -171,10 +171,21 @@ func standbyEligible(cur InstanceMember, running bool) bool {
 }
 
 // liveJob says whether tile t has a job under way: an extensions or image job
-// may still roll the image back.
-func (o *Orchestrator) liveJob(ctx context.Context, t store.Tile) (bool, error) {
+// may still roll the image back. A running backup or restore counts too, as it
+// stops the app; a queued one does not, as it starts nothing it stopped.
+// except is the job asking, which does not block itself.
+func (o *Orchestrator) liveJob(ctx context.Context, t store.Tile, except string) (bool, error) {
+	running, err := o.jobRows.List(ctx, job.Running)
+	if err != nil {
+		return false, err
+	}
+	for _, j := range running {
+		if (j.Kind == string(kindBackup) || j.Kind == string(kindRestore)) && slices.Contains(j.LockSet, t.ID) {
+			return true, nil
+		}
+	}
 	j, ok, err := o.jobRows.Last(ctx, t.ID)
-	return err == nil && ok && job.Live(j.State), err
+	return err == nil && ok && j.ID != except && job.Live(j.State), err
 }
 
 // standbyStillDue re-reads tile t and rebuilds m's spec from it, under the
@@ -242,7 +253,7 @@ func (o *Orchestrator) refreshStandby(ctx context.Context, t store.Tile, m Insta
 		}
 	}
 	if img {
-		if live, err := o.liveJob(ctx, t); err != nil || live {
+		if live, err := o.liveJob(ctx, t, ""); err != nil || live {
 			return false, false, err
 		}
 		if !o.othersStreaming(ctx, m) {
@@ -262,7 +273,7 @@ func (o *Orchestrator) refreshStandby(ctx context.Context, t store.Tile, m Insta
 		if err != nil || !standbyEligible(cur, running) || o.failoverActive(ctx, m.InstanceID) {
 			return false, false, nil
 		}
-		if live, err := o.liveJob(ctx, t); err != nil || live {
+		if live, err := o.liveJob(ctx, t, ""); err != nil || live {
 			return false, false, err
 		}
 		m = cur

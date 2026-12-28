@@ -55,6 +55,7 @@ type BackupEnvMoveReview struct {
 type BackupEnvMovePlan struct {
 	BackupEnvMoveReview
 	Volumes          []string `json:"volumes"`
+	Stays            []string `json:"stays"` // kept volumes left on the source server
 	DNS              DNSMove  `json:"dns"`
 	FromPlacement    string   `json:"from_placement"`
 	ToPlacement      string   `json:"to_placement"`
@@ -135,7 +136,7 @@ func (o *Orchestrator) PlanBackupEnvMove(ctx context.Context, by *Principal, req
 }
 
 func (o *Orchestrator) presentBackupEnvMove(ctx context.Context, p plannedBackupMove, req BackupEnvMoveReview) (BackupEnvMovePlan, error) {
-	out := BackupEnvMovePlan{BackupEnvMoveReview: req, DNS: p.DNS, Volumes: []string{},
+	out := BackupEnvMovePlan{BackupEnvMoveReview: req, DNS: p.DNS, Volumes: []string{}, Stays: []string{},
 		FromPlacement: p.FromName, ToPlacement: p.ToName}
 	if p.Destination != "" {
 		dest, err := o.backups.For(ctx, p.OrgID, p.Destination)
@@ -147,7 +148,26 @@ func (o *Orchestrator) presentBackupEnvMove(ctx context.Context, p plannedBackup
 	for _, v := range p.Volumes {
 		out.Volumes = append(out.Volumes, v.Slug)
 	}
+	rows, err := o.store.Volumes.ListByScope(ctx, "env", p.EnvID)
+	if err != nil {
+		return BackupEnvMovePlan{}, err
+	}
+	for _, v := range rows {
+		if v.OrphanedAt != nil && !OldCopy(v) && (v.NodeID == "" || v.NodeID == p.From) {
+			out.Stays = append(out.Stays, v.Slug)
+		}
+	}
+	slices.Sort(out.Stays)
 	return out, nil
+}
+
+// keptServer names the server a kept volume sits on; gone = it was forgotten.
+func (o *Orchestrator) keptServer(ctx context.Context, nodeID string) (string, bool, error) {
+	gone, err := o.pmForgotten(ctx, nodeID)
+	if err != nil || !gone {
+		return o.nodeName(ctx, nodeID), false, err
+	}
+	return o.forgottenName(ctx, nodeID), true, nil
 }
 
 func (o *Orchestrator) StartBackupEnvMove(ctx context.Context, by *Principal, req BackupEnvMoveReview) (Job, error) {

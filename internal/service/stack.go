@@ -72,6 +72,7 @@ func (o *Orchestrator) DeleteStack(ctx context.Context, id string) error {
 	if err := o.stacks.Delete(ctx, id); err != nil {
 		return err
 	}
+	o.accessChangedAll() // the stack's own keys went with it
 	o.dropStackClones(id)
 	o.cancelWaiting(ctx, func(j Job) bool {
 		var p struct {

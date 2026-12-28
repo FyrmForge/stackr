@@ -15,7 +15,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -766,7 +765,7 @@ func (o *Orchestrator) startMember(ctx context.Context, m InstanceMember) error 
 		if node, err = o.primaryNode(ctx, t); err != nil {
 			return err
 		}
-		if j, ok, err := o.jobRows.Last(ctx, t.ID); err != nil || (ok && job.Live(j.State)) {
+		if busy, err := o.liveJob(ctx, t, ""); err != nil || busy {
 			return err
 		}
 		if o.primaryDiskDown(ctx, t, m, node) {

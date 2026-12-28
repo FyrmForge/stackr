@@ -226,6 +226,9 @@ func Unreachable(err error) bool {
 	return errors.Is(err, ErrUnreachable) || client.IsErrConnectionFailed(err)
 }
 
+// InUse reports whether err is Docker refusing to remove what is still used.
+func InUse(err error) bool { return cerrdefs.IsConflict(err) }
+
 // ExitError is a command (exec or tool container) that exited non-zero.
 type ExitError struct {
 	Code   int

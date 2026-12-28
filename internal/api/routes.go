@@ -357,6 +357,7 @@ func routes(h *v1.H) []Route {
 		{POST, "/admin/cluster-trust/break-glass", "admin.break-glass", "node.manage", h.BreakGlass()},
 		{POST, "/admin/cluster-trust/revoke-controller-cert", "admin.controller-cert-revoke", "node.manage", h.RevokeControllerCert()},
 		{POST, "/admin/nodes/:node/forget", "admin.node-forget", "node.manage", h.ForgetNode()},
+		{GET, "/admin/nodes/:node/forget-plan", "admin.node-forget-plan", "node.manage", h.ForgetPlan()},
 		{DELETE, "/admin/nodes/:node", "admin.node-remove", "node.manage", h.RemoveNode()},
 		{POST, "/admin/nodes/:node/backup", "admin.node-backup", "node.manage", h.BackupNode()},
 		{GET, "/admin/nodes/:node/backups", "admin.node-backups", "node.manage", h.NodeBackups()},

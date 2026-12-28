@@ -5,20 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"filippo.io/age"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -247,6 +251,10 @@ func (o *Orchestrator) BackupRuns(ctx context.Context, volumeID string) ([]Backu
 
 // BackupNow queues a manual backup; destID "" = local, method "" = the default.
 func (o *Orchestrator) BackupNow(ctx context.Context, volumeID, destID, method, mode string) (Job, error) {
+	held, err := o.stopLocks(ctx, volumeID, method, mode)
+	if err != nil {
+		return Job{}, err
+	}
 	return o.enqueue(
 		ctx,
 		kindBackup,
@@ -256,8 +264,47 @@ func (o *Orchestrator) BackupNow(ctx context.Context, volumeID, destID, method, 
 			Method:   method,
 			Mode:     mode,
 		},
-		backupLock(volumeID, "manual:"+destID+":"+method+":"+mode)...,
+		append(backupLock(volumeID, "manual:"+destID+":"+method+":"+mode), held...)...,
 	)
+}
+
+// stopLocks are the tiles a stop mode backup of the volume stops and starts
+// again: it holds them, so it never does that in the middle of a restore.
+func (o *Orchestrator) stopLocks(ctx context.Context, volumeID, method, mode string) ([]string, error) {
+	if mode != backup.Stop {
+		return nil, nil
+	}
+	v, err := o.volumes.Get(ctx, volumeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil, nil // the backup job reports it
+	}
+	if err != nil {
+		return nil, err
+	}
+	// "" is an engine with no method: its volume is tarred
+	if m := o.effectiveMethod(ctx, v, method); m != "" && m != backup.KindVolume {
+		return nil, nil // a dump stops nothing
+	}
+	ts, err := o.holderRows(ctx, v)
+	return tileIDs(ts), err
+}
+
+// holderRows are the tiles that hold v by their rows: the instance tile of a
+// database volume, else the tiles that mount it.
+func (o *Orchestrator) holderRows(ctx context.Context, v store.Volume) ([]store.Tile, error) {
+	if v.InstanceID != nil {
+		it, err := o.instanceTile(ctx, *v.InstanceID)
+		return []store.Tile{it}, err
+	}
+	return o.mounters(ctx, v)
+}
+
+func tileIDs(ts []store.Tile) []string {
+	var ids []string
+	for _, t := range ts {
+		ids = append(ids, t.ID)
+	}
+	return ids
 }
 
 // backupLock is a volume backup job's lock set: the volume, so backups of it
@@ -340,6 +387,20 @@ func (o *Orchestrator) queueRestore(ctx context.Context, runID string, src, dst 
 	}
 	if err == nil && strings.HasPrefix(run.Trigger, "move:") {
 		lock = append(lock, "move-archive:"+run.ID)
+	}
+	// No deploy, and no other job that stops and starts the app, in the
+	// middle of the unpack.
+	mounting, err := o.mounters(ctx, dst)
+	if err != nil {
+		return Job{}, err
+	}
+	lock = append(lock, tileIDs(mounting)...)
+	// A container keeps a mount its row dropped. The job reads again and
+	// refuses a holder it does not lock, so a failed read here only logs.
+	if hs, err := o.restoreHolders(ctx, dst, nil, false); err != nil {
+		slog.Warn("restore: could not read who holds the volume", "volume", dst.Slug, "err", err)
+	} else {
+		lock = append(lock, tileIDs(hs)...)
 	}
 	// No Provision or Bind while the dump loads: a deploy locks its own
 	// tile only, so the instance, its slices and their consumers are all
@@ -475,6 +536,14 @@ func (o *Orchestrator) backupVolumeTo(ctx context.Context, r *jobs.Run, p backup
 			}
 		}
 	}
+	// The mode or the mounts may have changed since the job was queued.
+	stops, err := o.stopLocks(ctx, v.ID, method, sp.Mode)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(stops, func(id string) bool { return !slices.Contains(r.Job.LockSet, id) }) {
+		return "", errs.Conflictf("The apps or backup mode of %s changed while this waited, so nothing was touched. Run it again.", v.Slug)
+	}
 	_, err = o.backup.Backup(ctx, sub, sp, r.Log)
 	if sp.Dest.Kind == "local" {
 		return "", err
@@ -519,7 +588,14 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	if err != nil {
 		return err
 	}
+	holders, err := o.lockHolders(ctx, r, p, v, false, nil)
+	if err != nil {
+		return err
+	}
 	var cluster func(context.Context) error
+	if method != "dump" {
+		sub.Holders = holders // a container may hold a mount its row dropped
+	}
 	if method == "dump" {
 		if sub.Consumers, err = o.consumers(ctx, v); err != nil {
 			return err
@@ -534,14 +610,141 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	if err != nil {
 		return err
 	}
+	// a backup of half written data restores fine and is still half written
+	badSource, err := o.jobRows.HalfWrittenAt(ctx, p.SourceVolumeID, run.CreatedAt)
+	badTarget, terr := o.jobRows.HalfWrittenAt(ctx, v.ID, time.Now())
+	if err := errors.Join(err, terr); err != nil {
+		return err
+	}
+	if badSource {
+		_, _ = fmt.Fprintln(r.Log, "warning: this backup was taken while the volume was half written, so the volume stays marked")
+	}
 	return o.backup.Restore(ctx, fbackup.Restore{
+		TargetHalf:     badTarget,
+		SourceHalf:     badSource,
 		RunID:          p.RunID,
 		SourceVolumeID: p.SourceVolumeID,
 		Target:         sub,
 		Pre:            fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Keep: panelFixedKeep},
 		Cluster:        cluster,
-		Swap:           r.Swap,
+		Swap: func() error {
+			// again: the download and the backup before take long
+			// a dump stops only its consumers, the engine stays up
+			if _, err := o.lockHolders(ctx, r, p, v, method != "dump", sub.Holders); err != nil {
+				return err
+			}
+			return r.Swap()
+		},
+		Half: func(half *bool) error {
+			if badSource && half != nil && !*half {
+				return nil // keep the mark
+			}
+			old := r.Job.Payload
+			r.Job.Payload = withHalfWritten(old, half)
+			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row
+			if err != nil && half != nil && *half {
+				r.Job.Payload = old // nothing gets written
+			}
+			return err
+		},
 	}, r.Log)
+}
+
+// restoreHolders are the tiles that hold v now: by their rows, and by the
+// containers on its node that really mount it (a row can drop a mount before
+// the container is replaced). Any read error ends the restore, and so does a
+// leftover run of a tile in locked: nothing here stops it. stopped counts the
+// containers that are not running too: a start would run them again.
+func (o *Orchestrator) restoreHolders(ctx context.Context, v store.Volume, locked []string, stopped bool) ([]store.Tile, error) {
+	ts, err := o.holderRows(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	node := o.volumeNode(ctx, v.ID)
+	if node == "" {
+		return nil, fmt.Errorf("the server of %s could not be read", v.Slug)
+	}
+	nctx := WithNode(ctx, node)
+	cs, err := o.docker.List(nctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		id := c.Labels[tile.LabelTile]
+		replica := c.Labels[tile.LabelRole] == "replica"
+		known := slices.ContainsFunc(ts, func(t store.Tile) bool { return t.ID == id })
+		switch {
+		case id == "" || known && replica:
+			continue
+		case !stopped && c.State != "running" && c.State != "restarting" && c.State != "paused":
+			continue
+		}
+		det, err := o.docker.Inspect(nctx, c.ID)
+		if errors.Is(err, docker.ErrNotFound) {
+			continue // removed since the list
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(det.Mounts, func(m string) bool { return strings.HasPrefix(m, v.Name+" -> ") }) {
+			continue
+		}
+		t, err := o.tiles.Get(ctx, id)
+		if errors.Is(err, errs.ErrNotFound) {
+			t, err = store.Tile{ID: id, EnvironmentID: v.ScopeID, Slug: c.Name}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !replica && slices.Contains(locked, id) {
+			return nil, errs.Conflictf("A run of %s still uses %s. Stop it, then restore again.", t.Slug, v.Slug)
+		}
+		if !known {
+			ts = append(ts, t)
+		}
+	}
+	return ts, nil
+}
+
+// lockHolders reads v's holders before anything is wiped. One the job does not
+// lock, or (late) one missing from the stopped list, ends the restore with
+// nothing touched.
+func (o *Orchestrator) lockHolders(
+	ctx context.Context,
+	r *jobs.Run,
+	p restoreJob,
+	v store.Volume,
+	late bool, // stopped is what the flow will stop
+	stopped []store.Tile,
+) ([]store.Tile, error) {
+	holders, err := o.restoreHolders(ctx, v, r.Job.LockSet, false)
+	if err != nil {
+		return nil, err
+	}
+	need, err := o.instanceLocks(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, id := range append(need, tileIDs(holders)...) {
+		unheld := !slices.Contains(r.Job.LockSet, id) ||
+			late && slices.Contains(tileIDs(holders), id) && !slices.Contains(tileIDs(stopped), id)
+		if unheld && !slices.Contains(missing, id) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return holders, nil
+	}
+	var names []string
+	for _, id := range missing {
+		name := id
+		if t, err := o.tiles.Get(ctx, id); err == nil {
+			name = t.Slug
+		}
+		names = append(names, name)
+	}
+	return nil, errs.Conflictf("%s uses %s now. Nothing was touched, run the restore again.", strings.Join(names, ", "), v.Slug)
 }
 
 // clusterRestoreOK vets a whole-instance dump before its instance is wiped.

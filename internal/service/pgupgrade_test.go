@@ -16,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -1058,5 +1059,22 @@ func TestPGUpgradeRecipeWithoutABuildIsRefused(t *testing.T) {
 	}
 	if _, ok := r.orch.pgupOf(ctx, r.inst.ID); ok || r.builds() != 0 {
 		t.Error("something was made for a refused change")
+	}
+}
+
+// A version change queued before a restore of the data failed converts nothing.
+func TestPGUpgradeQueuedBeforeAFailedRestoreChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newPGUpRig(t)
+	ctx := context.Background()
+	u := r.begin(t, 18)
+	queued := time.Now().Add(-time.Hour)
+	r.restored(t, u.sv, job.Failed, queued.Add(time.Minute))
+	err := r.orch.runPGUpgrade(ctx, &jobs.Run{Job: store.Job{CreatedAt: queued}, Log: io.Discard}, pgUpgradeJob{TileID: r.pg.ID, To: 18})
+	if err == nil || !strings.Contains(err.Error(), "incomplete after this was queued") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if steps := r.steps(); len(steps) != 0 {
+		t.Errorf("helpers ran: %v", steps)
 	}
 }

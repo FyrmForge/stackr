@@ -10,7 +10,6 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/auth"
 
-	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
@@ -240,6 +239,7 @@ func (o *Orchestrator) DeleteOrg(ctx context.Context, orgID string) error {
 	}); err != nil {
 		return err
 	}
+	o.accessChangedAll() // memberships and keys went with it
 	o.dropClone("orgconfig-" + og.ID)
 	// The org's builder and its cache go from every node. Best effort: the
 	// org is gone either way, and a missed node's builder is just idle.
@@ -370,13 +370,10 @@ func (o *Orchestrator) MemberNames(ctx context.Context, orgIDs ...string) (map[s
 // SetRole changes a member's role; a drop below write closes their access
 // in that org (B16).
 func (o *Orchestrator) SetRole(ctx context.Context, orgID, userID, role string) error {
-	from, err := o.orgs.SetRole(ctx, orgID, userID, role)
-	if err != nil {
-		return err
-	}
-	if closeIt, scope := authz.StandingChanged(orgID, from, role); closeIt {
-		err = o.users.CloseAccess(ctx, userID, scope)
-	}
+	from, err := o.standingTx(ctx, orgID, userID, func(l *org.Leaf) (string, string, error) {
+		from, err := l.SetRole(ctx, orgID, userID, role)
+		return from, role, err
+	})
 	return o.noted(ctx, err, securitylog.MemberRole, "user", userID, "org="+orgID+" "+from+" -> "+role)
 }
 

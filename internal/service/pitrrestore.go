@@ -407,7 +407,7 @@ func (o *Orchestrator) startOnce(ctx context.Context, r *jobs.Run, cand Tile, do
 	// a replica that fails the gate is removed; its last output only reaches
 	// the job log, so the retry looks there for postgres's reason
 	var out strings.Builder
-	if err := o.deploy.Redeploy(ctx, cand.ID, io.MultiWriter(r.Log, &out), r.Swap); err != nil {
+	if err := o.deploy.Redeploy(o.guarded(ctx, cand.ID), cand.ID, io.MultiWriter(r.Log, &out), r.Swap); err != nil {
 		// the readiness check gives up after a minute; a replay may take longer
 		cs, rerr := o.tiles.Replicas(ctx, cand)
 		if rerr != nil || !slices.ContainsFunc(cs, func(c docker.Container) bool { return c.State == "running" }) {
@@ -889,7 +889,11 @@ func (o *Orchestrator) runPromoteRestore(ctx context.Context, r *jobs.Run, p pro
 			return o.swapData(ctx, sv, cv)
 		},
 		start: func() error {
-			if err := o.deploy.Redeploy(ctx, src.ID, r.Log, nil); err != nil {
+			// the copy's data is under the row now: an older half written mark is not of it
+			if err := o.wipedRestores(ctx, sv.ID); err != nil {
+				return err
+			}
+			if err := o.deploy.Redeploy(o.guarded(ctx, src.ID), src.ID, r.Log, nil); err != nil {
 				o.downAfterFailedDeploy(ctx, src.ID, err)
 				return err
 			}

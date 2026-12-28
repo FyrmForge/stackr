@@ -605,7 +605,7 @@ func (o *Orchestrator) mayHandOver(ctx context.Context, t store.Tile, old Instan
 	if cs, err := o.tiles.Replicas(ctx, t); err != nil || !slices.ContainsFunc(cs, func(c docker.Container) bool { return c.State == "running" }) {
 		return errs.Conflictf("The primary is not running. If it is down, promote a standby instead.")
 	}
-	if j, ok, err := o.jobRows.Last(ctx, t.ID); err != nil || (ok && j.ID != ownJob && job.Live(j.State)) {
+	if busy, err := o.liveJob(ctx, t, ownJob); err != nil || busy {
 		return errs.Conflictf("%s has a job running. Wait for it, then switch over.", t.Slug)
 	}
 	return nil

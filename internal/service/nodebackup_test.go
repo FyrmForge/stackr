@@ -180,3 +180,19 @@ func TestBackupEveryNodeQueuesOnePerOnlineNode(t *testing.T) {
 		t.Errorf("offline node = %v, want node down", err)
 	}
 }
+
+// A tile added after the job was queued is outside its locks: that env is
+// refused before anything of it stops.
+func TestNodeBackupRefusesATileItDidNotLock(t *testing.T) {
+	t.Parallel()
+	n := newTwoNodes(t)
+	edgeData(t, n)
+	r := &jobs.Run{Log: io.Discard, Job: store.Job{LockSet: store.StringList{"node:w1"}}}
+	err := n.orch.runNodeBackup(context.Background(), r, nodeJob{NodeID: "w1", By: "u-admin"})
+	if err == nil || !strings.Contains(err.Error(), "changed while this waited") {
+		t.Errorf("err = %v", err)
+	}
+	if sawCall(n.wFake, "Stop(c-pg)") || sawCall(n.wFake, "Stop(c-"+n.edgeT.Slug+")") {
+		t.Errorf("an unlocked tile was stopped: %v", callNames(n.wFake))
+	}
+}

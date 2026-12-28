@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
@@ -26,9 +27,12 @@ import (
 // tile's params for basic-auth refs), plus the admin-made external routes ext,
 // turned into one whole Caddy config.
 func (f *Flow) ProxyConfig(ctx context.Context, in domain.Install, ext []domain.Route) (json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx)
+	routes, blind, err := f.tileRoutes(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(blind) > 0 {
+		domain.MarkStale(ctx)
 	}
 	return domain.Build(domain.CloseUnsealed(in, routes), routes, ext, nil)
 }
@@ -42,24 +46,72 @@ type Placement func(tileID string) (ingressNode, node, vip, privateVIP string)
 
 // ProxyConfigs is ProxyConfig per ingress node: one config for each node in
 // the result, keyed by node id. Configs that built are returned with the
-// error naming the ones that did not.
+// error naming the ones that did not. A node that could not be asked is not an
+// error: the build is marked (domain.MarkStale) so it runs again.
 func (f *Flow) ProxyConfigs(ctx context.Context, in domain.Install, ext []domain.NodeRoute, place Placement) (map[string]json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx)
+	routes, blind, err := f.tileRoutes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if place != nil {
 		for i := range routes {
-			routes[i].IngressNode, routes[i].Node, routes[i].VIP, routes[i].PrivateVIP = place(routes[i].TileID)
+			r := &routes[i]
+			r.IngressNode, r.Node, r.VIP, r.PrivateVIP = place(r.TileID)
+			// A tile nobody could list goes to its VIP, never to a name, and
+			// only when it had a replica: else the proxy answers 503.
+			if blind[r.TileID] && r.VIP != "" && r.PrivateVIP != "" {
+				r.Upstreams = []string{r.VIP}
+			}
 		}
+	}
+	if len(blind) > 0 {
+		domain.MarkStale(ctx)
 	}
 	return domain.BuildAll(domain.CloseUnsealed(in, routes), routes, ext, nil)
 }
 
-func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
+// isUnreachable is whether err says the node could not be asked at all
+// (offline, or the call never got there), never an answer of the node.
+func isUnreachable(err error) bool {
+	var u interface {
+		error
+		NodeUnreachable() bool
+	}
+	return errors.As(err, &u) && u.NodeUnreachable()
+}
+
+// replicas is tile t's containers and the node asked. A node in down (it did
+// not answer earlier in this build) is not asked again.
+func (f *Flow) replicas(ctx context.Context, t store.Tile, down map[string]error) (string, []docker.Container, error) {
+	on, err := f.Tiles.OnNode(ctx, t)
+	if err != nil {
+		return "", nil, err
+	}
+	node, _ := docker.NodeFrom(on)
+	if err := down[node]; err != nil {
+		return node, nil, err
+	}
+	cs, err := f.Tiles.Replicas(ctx, t)
+	if node != "" && isUnreachable(err) {
+		down[node] = err
+	}
+	return node, cs, err
+}
+
+// missedErr is why the last proxy build could not list tile id, nil = it could.
+func (f *Flow) missedErr(id string) error {
+	f.memMu.Lock()
+	defer f.memMu.Unlock()
+	return f.missed[id]
+}
+
+// tileRoutes is one route per tile with a domain. blind are the tiles whose
+// node could not be asked that had a replica (true) or not (false) at the last
+// listing; their routes have no upstreams yet.
+func (f *Flow) tileRoutes(ctx context.Context) (_ []domain.TileRoute, blind map[string]bool, _ error) {
 	ds, err := f.Domains.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byTile := map[string][]store.Domain{}
 	var order []string
@@ -71,16 +123,17 @@ func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
 	}
 	server, err := f.Settings.Defaults(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ctx = f.FwdCtx(ctx) // one lookup per forward auth host for the whole build
-	orgNames := f.orgNamesOnce()
+	ctx = f.FwdCtx(ctx)        // one lookup per forward auth host for the whole build
+	down := map[string]error{} // nodes that did not answer this build
+	orgNames := f.orgNamesOnce(down)
 	plans := map[string]fwdPlan{}
 	var hosts []string
 	for _, id := range order {
 		p, err := f.fwdPlan(ctx, id, byTile[id], orgNames)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		plans[id] = p
 		hosts = append(hosts, p.lookups()...)
@@ -88,17 +141,32 @@ func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
 	f.FwdPrefetch(ctx, hosts) // the lookups below then come from the memo
 	var routes []domain.TileRoute
 	live := map[string]bool{}
+	blind = map[string]bool{}
+	missed := map[string]error{}
+	had := map[string]bool{} // the memory's keys still in use
 	for _, id := range order {
-		r, err := f.tileRoute(ctx, id, server)
+		r, m, err := f.tileRoute(ctx, id, server, down)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		had[m.key] = true
+		if m.err != nil {
+			blind[id], missed[id] = m.had, m.err
 		}
 		r.Domains = byTile[id]
 		r.Fwd = f.fwdResolve(ctx, plans[id], live)
 		routes = append(routes, r)
 	}
 	f.fwdForget(live)
-	return routes, nil
+	f.memMu.Lock()
+	defer f.memMu.Unlock()
+	f.missed = missed
+	for k := range f.had {
+		if !had[k] {
+			delete(f.had, k)
+		}
+	}
+	return routes, blind, nil
 }
 
 // fwdGrants is tile id with the grants its stack holds; a PR env holds none
@@ -144,13 +212,13 @@ type fwdPlan struct {
 
 // orgNamesOnce is stackOrgNames kept for one build: a stack's names are
 // listed once, and only when a forward auth URL names a host.
-func (f *Flow) orgNamesOnce() func(ctx context.Context, stackID string) ([]string, error) {
+func (f *Flow) orgNamesOnce(down map[string]error) func(ctx context.Context, stackID string) ([]string, error) {
 	got := map[string][]string{}
 	return func(ctx context.Context, stackID string) ([]string, error) {
 		if ns, ok := got[stackID]; ok {
 			return ns, nil
 		}
-		ns, err := f.stackOrgNames(ctx, stackID)
+		ns, err := f.namesOf(ctx, stackID, down)
 		if err == nil {
 			got[stackID] = ns
 		}
@@ -272,28 +340,38 @@ func (f *Flow) fwdResolve(ctx context.Context, p fwdPlan, live map[string]bool) 
 	return out
 }
 
-func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Settings) (domain.TileRoute, error) {
+// memory is what tileRoute knows of a tile's listing: its key, and when the
+// node could not be asked, why and whether the last listing had a replica.
+type memory struct {
+	key string
+	err error
+	had bool
+}
+
+func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Settings, down map[string]error) (domain.TileRoute, memory, error) {
 	r := domain.TileRoute{TileID: id}
+	var m memory
 	t, err := f.Tiles.Get(ctx, id)
 	if err != nil {
-		return r, err
+		return r, m, err
 	}
 	e, err := f.Envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
-		return r, err
+		return r, m, err
 	}
 	st, err := f.Stacks.Get(ctx, t.StackID)
 	if err != nil {
-		return r, err
+		return r, m, err
 	}
 	o, err := f.Orgs.Get(ctx, st.OrgID)
 	if err != nil {
-		return r, err
+		return r, m, err
 	}
-	cs, err := f.Tiles.Replicas(ctx, t)
-	if err != nil {
-		return r, err
+	node, cs, err := f.replicas(ctx, t, down)
+	if err != nil && !isUnreachable(err) {
+		return r, m, err
 	}
+	m.key, m.err = id+" "+node, err
 	for _, c := range cs {
 		if c.State != "running" {
 			continue
@@ -306,6 +384,16 @@ func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Setting
 			r.Upstreams = append(r.Upstreams, up)
 		}
 	}
+	f.memMu.Lock()
+	if m.err != nil {
+		m.had = f.had[m.key]
+	} else {
+		if f.had == nil {
+			f.had = map[string]bool{}
+		}
+		f.had[m.key] = len(r.Upstreams) > 0
+	}
+	f.memMu.Unlock()
 	r.HealthPath = t.HealthHTTPPath
 	r.HealthStatus, r.HealthIntervalS = t.HealthHTTPStatus, t.HealthHTTPIntervalS
 	r.HealthTimeoutS, r.HealthRetries = t.HealthHTTPTimeoutS, t.HealthHTTPRetries
@@ -313,7 +401,7 @@ func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Setting
 	for _, blob := range []string{o.Settings, st.Settings, e.Settings} {
 		s, err := settings.Parse(blob)
 		if err != nil {
-			return r, err
+			return r, m, err
 		}
 		levels = append(levels, s)
 	}
@@ -325,13 +413,13 @@ func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Setting
 	// elsewhere, under the strict InDomain rule.
 	snap, err := f.ParamSnapshot(ctx, e, st, true)
 	if err != nil {
-		return r, err
+		return r, m, err
 	}
 	rr := params.NewResolver(snap)
 	r.Expand = func(s string) (string, error) { return rr.Expand(params.InGate, s) }
 	// An allow list is public: the same snapshot, but the resolver refuses secrets.
 	r.ExpandList = func(s string) (string, error) { return rr.Expand(params.InAllowList, s) }
-	return r, nil
+	return r, m, nil
 }
 
 // GateInfo is a domain's gate as the panel shows it: User as written (a ref
@@ -605,6 +693,11 @@ func (f *Flow) OrgReplicaNames(ctx context.Context, tileID string) ([]string, er
 // one of its containers is still accepted. No other org's tile can match it:
 // the id part is that tile's own, and the rest must be exactly 6 hex.
 func (f *Flow) stackOrgNames(ctx context.Context, stackID string) ([]string, error) {
+	return f.namesOf(ctx, stackID, map[string]error{})
+}
+
+// namesOf is stackOrgNames sharing one build's nodes that did not answer.
+func (f *Flow) namesOf(ctx context.Context, stackID string, down map[string]error) ([]string, error) {
 	st, err := f.Stacks.Get(ctx, stackID)
 	if err != nil {
 		return nil, err
@@ -620,7 +713,7 @@ func (f *Flow) stackOrgNames(ctx context.Context, stackID string) ([]string, err
 			return nil, err
 		}
 		for _, x := range tiles {
-			cs, err := f.Tiles.Replicas(ctx, x)
+			_, cs, err := f.replicas(ctx, x, down)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

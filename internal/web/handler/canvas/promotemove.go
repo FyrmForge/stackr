@@ -3,6 +3,7 @@ package canvas
 import (
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
@@ -64,7 +65,7 @@ func (h *handler) reviewMoveAndPromote(c *echo.Context, cd card, f *comp.DrawerV
 		return err
 	}
 	move.From, move.To, move.Destination = plan.Move.FromPlacement, plan.Move.ToPlacement, plan.Move.DestinationLabel
-	move.Volumes = plan.Move.Volumes
+	move.Volumes, move.Stays = plan.Move.Volumes, strings.Join(plan.Move.Stays, ", ")
 	for _, host := range plan.Move.DNS.Hand {
 		move.ManualDNS = append(move.ManualDNS, host.Host)
 	}

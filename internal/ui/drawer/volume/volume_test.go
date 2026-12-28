@@ -129,3 +129,21 @@ func TestBackupsFacts(t *testing.T) {
 		t.Errorf("a viewer sees Add a schedule\n%s", got)
 	}
 }
+
+// A restore's answer is the whole drawer, so the restore button must not
+// inherit the History poll's hx-select, and each run shows its short id.
+func TestHistoryRestoreAnswersTheDrawerAndShowsRunID(t *testing.T) {
+	b := BackupsView{ID: "v1", Name: "pgdata", Base: "/v", Runs: []Run{
+		{ID: "c74fe594-1111-2222-3333-444444444444", Status: "done", Trigger: "manual", Restorable: true},
+	}}
+	var sb strings.Builder
+	if err := Backups(b).Render(context.Background(), &sb); err != nil {
+		t.Fatal(err)
+	}
+	got := sb.String()
+	for _, w := range []string{`hx-select="#drawer-view"`, `title="c74fe594-1111-2222-3333-444444444444"`, ">c74fe594<"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("no %q in\n%s", w, got)
+		}
+	}
+}

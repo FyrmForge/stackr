@@ -240,7 +240,7 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 		return err
 	}
 	ctx = docker.WithNode(withBackupMove(ctx, m.ID), p.To)
-	ctx = withRanFirst(ctx, r.Job.CreatedAt)
+	ctx = jobCtx(ctx, r.Job)
 	ctx = promote.WithFixedRelease(ctx)
 	ctx = promote.WithMovedStoppedReplicas(ctx, p.StoppedReplicas)
 	ctx = promote.WithRolloutJournal(ctx, o.movePromotionJournal(m, state))

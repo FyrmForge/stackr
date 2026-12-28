@@ -522,6 +522,8 @@ func TestLateDockerDownKeepsExitsAndFence(t *testing.T) {
 	r := &meshRunner{}
 	s, _ := lateServer(t, State{Chains: vipScript, Jumps: "*filter\n-I INPUT 1 -j STACKR-IN\nCOMMIT\n"}, r)
 	s.cfg.Mesh = MeshConfig{WG: &wgapply.Recorder{}, Pinger: &pingFake{}, LadderEvery: time.Hour, FailoverEvery: time.Hour}
+	spy := &holdSpy{Runner: r}
+	s.cfg.Runner = spy
 	spec := meshSpec()
 	spec.NoUplink = []string{"10.213.1.0/24"}
 	b, _ := json.Marshal(spec)
@@ -529,8 +531,11 @@ func TestLateDockerDownKeepsExitsAndFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.replayState(context.Background())
+	if fence := fenceScript(spy); !strings.Contains(fence, "-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP") {
+		t.Errorf("fence block empty or missing:\n%s", fence)
+	}
 	nat := "-I STACKR-NAT 1 -o " + exits.Iface("nx")
-	for _, want := range []string{nat, "-A STACKR-FENCE -s 10.213.1.0/24 -o eth0 -j DROP", "-I INPUT 1 -j STACKR-IN"} {
+	for _, want := range []string{nat, "-I DOCKER-USER 1 -j STACKR-FENCE", "-I INPUT 1 -j STACKR-IN"} {
 		if r.count(want) == 0 {
 			t.Errorf("not applied at once: %q", want)
 		}

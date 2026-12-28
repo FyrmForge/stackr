@@ -348,6 +348,7 @@ func moveProgressView(name string, st service.PlacementMoveStatus) *ui.MoveProgr
 	v := &ui.MoveProgressView{
 		Placement: name, State: st.State, From: st.From, To: st.To, Error: st.Error,
 		Done: st.Done, All: st.All, Back: plBase,
+		Restored: st.Restore && st.State == "done",
 	}
 	switch st.State {
 	case "running":

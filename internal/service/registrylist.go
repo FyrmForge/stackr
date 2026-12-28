@@ -171,17 +171,19 @@ type RegistryCleanState struct {
 
 // RegistryOverview sums the registry per org and adds the last cleanup.
 func (o *Orchestrator) RegistryOverview(ctx context.Context) (RegistryOverview, error) {
+	var v RegistryOverview
+	// Set first: a registry that does not answer still shows its last cleanup.
+	if c, ok := o.LastRegistryClean(ctx); ok {
+		v.Last = &RegistryCleanState{At: c.At, Deleted: c.Deleted, Freed: c.Freed, Errors: c.Errors}
+	}
 	us, err := o.regs.Usage(ctx)
 	if err != nil {
-		return RegistryOverview{}, err
+		return v, err
 	}
-	v := RegistryOverview{Orgs: us}
+	v.Orgs = us
 	for _, u := range us {
 		v.Versions += u.Versions
 		v.Bytes += u.Bytes
-	}
-	if c, ok := o.LastRegistryClean(); ok {
-		v.Last = &RegistryCleanState{At: c.At, Deleted: c.Deleted, Freed: c.Freed, Errors: c.Errors}
 	}
 	return v, nil
 }

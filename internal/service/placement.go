@@ -1379,6 +1379,17 @@ func (o *Orchestrator) SetExits(ctx context.Context, by *Principal, kind, id str
 		}
 		ids = append(ids, p.ID)
 	}
+	if kind == ScopeTile { // the mesh and the start gate never read a tile's ladder: only what is stored may stay or go
+		cur, err := o.store.ExitLadders.List(ctx, kind, id)
+		if err != nil {
+			return err
+		}
+		for _, want := range ids {
+			if !slices.ContainsFunc(cur, func(r store.ExitRung) bool { return r.TargetID == want }) {
+				return errs.Invalidf("exits", "An app cannot have its own exit yet. Set the exit on its environment.")
+			}
+		}
+	}
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := tx.ExitLadders.Set(ctx, kind, id, ids); err != nil {
 			return err

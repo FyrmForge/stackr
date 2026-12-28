@@ -267,8 +267,9 @@ func TestIngressAndExits(t *testing.T) {
 }
 
 // Remove needs an empty worker with no placement on it and cleans up after
-// it; forget writes a worker off, prunes its placements' rungs and leaves its
-// envs lost, to come back through their placement.
+// it; forget writes a worker off, keeps the exit rungs naming its placements
+// (no exit left is no internet) and leaves its envs lost, to come back through
+// their placement.
 func TestRemoveForgetLost(t *testing.T) {
 	ctx := context.Background()
 	n := newTwoNodes(t)
@@ -288,8 +289,11 @@ func TestRemoveForgetLost(t *testing.T) {
 		t.Fatalf("remove under a placement = %v", err)
 	}
 	forgetNow(t, n, "tmp")
-	if rungs, _ := n.st.ExitLadders.List(ctx, "env", n.dev.ID); len(rungs) != 0 {
-		t.Errorf("exit rungs left: %v", rungs)
+	if rungs, _ := n.st.ExitLadders.List(ctx, "env", n.dev.ID); len(rungs) != 1 || rungs[0].TargetID != tmp.ID {
+		t.Errorf("exit rungs after the forget = %v, want the one on tmp kept", rungs)
+	}
+	if l, own := exitOf(t, n.st, n.dev.ID); own || len(l) != 0 {
+		t.Errorf("env with its exit forgotten: ladder %v own %v, want no internet", l, own)
 	}
 	if p, err := n.st.Placements.Get(ctx, tmp.ID); err != nil || p.NodeID != "tmp" {
 		t.Errorf("the placement of a forgotten node = %+v, %v", p, err)

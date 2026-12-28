@@ -43,6 +43,7 @@ type ReviewView struct {
 type ReviewMove struct {
 	From, To, Destination string
 	Volumes, ManualDNS, ManagedDNS []string
+	Stays string // kept volumes that stay on From; "" = none
 	DNSChoice, DNSReview string
 	Progress, Stream, Refresh string
 	Result string
@@ -80,6 +81,9 @@ templ reviewMove(v ReviewMove) {
 				</ul>
 			} else {
 				<p>There are no volumes to transfer.</p>
+			}
+			if v.Stays != "" {
+				<p>Kept volumes stay on { v.From }: { v.Stays }.</p>
 			}
 			if len(v.ManualDNS) > 0 {
 				<p>Manual DNS updates for { strings.Join(v.ManualDNS, ", ") }.</p>

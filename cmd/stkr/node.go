@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -678,8 +680,22 @@ func (a *app) nodeBackups() *cobra.Command {
 		})
 }
 
+// forgetPlan reads the forget preview of a node; nil when the server is too
+// old to have the route.
+func (a *app) forgetPlan(id string) (map[string]any, error) {
+	v, err := a.call(GET, "/admin/nodes/"+url.PathEscape(id)+"/forget-plan", nil)
+	var e *apiErr
+	if errors.As(err, &e) && e.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return asMap(v), nil
+}
+
 func (a *app) nodeForget() *cobra.Command {
-	return leaf("forget <name>", "admin.node-forget", "Write off a dead worker for good (server admin)", exact(1),
+	return leaf("forget <name>", "admin.node-forget,admin.node-forget-plan", "Write off a dead worker for good (server admin)", exact(1),
 		func(_ *cobra.Command, args []string) error {
 			name := args[0]
 			n, err := a.node(name)
@@ -709,6 +725,20 @@ func (a *app) nodeForget() *cobra.Command {
 					vols[0] = "volumes " + vols[0]
 				}
 				fmt.Fprintf(&b, "\n  %s  %s", cell(m["path"]), strings.Join(vols, ", "))
+			}
+			fx, err := a.forgetPlan(cell(n["id"]))
+			if err != nil {
+				return err
+			}
+			if fx != nil {
+				if ps := strs(fx["no_internet"]); len(ps) > 0 {
+					b.WriteString("\nThese apps lose their internet: " + strings.Join(ps, ", ") + ".")
+				}
+				if asMap(fx)["default_exit"] == true {
+					b.WriteString("\nApps on the default exit have no internet until you pick another.")
+				}
+			} else {
+				b.WriteString("\nThis server is too old to say which apps lose their internet.")
 			}
 			b.WriteString("\nForgetting removes " + name + " from the cluster for good: its certificate is revoked, its tunnel removed, its address range retired. If it still answers, its containers, networks and tunnel come off the box first; volumes stay.")
 			if err := a.confirm(b.String()); err != nil {

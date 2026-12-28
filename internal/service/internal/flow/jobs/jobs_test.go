@@ -475,6 +475,34 @@ func TestRestartRecovery(t *testing.T) {
 	}
 }
 
+// A restore cut by a restart says its volume may be half written; other
+// kinds keep the generic reason.
+func TestRestartReasonByKind(t *testing.T) {
+	r, l := setup(t, nil, jobs.Options{})
+	var ids []string
+	for _, kind := range []string{store.JobKindRestore, "a"} {
+		j, err := l.Create(ctx, kind, []string{"t1"}, "{}", nil, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.Start(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, j.ID)
+	}
+	start(t, r)
+	waitState(t, l, ids[0], job.Failed)
+	waitState(t, l, ids[1], job.Failed)
+	got, _ := l.Get(ctx, ids[0])
+	if want := "stackrd restarted during this restore. The volume may be half restored and its apps stopped. Restore again."; got.Error != want {
+		t.Fatalf("restore error = %q", got.Error)
+	}
+	got, _ = l.Get(ctx, ids[1])
+	if want := "stackrd restarted while this job ran; run it again"; got.Error != want {
+		t.Fatalf("other error = %q", got.Error)
+	}
+}
+
 // A running row the restart itself completed (Survived) ends done.
 func TestRestartSurvived(t *testing.T) {
 	r, l := setup(t, nil, jobs.Options{Survived: func(j store.Job) bool { return j.Kind == "upgrade" }})
@@ -589,10 +617,19 @@ func TestEnded(t *testing.T) {
 	started(t, g)
 	close(g.release)
 	waitState(t, l, ran, job.Done)
-	mu.Lock()
-	defer mu.Unlock()
+	has := func(id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ended[id]
+	}
+	for range 200 { // the row says done just before Ended is called
+		if has(ran) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	for _, id := range []string{cancelled, superseded, ran} {
-		if !ended[id] {
+		if !has(id) {
 			t.Errorf("job %s: Ended not called", id)
 		}
 	}

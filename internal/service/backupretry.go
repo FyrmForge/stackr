@@ -294,9 +294,13 @@ func (o *Orchestrator) retryOne(ctx context.Context, key string, k int, now time
 		}
 		lock := "volume:" + s.VolumeID
 		keys = []string{lock}
+		held, err := o.stopLocks(ctx, s.VolumeID, s.Method, s.Mode)
+		if err != nil {
+			return retryBusy // the row stays due
+		}
 		queue = func() error {
 			_, err := o.enqueueExclusive(ctx, kindBackup, backupJob{ScheduleID: s.ID, VolumeID: s.VolumeID, Retry: k, Auto: true},
-				keys, errs.Conflictf("a backup of this volume is already queued"), lock)
+				keys, errs.Conflictf("a backup of this volume is already queued"), append(held, lock)...)
 			return err
 		}
 	} else if rest == "panel" {

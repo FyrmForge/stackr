@@ -101,6 +101,7 @@ type Fake struct {
 	ExecIn        []byte                    // what ExecStream's stdin last carried
 	TTYServer     net.Conn                  // the far end of the last ExecTTY pipe: the "container" side
 	TTYExit       int                       // what ExecTTY's exit answers
+	TTYHang       bool                      // ExecTTY answers only once its ctx ends: a setup that never finishes
 	Resizes       [][2]uint                 // every resize ExecTTY got, cols then rows
 	LogsOut       string
 	StreamOut     []string             // the lines StreamLogs sends
@@ -924,11 +925,15 @@ func (f *Fake) ExecStream(
 
 // ExecTTY is a net.Pipe: the caller gets one end, the test the other in
 // TTYServer. Resizes are recorded.
-func (f *Fake) ExecTTY(_ context.Context, id string, cmd []string) (
+func (f *Fake) ExecTTY(ctx context.Context, id string, cmd []string) (
 	io.ReadWriteCloser, func(cols, rows uint) error, func() (int, error), error,
 ) {
 	if err := f.rec("ExecTTY", append([]string{id}, cmd...)...); err != nil {
 		return nil, nil, nil, err
+	}
+	if f.TTYHang {
+		<-ctx.Done()
+		return nil, nil, nil, ctx.Err()
 	}
 	a, b := net.Pipe()
 	f.mu.Lock()

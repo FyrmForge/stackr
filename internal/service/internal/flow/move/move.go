@@ -120,7 +120,7 @@ func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 		return store.EnvMove{}, err
 	}
 	for _, m := range have {
-		if !ended(m.Phase) {
+		if m.FinishedAt == nil && !ended(m.Phase) {
 			return store.EnvMove{}, errs.Conflictf("a move of this env is already running")
 		}
 	}

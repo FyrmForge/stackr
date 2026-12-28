@@ -50,6 +50,6 @@ templ JobStatusBody(v JobStatusView) {
 		<p class="mt-1 text-xs text-rw-muted">{ v.Note }</p>
 	}
 	if v.Error != "" {
-		<p class="mt-1 text-xs text-rw-danger">{ v.Error }</p>
+		<p class="mt-1 text-xs text-rw-danger break-words">{ v.Error }</p>
 	}
 }

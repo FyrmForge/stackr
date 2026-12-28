@@ -391,8 +391,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 			return t, nil, err
 		}
 	}
+	// Every effect runs: the row is saved, so a failed one must not leave the
+	// rest unapplied.
 	var j *Job
+	var failed []error
 	for _, e := range effects {
+		var err error
 		switch e {
 		case tile.Route:
 			err = o.sync.Sync(ctx)
@@ -403,14 +407,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 		case tile.Rules:
 			o.rerouteVIPsAsync(ctx) // new port sources, no redeploy
 		}
-		if err != nil {
-			return t, j, err
-		}
+		failed = append(failed, err)
 	}
 	if old.Kind == tile.Cron && t.Kind != tile.Cron {
 		o.sched.Reload(ctx) // its entry goes
 	}
-	return t, j, nil
+	return t, j, errors.Join(failed...)
 }
 
 // RenameTile moves name and slug, the tile's auto domains, and every slice
@@ -520,11 +522,17 @@ func (o *Orchestrator) Deploy(ctx context.Context, id string) (Job, error) {
 
 // deployNoted is Deploy with a note the job log opens with.
 func (o *Orchestrator) deployNoted(ctx context.Context, id, note string) (Job, error) {
+	return o.deployAfter(ctx, id, note, nil)
+}
+
+// deployAfter is deployNoted for a deploy queued behind restores: it starts
+// only if each of restores ended done (see restoresRefused).
+func (o *Orchestrator) deployAfter(ctx context.Context, id, note string, restores []string) (Job, error) {
 	if err := o.gateTile(ctx, id, true); err != nil {
 		return Job{}, err
 	}
 	_, cascade := ctx.Value(cascadeKey{}).(bool)
-	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade}, id)
+	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade, Restores: restores}, id)
 }
 
 // RebuildTile queues a build of the commit the env runs, without the build

@@ -23,6 +23,7 @@ import (
 // overview's regions ride along: postgres reads them all (shared among
 // viewers), another engine only its endpoint, slices and last job.
 func (h *handler) InstanceLive(c *echo.Context) error {
+	render.HoldRights(c, "tile.write", "placement.write", "node.manage")
 	s, by := scope(c), middleware.Principal(c)
 	canAdd := can(c, s, "placement.write")
 	envURL := render.EnvURL(c)

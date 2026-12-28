@@ -43,11 +43,11 @@ func (h *handler) registryTab(c *echo.Context, job *comp.JobStatusView) (templ.C
 	o, err := h.orch.RegistryOverview(c.Request().Context())
 	if err != nil {
 		v.Err = err.Error()
-		return ui.Registry(v), nil
-	}
-	v.Total, v.Versions = render.Size(o.Bytes), strconv.Itoa(o.Versions)
-	for _, u := range o.Orgs {
-		v.Orgs = append(v.Orgs, ui.RegistryOrg{Org: u.Org, Versions: strconv.Itoa(u.Versions), Size: render.Size(u.Bytes)})
+	} else {
+		v.Total, v.Versions = render.Size(o.Bytes), strconv.Itoa(o.Versions)
+		for _, u := range o.Orgs {
+			v.Orgs = append(v.Orgs, ui.RegistryOrg{Org: u.Org, Versions: strconv.Itoa(u.Versions), Size: render.Size(u.Bytes)})
+		}
 	}
 	if l := o.Last; l != nil {
 		v.Last, v.LastAt = strconv.Itoa(l.Deleted)+" versions deleted, "+render.Size(l.Freed)+" freed.", l.At

@@ -57,6 +57,7 @@ func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next
 	if err != nil {
 		return err
 	}
+	o.accessChanged(userID)
 	if u, uerr := o.users.Get(ctx, userID); uerr == nil {
 		o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByYouMail(ctx, time.Now()))
 	}
@@ -96,6 +97,7 @@ func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) err
 	if err != nil {
 		return err
 	}
+	o.accessChanged(userID)
 	by, _ := store.ActorFrom(ctx)
 	if by == "" {
 		return nil
@@ -217,6 +219,7 @@ func (o *Orchestrator) RotateKey(ctx context.Context, by *Principal, keyID strin
 	if err != nil {
 		return "", APIKey{}, err
 	}
+	o.accessChanged(by.User.ID)
 	return tok, k, o.fillKeyStacks(ctx, []APIKey{k})
 }
 
@@ -257,7 +260,8 @@ func (o *Orchestrator) RevokeOrgKey(ctx context.Context, by *Principal, orgID, k
 	if a := by.Access; (a.KeyCapped || a.KeyStack != "" || (a.KeyOrg != "" && orgID != a.KeyOrg)) && keyID != by.KeyID {
 		return errs.Refusedf("a limited key can revoke only itself")
 	}
-	return o.store.Tx(ctx, func(tx store.Tx) error {
+	var owner string
+	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		l := user.New(tx.Users, tx.Sessions, tx.APIKeys)
 		k, err := l.KeyOf(ctx, keyID)
 		if err != nil {
@@ -269,11 +273,17 @@ func (o *Orchestrator) RevokeOrgKey(ctx context.Context, by *Principal, orgID, k
 		if err := l.DeleteKey(ctx, keyID); err != nil {
 			return err
 		}
+		owner = k.UserID
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: securitylog.KeyRevoke, ActorID: by.User.ID, KeyID: by.KeyID, TargetKind: "api_key", TargetID: keyID,
 			Detail: "owner=" + k.UserID,
 		})
 	})
+	if err != nil {
+		return err
+	}
+	o.accessChanged(owner)
+	return nil
 }
 
 // RevokeKey deletes one of the caller's keys; a capped or stack key may
@@ -282,7 +292,7 @@ func (o *Orchestrator) RevokeKey(ctx context.Context, by *Principal, keyID strin
 	if (by.Access.KeyCapped || by.Access.KeyStack != "" || by.Access.KeyOrg != "") && keyID != by.KeyID {
 		return errs.Refusedf("a limited key can revoke only itself")
 	}
-	return o.store.Tx(ctx, func(tx store.Tx) error {
+	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).RevokeKey(ctx, by.User.ID, keyID); err != nil {
 			return err
 		}
@@ -290,6 +300,11 @@ func (o *Orchestrator) RevokeKey(ctx context.Context, by *Principal, keyID strin
 			Action: securitylog.KeyRevoke, ActorID: by.User.ID, KeyID: by.KeyID, TargetKind: "api_key", TargetID: keyID,
 		})
 	})
+	if err != nil {
+		return err
+	}
+	o.accessChanged(by.User.ID)
+	return nil
 }
 
 // ---- settings: the one catalogue ----

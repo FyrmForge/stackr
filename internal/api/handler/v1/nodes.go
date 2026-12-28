@@ -131,6 +131,14 @@ func (h *H) ForgetNode() Endpoint {
 	})
 }
 
+// ForgetPlan (server admin) is what forgetting the node would cost: the envs
+// lost with it and the apps that lose their internet.
+func (h *H) ForgetPlan() Endpoint {
+	return Get(func(c *echo.Context) (service.ForgetExits, error) {
+		return h.Orch.ForgetExits(rc(c), c.Param("node"))
+	})
+}
+
 // LostEnvs lists the org's envs whose node was forgotten.
 func (h *H) LostEnvs() Endpoint {
 	return Get(func(c *echo.Context) ([]service.NodeEnvOut, error) {

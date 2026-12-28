@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +22,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -485,15 +489,51 @@ func (o *Orchestrator) memberDiskDown(ctx context.Context, m InstanceMember) boo
 	return err == nil && slices.ContainsFunc(fs, func(f store.DiskFolder) bool { return f.Name == m.Volume })
 }
 
+// meshGate refuses to start a forced env on a node whose rules for it are not
+// known to be set: it would use the node's own line. One sync is tried first.
+func (o *Orchestrator) meshGate(ctx context.Context, e store.Environment, nodeID string) error {
+	// A new env has no subnet until its first deploy makes the network; the
+	// check right before the container start reads the env again by then.
+	if _, ok := envPref(e.Subnet); !ok {
+		return nil
+	}
+	if o.mesh == nil {
+		return nil
+	}
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return errs.Refusedf("The server %s runs on was removed. Move it to another server first.", e.Slug)
+	}
+	if err != nil {
+		return err
+	}
+	forced, err := o.mesh.Forced(ctx, e, n)
+	if err != nil || !forced || o.mesh.Ruled(nodeID, e.Subnet) {
+		return err
+	}
+	if err := o.mesh.Ensure(ctx, nodeID); err != nil {
+		slog.Warn("mesh: ensure at the gate", "node", nodeID, "err", err)
+	}
+	if o.mesh.Ruled(nodeID, e.Subnet) {
+		return nil
+	}
+	return errs.Refusedf("%s must use another server's internet, but its network rules could not be set on %s. Nothing was started. Try again when the server is healthy.", e.Slug, o.nodeName(ctx, nodeID))
+}
+
 // runGateTile is the storage gate for anything that starts the tile's
 // containers (start, restart, a manual run, and a job that was queued before
-// the disk failed): it refuses a tile whose env has data on a failed disk.
-func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
+// the disk failed): it refuses a tile whose env has data on a failed disk,
+// or one that mounts a volume a restore is in the way of. reused is a start
+// or restart of the containers as they are (see restoreGate).
+func (o *Orchestrator) runGateTile(ctx context.Context, tileID string, reused ...bool) error {
 	t, err := o.store.Tiles.Get(ctx, tileID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil // gone: the job's own lookup says so
 	}
 	if err != nil {
+		return err
+	}
+	if err := o.restoreGate(ctx, t.EnvironmentID, t.ID, slices.Contains(reused, true)); err != nil {
 		return err
 	}
 	// an operated primary that failed over runs on its member's node, on the
@@ -520,10 +560,20 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 			if bad {
 				return errs.Refusedf("The disk on %s has failed and this database keeps data on it. Check the disk first.", o.nodeName(ctx, node))
 			}
-			return nil
+			e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
+			if err != nil || node != e.NodeID { // the plan rules an env only on its own node
+				return err
+			}
+			return o.meshGate(ctx, e, node)
 		}
 	}
-	return o.runGateEnv(ctx, t.EnvironmentID)
+	return o.envGate(ctx, t.EnvironmentID)
+}
+
+// guarded is ctx with tileID's gate run right before its container starts,
+// for a job that deploys outside the deploy job.
+func (o *Orchestrator) guarded(ctx context.Context, tileID string) context.Context {
+	return startguard.With(ctx, func() error { return o.runGateTile(ctx, tileID) })
 }
 
 // gatedSwap is a job's swap marker with the storage gate in front of it: the
@@ -541,7 +591,143 @@ func gatedSwap(swap func() error, gate func() error) func() error {
 	}
 }
 
+// runGateEnv is runGateTile for every tile of the env at once.
 func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
+	if err := o.restoreGate(ctx, envID, "", false); err != nil {
+		return err
+	}
+	return o.envGate(ctx, envID)
+}
+
+// restoreGate refuses to start tileID ("" = any tile of the env) on a volume
+// restoreRefusal refuses. Only env volumes: a tile mounts no other kind.
+// reused is a start or restart: it runs the container as it is, with the
+// mounts it has, so the containers are asked too.
+func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, reused bool) error {
+	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
+	if err != nil {
+		return err
+	}
+	for _, v := range vs {
+		refusal := o.restoreRefusal(ctx, v)
+		if refusal == nil {
+			continue
+		}
+		if !errors.Is(refusal, errs.ErrRefused) {
+			return refusal
+		}
+		ts, err := o.holderRows(ctx, v)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue // its instance is gone
+		}
+		if err != nil {
+			return err
+		}
+		if reused { // unreadable: the rows' answer stands
+			if hs, err := o.restoreHolders(ctx, v, nil, true); err != nil {
+				slog.Warn("restore: could not read who holds the volume", "volume", v.Slug, "err", err)
+			} else {
+				ts = hs
+			}
+		}
+		if v.InstanceID != nil { // its apps mount nothing and need the data
+			cs, err := o.consumers(ctx, v)
+			if err != nil {
+				return err
+			}
+			ts = append(ts, cs...)
+		}
+		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
+			return refusal
+		}
+	}
+	return o.notStarted(ctx, envID, tileID, reused)
+}
+
+// notStarted refuses a job that would start a tile whose deploy ended without
+// its restores done, until it was deployed since. A reused container is let be.
+func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reused bool) error {
+	rf := ranFirstOf(ctx)
+	if rf == nil || rf.since.IsZero() || reused {
+		return nil
+	}
+	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
+	for _, t := range ts {
+		var js []store.Job
+		for _, k := range []jobs.Kind{kindDeploy, kindPromote, kindEnvSync} { // by kind: cron runs must not push it out
+			ks, kerr := o.store.Jobs.ListTouching(ctx, []string{t.ID}, string(k), 100)
+			js, err = append(js, ks...), errors.Join(err, kerr)
+		}
+		slices.SortFunc(js, func(a, b store.Job) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		for _, j := range js {
+			if j.State == job.Done {
+				break
+			}
+			var p tileJob
+			_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has restores
+			if j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
+				continue
+			}
+			// another tile's waiting deploy may be what loads our data: only a restore that ended badly counts
+			if tileID != "" && t.ID != tileID && !job.Terminal(j.State) {
+				var lookup error // unread is not fine: refuse this run
+				p.Restores = slices.DeleteFunc(p.Restores, func(id string) bool {
+					r, err := o.jobs.Get(ctx, id)
+					lookup = cmp.Or(lookup, err)
+					return r.State != job.Failed && r.State != job.Cancelled
+				})
+				if lookup != nil {
+					return lookup
+				}
+			}
+			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || o.share(ctx, envID, vols, tileID, t.ID)) {
+				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
+			}
+		}
+	}
+	return err
+}
+
+// share says a and b both use one of the env's volumes in slugs; a failed read says yes.
+func (o *Orchestrator) share(ctx context.Context, envID string, slugs []string, a, b string) bool {
+	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
+	vs = slices.DeleteFunc(vs, func(v store.Volume) bool { return !slices.Contains(slugs, v.Slug) })
+	for _, v := range vs {
+		ts, herr := o.holderRows(ctx, v)
+		cs, cerr := o.consumers(ctx, v)
+		if ids := tileIDs(append(ts, cs...)); slices.Contains(ids, a) && slices.Contains(ids, b) {
+			return true
+		}
+		err = errors.Join(err, herr, cerr)
+	}
+	return err != nil
+}
+
+// restoreRefusal: a restore of v is running, or one left it half written and
+// the calling job is not a person's, queued after that. Outside a job (the
+// verb's own check, a change that puts good data in place) only a running
+// one refuses.
+func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
+	js, err := o.jobRows.Restores(ctx, v.ID)
+	if err != nil || len(js) == 0 {
+		return err
+	}
+	if js[0].State == job.Running {
+		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
+	}
+	rf, at := ranFirstOf(ctx), js[0].FinishedAt
+	switch {
+	case rf == nil || rf.since.IsZero():
+		return nil
+	case at != nil && !at.Before(rf.since):
+		return errs.Refusedf("A restore left the data of %s incomplete after this was queued. Check it, then start again.", v.Slug)
+	case !rf.person:
+		return errs.Refusedf("The data of %s is incomplete, so nothing starts it on its own. Restore it again, or deploy it yourself.", v.Slug)
+	}
+	return nil
+}
+
+func (o *Orchestrator) envGate(ctx context.Context, envID string) error {
 	if err := o.guardBackupMove(ctx, envID); err != nil {
 		return err
 	}
@@ -554,6 +740,9 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 	}
 	if e.NodeID == "" {
 		return nil
+	}
+	if err := o.meshGate(ctx, e, e.NodeID); err != nil {
+		return err
 	}
 	return o.failedDiskGate(ctx, e)
 }

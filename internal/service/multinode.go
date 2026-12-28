@@ -47,30 +47,25 @@ func (o *Orchestrator) startMesh(ctlID string) {
 		local.ReplayDisks() // the registry the panel last pushed, before the first poll
 		// A reboot drops the kernel interface; bring it up now so the boot's
 		// node dials do not wait on a mesh that only starts later.
-		if ns, err := o.store.Nodes.List(context.Background()); err == nil && len(ns) >= 2 {
+		// A lone controller with a saved mesh replays too; a failed read is a yes.
+		saved, serr := worker.HasSavedMesh(filepath.Join(o.cfg.DataDir, "keys"))
+		if ns, err := o.store.Nodes.List(context.Background()); err != nil || serr != nil || saved || len(ns) >= 2 {
 			if err := local.ReplayMesh(); err != nil {
 				slog.Warn("mesh: boot replay failed", "err", err)
 			}
 		}
 	}
-	o.mesh = newMeshSvc(o.store, func(id string) (MeshNode, bool) {
-		if id == ctlID {
-			// A single-node install runs no mesh interface.
-			if ns, err := o.store.Nodes.List(context.Background()); local == nil || err != nil || len(ns) < 2 {
-				return nil, false
-			}
-			return localMesh{local}, true
-		}
-		c, err := o.nodeExtras(id)
-		if err != nil {
-			return nil, false
-		}
-		return c, true
-	})
-	o.mesh.wide = o.wideProblem
+	var self MeshNode
+	if local != nil {
+		self = localMesh{local}
+	}
+	stateDir := filepath.Join(o.cfg.DataDir, "keys")
+	o.mesh = newMeshSvc(o.store, o.meshNodes(ctlID, self, stateDir))
+	o.mesh.wide, o.mesh.exitsDead = o.wideProblem, o.exitProblems
 	ctx, cancel := context.WithCancel(context.Background())
 	o.stopMesh, o.meshCtx, o.localWorker = cancel, ctx, local
 	if local != nil {
+		o.mesh.saved = savedMesh(stateDir)
 		o.mesh.ctlID, o.mesh.Panel = ctlID, o.panelURL()
 		if addr, ok := o.registryWGAddr(); ok {
 			o.mesh.Controller = "https://" + addr
@@ -103,6 +98,55 @@ func (o *Orchestrator) startMesh(ctlID string) {
 	}
 }
 
+// exitsAfterRestore puts the exit rules back right after each rebuild of the
+// controller's chains, which empties them: until then a forced env is offline.
+// A worker does the same itself. A failure is left to the 30 s loop.
+func exitsAfterRestore(t *vip.Table, reassert func(context.Context) error) {
+	restore := t.Restore
+	t.Restore = func(ctx context.Context, script string) error {
+		if err := restore(ctx, script); err != nil {
+			return err
+		}
+		if err := reassert(ctx); err != nil {
+			slog.Warn("mesh: controller exit rules", "err", err)
+		}
+		return nil
+	}
+}
+
+// meshNodes is the mesh's way to a node; self is the controller's own, nil =
+// not in the mesh.
+func (o *Orchestrator) meshNodes(ctlID string, self MeshNode, stateDir string) MeshNodes {
+	return func(id string) (MeshNode, bool) {
+		if id == ctlID {
+			if self == nil || !o.controllerMeshed(ctlID, stateDir) {
+				return nil, false
+			}
+			return self, true
+		}
+		c, err := o.nodeExtras(id)
+		if err != nil {
+			return nil, false
+		}
+		return c, true
+	}
+}
+
+// controllerMeshed: the controller takes a mesh spec beside another node,
+// while it has one saved (a reboot blocks what that one names until an apply),
+// or while an env on it needs a ladder. A lone controller with none of these
+// runs no mesh. A failed read is a yes: skipping could leave a block or a leak.
+func (o *Orchestrator) controllerMeshed(ctlID, stateDir string) bool {
+	if ns, err := o.store.Nodes.List(context.Background()); err != nil || len(ns) >= 2 {
+		return true
+	}
+	if saved, err := worker.HasSavedMesh(stateDir); err != nil || saved {
+		return true
+	}
+	spec, _ := o.mesh.Spec(ctlID)
+	return len(spec.Ladders)+len(spec.NoUplink) > 0
+}
+
 // kickMesh asks for a mesh sync soon.
 func (o *Orchestrator) kickMesh() {
 	if o.mesh != nil {
@@ -111,18 +155,15 @@ func (o *Orchestrator) kickMesh() {
 }
 
 // ensureMesh pushes the mesh to the node in ctx before containers start on
-// it, so their traffic never leaves by the wrong uplink. A single-node
-// install has nothing to push. A failure is logged: a node that cannot be
-// reached fails the deploy on its own.
+// it, so their traffic never leaves by the wrong uplink. meshNodes decides
+// whether a lone controller takes a push. A failure is logged here; the gate
+// (meshGate) then refuses a forced env whose rules are not known to be set.
 func (o *Orchestrator) ensureMesh(ctx context.Context) {
 	if o.mesh == nil {
 		return
 	}
 	id, ok := docker.NodeFrom(ctx)
 	if !ok {
-		return
-	}
-	if ns, err := o.store.Nodes.List(ctx); err != nil || len(ns) < 2 {
 		return
 	}
 	if err := o.mesh.Ensure(ctx, id); err != nil {
@@ -396,5 +437,16 @@ func (o *Orchestrator) dailyChores(ctx context.Context) {
 	o.trustedWatch(ctx)
 	if err := o.store.RegistryTokens.DeleteExpiredBefore(ctx, time.Now().UTC().Add(-registryTokenKeep)); err != nil {
 		slog.Warn("registry: prune expired tokens", "err", err)
+	}
+}
+
+// savedMesh reads the controller's saved mesh; nil when it holds nothing.
+func savedMesh(stateDir string) func() *worker.MeshSpec {
+	return func() *worker.MeshSpec {
+		if has, _ := worker.HasSavedMesh(stateDir); !has {
+			return nil
+		}
+		m, _ := worker.SavedMesh(stateDir)
+		return m
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,7 +27,7 @@ type Syncer struct {
 	// BuildAll and PushNode, when both are set, replace Build and Push: one
 	// config per ingress node, each pushed to that node's Caddy.
 	BuildAll func(context.Context) (map[string]json.RawMessage, error)
-	// PushNode caps its own /load; the Syncer adds no per-push timeout.
+	// A lane caps each push at Timeout; an inline push is inside the run's.
 	PushNode func(ctx context.Context, node string, cfg json.RawMessage) error
 	// Soft names nodes that get a lane instead of an inline push: one
 	// ingress worker down must not fail or delay a deploy it does not serve.
@@ -46,11 +47,12 @@ type Syncer struct {
 	want uint64     // requests so far
 	done uint64     // requests covered by a finished run
 	err  error      // that run's error
-	hard bool       // the last run's inline push failed (the controller's own Caddy)
+	hard bool       // Retry is due: an inline push failed, nothing built, or a build used memory
 	runs uint64     // runs started
 
 	nodes  map[string]*lane // every node of the last run
-	ctx    context.Context  // owns lane pushes; created lazily
+	locks  map[string]*pushLock
+	ctx    context.Context // owns lane pushes; created lazily
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // lane goroutines
 }
@@ -73,6 +75,13 @@ type lane struct {
 	dropped bool
 	backoff time.Duration
 	wake    chan struct{}
+}
+
+// pushLock orders one node's pushes across lanes. It is kept while any lane
+// goroutine of the node lives, also one the node no longer lists.
+type pushLock struct {
+	sync.Mutex
+	lanes int // guarded by Syncer.mu
 }
 
 const (
@@ -105,36 +114,40 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), Timeout)
 	defer cancel()
-	pushed, err := s.once(rctx, run)
+	pushed, stale, err := s.once(rctx, run)
 	if s.After != nil && pushed {
 		s.After()
 	}
 	s.mu.Lock()
-	s.done, s.err, s.hard = covers, err, !pushed
+	s.done, s.err, s.hard = covers, err, !pushed || stale
 	s.mu.Unlock()
 	return err
 }
 
 // once is one build and push. A partial build (a row held, a node
 // whose config failed) still pushes what built; its error still returns.
-// pushed is false when an inline push failed (lanes retry themselves and do
-// not count: one worker down must not hold every other record).
-func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) {
+// pushed is false when nothing built or an inline push failed (lanes retry
+// themselves and do not count: one worker down must not hold every other
+// record). stale says the build used memory for a node it could not ask: not
+// a failure of this run, but it is built again.
+func (s *Syncer) once(ctx context.Context, run uint64) (pushed, stale bool, err error) {
+	mark := new(atomic.Bool)
+	ctx = context.WithValue(ctx, staleKey{}, mark)
 	if s.BuildAll == nil || s.PushNode == nil {
 		cfg, err := s.Build(ctx)
 		if cfg == nil && err != nil {
-			err = errors.Join(err, ErrNothingBuilt)
+			return false, mark.Load(), errors.Join(err, ErrNothingBuilt)
 		}
 		if cfg != nil {
 			if perr := s.Push(ctx, cfg); perr != nil {
-				return false, perr
+				return false, mark.Load(), perr
 			}
 		}
-		return true, err
+		return true, mark.Load(), err
 	}
 	cfgs, err := s.BuildAll(ctx)
-	if len(cfgs) == 0 && err != nil {
-		err = errors.Join(err, ErrNothingBuilt)
+	if len(cfgs) == 0 && err != nil { // the lanes keep what they have
+		return false, mark.Load(), errors.Join(err, ErrNothingBuilt)
 	}
 	s.keep(cfgs)
 	errs, pushed := []error{err}, true
@@ -151,7 +164,34 @@ func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) 
 			errs = append(errs, &NodePushError{Node: node, Err: perr})
 		}
 	}
-	return pushed, errors.Join(errs...)
+	return pushed, mark.Load(), errors.Join(errs...)
+}
+
+type staleKey struct{}
+
+// MarkStale says the build running under ctx used memory for a node it could
+// not ask, so the Syncer builds again. Outside a run it does nothing.
+func MarkStale(ctx context.Context) {
+	if m, ok := ctx.Value(staleKey{}).(*atomic.Bool); ok {
+		m.Store(true)
+	}
+}
+
+// Drop throws a node's lane away with the config it holds, so a node that was
+// away never gets an old one. The next run makes a new lane.
+func (s *Syncer) Drop(node string) {
+	s.mu.Lock()
+	l := s.nodes[node]
+	if l != nil {
+		l.dropped, l.has = true, false
+		l.signal()
+		// A new lane in its place: the node stays in Nodes until the next run.
+		s.nodes[node] = &lane{NodeState: l.NodeState, wake: make(chan struct{}, 1)}
+	}
+	s.mu.Unlock()
+	if l != nil {
+		s.changed()
+	}
 }
 
 // keep drops the lanes of nodes the build no longer returns.
@@ -241,14 +281,21 @@ func (s *Syncer) offer(node string, gen uint64, cfg json.RawMessage) {
 	l.backoff = 0
 	l.signal()
 	if !l.running {
-		// ponytail: a node dropped and re-added while its old push is in
-		// flight can briefly push twice at once; a per-node mutex if it matters.
 		l.running = true
 		if s.ctx == nil {
 			s.ctx, s.cancel = context.WithCancel(context.Background())
 		}
+		if s.locks == nil {
+			s.locks = map[string]*pushLock{}
+		}
+		push := s.locks[node]
+		if push == nil {
+			push = new(pushLock)
+			s.locks[node] = push
+		}
+		push.lanes++
 		s.wg.Add(1)
-		go s.runLane(s.ctx, l)
+		go s.runLane(s.ctx, l, push)
 	}
 	s.mu.Unlock()
 	s.changed()
@@ -265,30 +312,46 @@ func (s *Syncer) Wake(node string) {
 	}
 }
 
-func (s *Syncer) runLane(ctx context.Context, l *lane) {
+func (s *Syncer) runLane(ctx context.Context, l *lane, push *pushLock) {
 	defer s.wg.Done()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if push.lanes--; push.lanes == 0 {
+			delete(s.locks, l.Node)
+		}
+	}()
 	var (
 		cfg   json.RawMessage
 		gen   uint64
 		retry bool // the last push failed and nothing newer arrived
 	)
 	for {
+		// The node's push lock is taken before the dropped check, so a lane
+		// replaced while it waited for the lock sees it and pushes nothing.
+		push.Lock()
 		s.mu.Lock()
 		switch {
 		case l.dropped:
 			l.running = false
 			s.mu.Unlock()
+			push.Unlock()
 			return
 		case l.has:
 			cfg, gen, l.has = l.cfg, l.gen, false
 		case !retry:
 			l.running = false
 			s.mu.Unlock()
+			push.Unlock()
 			return
 		}
 		s.mu.Unlock()
 
-		err := s.PushNode(ctx, l.Node, cfg)
+		// Capped: a hung push must not hold the node's lock for ever.
+		pctx, cancel := context.WithTimeout(ctx, Timeout)
+		err := s.PushNode(pctx, l.Node, cfg)
+		cancel()
+		push.Unlock()
 
 		s.mu.Lock()
 		if l.dropped || ctx.Err() != nil {

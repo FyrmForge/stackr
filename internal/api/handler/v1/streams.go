@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -63,7 +66,12 @@ func (h *H) LogStream() Endpoint {
 		if err := echo.QueryParamsBinder(c).Int("tail", &tail).BindError(); err != nil {
 			return err
 		}
-		ctx := context.WithoutCancel(rc(c))
+		g, release, err := stream.Open(c)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx := g.Context()
 		follow := func() (<-chan string, func(), error) {
 			return h.Orch.FollowLogs(ctx, tileID(c), c.QueryParam("container"), tail)
 		}
@@ -72,7 +80,7 @@ func (h *H) LogStream() Endpoint {
 		}
 		lines, stop, err := follow()
 		if err != nil {
-			return err
+			return cmp.Or(g.Refused(), err)
 		}
 		return stream.Lines(c, lines, stop)
 	}).Q("container", "run", "tail")
@@ -95,7 +103,15 @@ func (h *H) Exec() Endpoint {
 		if err := echo.QueryParamsBinder(c).Duration("timeout", &limit).BindError(); err != nil || limit <= 0 || limit > execMax {
 			return errs.Invalidf("timeout", "timeout must be a duration up to %s", execMax)
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(rc(c)), limit)
+		g, release, err := stream.Open(c)
+		if err != nil {
+			return err
+		}
+		defer release()
+		// a body read stuck on stdin is freed too
+		in := http.NewResponseController(c.Response())
+		g.OnCut(func(error) { _ = in.SetReadDeadline(time.Now()) })
+		ctx, cancel := context.WithTimeout(g.Context(), limit)
 		defer cancel()
 		out, wait, err := h.Orch.Terminal(
 			ctx,
@@ -105,17 +121,20 @@ func (h *H) Exec() Endpoint {
 			c.Request().Body,
 		)
 		if err != nil {
-			return err
+			return cmp.Or(g.Refused(), err)
 		}
 		c.Response().Header().Set("Trailer", "X-Exit-Code")
 		_ = stream.Pipe(c, "application/octet-stream", out)
 		code := 0
-		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		timedOut := g.Live() && errors.Is(ctx.Err(), context.DeadlineExceeded)
 		if timedOut {
 			// The status is sent; the message and exit 124 (timeout(1)'s) say why.
 			_, _ = fmt.Fprintf(c.Response(), "\nthe command ran past %g s and was stopped\n", limit.Seconds())
 		}
-		if err := wait(); err != nil {
+		if !g.Live() {
+			// closing the attach does not kill the command: do not wait on it
+			go func() { _ = wait() }()
+		} else if err := wait(); err != nil {
 			code = 1
 			if n, ok := service.ExitCode(err); ok {
 				code = n
@@ -123,6 +142,9 @@ func (h *H) Exec() Endpoint {
 		}
 		if timedOut {
 			code = 124
+		}
+		if !g.Live() {
+			code = 1 // a command cut off never reports success
 		}
 		c.Response().Header().Set("X-Exit-Code", strconv.Itoa(code))
 		return nil
@@ -162,11 +184,25 @@ func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error))
 		if err := echo.QueryParamsBinder(c).Int("port", &port).BindError(); err != nil {
 			return errs.Invalidf("port", "invalid port")
 		}
-		conn, port, err := dial(c, port)
+		g, release, err := stream.Open(c)
 		if err != nil {
 			return err
 		}
+		defer release()
+		// the dial ends with the client or with the access
+		dctx, stop := context.WithCancel(rc(c))
+		defer stop()
+		defer context.AfterFunc(g.Context(), stop)()
+		c.SetRequest(c.Request().WithContext(dctx))
+		conn, port, err := dial(c, port)
+		if err != nil {
+			return cmp.Or(g.Refused(), err)
+		}
 		defer func() { _ = conn.Close() }()
+		g.OnCut(func(error) { g.Go(func() { _ = conn.Close() }) })
+		if err := g.Refused(); err != nil {
+			return err
+		}
 		c.Response().Header().Set(ForwardPortHeader, strconv.Itoa(port))
 		ws, ctx, done, err := stream.Socket(c)
 		if err != nil {
@@ -193,6 +229,9 @@ func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error))
 					_ = conn.Close()
 					return
 				}
+				if !g.Live() {
+					continue // read on: the close handshake is answered here
+				}
 				if typ == websocket.MessageBinary {
 					if _, err := conn.Write(b); err != nil {
 						return
@@ -214,13 +253,29 @@ func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error))
 				}
 			}
 		}()
-		_, _ = io.Copy(websocket.NetConn(ctx, ws, websocket.MessageBinary), conn)
-		_ = ws.Close(websocket.StatusNormalClosure, "") // the tile ended: a clean end, not a dropped line
+		_, _ = io.Copy(websocket.NetConn(ctx, ws, websocket.MessageBinary), liveReader{conn, g})
+		if g.Live() { // else the guard closes it, with its reason
+			_ = ws.Close(websocket.StatusNormalClosure, "") // the tile ended: a clean end, not a dropped line
+		}
 		return nil
 	}).Q("container", "port").Describe(
 		"A websocket upgrade: each socket is one TCP connection to the port in one replica; binary frames are the bytes " +
 			"both ways, a text frame {\"type\":\"eof\"} half-closes the client's side. The port reached comes back in the " +
 			"X-Stackr-Port response header.")
+}
+
+// liveReader hands on nothing read after access ended.
+type liveReader struct {
+	r io.Reader
+	g *stream.Guard
+}
+
+func (l liveReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if !l.g.Live() {
+		return 0, l.g.Cause()
+	}
+	return n, err
 }
 
 // Terminal is an interactive shell in one replica over a websocket
@@ -234,9 +289,20 @@ func (h *H) Terminal() Endpoint {
 		if err := stream.Check(c); err != nil {
 			return err
 		}
-		conn, resize, finish, err := h.Orch.Shell(context.WithoutCancel(rc(c)),
+		g, release, err := stream.Open(c)
+		if err != nil {
+			return err
+		}
+		defer release()
+		conn, resize, end, err := h.Orch.Shell(g.Context(),
 			who(c), tileID(c), c.QueryParam("container"), c.QueryParam("shell"))
 		if err != nil {
+			return cmp.Or(g.Refused(), err)
+		}
+		finish := sync.OnceValue(end)
+		// from the guard itself: both pumps may be stuck
+		g.OnCut(func(error) { g.Go(func() { finish() }) })
+		if err := g.Refused(); err != nil {
 			return err
 		}
 		ws, ctx, done, err := stream.Socket(c)
@@ -252,6 +318,9 @@ func (h *H) Terminal() Endpoint {
 			buf := make([]byte, 32<<10)
 			for {
 				n, err := conn.Read(buf)
+				if !g.Live() {
+					return
+				}
 				if n > 0 && ws.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
 					return
 				}
@@ -266,6 +335,9 @@ func (h *H) Terminal() Endpoint {
 				typ, b, err := ws.Read(ctx)
 				if err != nil {
 					return
+				}
+				if !g.Live() {
+					continue // read on: the close handshake is answered here
 				}
 				if typ == websocket.MessageBinary {
 					if _, err := conn.Write(b); err != nil {
@@ -283,7 +355,11 @@ func (h *H) Terminal() Endpoint {
 			}
 		}()
 		select {
+		case <-g.Context().Done(): // done() waits for the guard's close
 		case <-out: // the shell ended: tell the client how
+			if !g.Live() {
+				return nil
+			}
 			code := finish()
 			msg, _ := json.Marshal(map[string]any{"type": "exit", "code": code})
 			_ = ws.Write(ctx, websocket.MessageText, msg)

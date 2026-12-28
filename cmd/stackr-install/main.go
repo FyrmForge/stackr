@@ -279,6 +279,11 @@ Flags:
 	if err != nil {
 		return err
 	}
+	shownKey, waiting := unsavedShown(newKey, fresh || noPanel)
+	if waiting && !r.dry {
+		r.say("  An unsaved recovery key waits in the panel, Backups.")
+	}
+	newKey = shownKey
 	if err := r.write(filepath.Join(in.DataDir, installspec.File),
 		func() error { return installspec.Save(in) }); err != nil {
 		return err
@@ -675,24 +680,67 @@ func (r runner) masterKey(dataDir string) error {
 	})
 }
 
-// recoveryKey makes the recovery key pair unless the box has one: the
-// public half and generation 1 stay in keys/recovery.pub, the private half
-// is returned to be printed once and kept nowhere.
+// recoveryKey makes the recovery key pair unless the box has one. The private
+// half goes to keys/recovery.pending before the public half and generation 1
+// go to keys/recovery.pub. The pending private half is returned until the
+// panel confirms it (the installer never deletes it), so a cut install runs
+// again with the same key. "" = nothing unsaved. A pending key that does not
+// fit a box that has a public half is not unsaved; the panel ignores it too.
+// A dry run reads nothing.
 func (r runner) recoveryKey(dataDir string) (string, error) {
-	if pub, _, err := installspec.LoadRecovery(dataDir); err != nil || pub != "" {
-		return "", err
-	}
 	if r.dry {
 		return "<made on a real run>", nil
 	}
-	id, err := age.GenerateX25519Identity()
+	pub, _, err := installspec.LoadRecovery(dataDir)
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dataDir, installspec.RecoveryPubFile)
-	return id.String(), r.write(path, func() error {
+	pendingPath := filepath.Join(dataDir, installspec.RecoveryPendingFile)
+	raw, rerr := os.ReadFile(pendingPath)
+	if rerr != nil && !errors.Is(rerr, os.ErrNotExist) && pub == "" {
+		return "", rerr // never overwrite a pending key we could not read
+	}
+	var id *age.X25519Identity
+	if rerr == nil {
+		if p, err := age.ParseX25519Identity(strings.TrimSpace(string(raw))); err == nil {
+			id = p
+		}
+	}
+	if pub != "" {
+		if id == nil || id.Recipient().String() != pub {
+			return "", nil
+		}
+		return id.String(), nil
+	}
+	if id == nil {
+		if id, err = age.GenerateX25519Identity(); err != nil {
+			return "", err
+		}
+		if err := r.write(pendingPath, func() error {
+			return installspec.WriteKeyFile(pendingPath, []byte(id.String()+"\n"))
+		}); err != nil {
+			return "", err
+		}
+	}
+	if err := r.write(filepath.Join(dataDir, installspec.RecoveryPubFile), func() error {
 		return installspec.SaveRecovery(dataDir, id.Recipient().String(), 1)
-	})
+	}); err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
+
+// unsavedShown is what a run prints of an unsaved recovery key: the key on a
+// first install (fresh or no panel yet), else nothing and waiting = true, so
+// the run says the key waits in the panel.
+func unsavedShown(key string, first bool) (shown string, waiting bool) {
+	if key == "" {
+		return "", false
+	}
+	if first {
+		return key, false
+	}
+	return "", true
 }
 
 // Conntrack byte counters feed the tile traffic lanes: on now, and after a

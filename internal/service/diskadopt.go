@@ -876,6 +876,16 @@ func (o *Orchestrator) adoptCommit(ctx context.Context, d store.NodeDisk, n stor
 		if len(dropped) > 0 {
 			_, _ = fmt.Fprintf(r.Log, "folders nothing claims stay on the disk, unused: %s\n", strings.Join(dropped, ", "))
 		}
+		// Kept volumes follow the adopted disk only when they have a folder on
+		// it. disk.Repoint left folder rows for exactly the claimed names.
+		folders, err := tx.DiskFolders.ListByDisk(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		var onDisk []string
+		for _, f := range folders {
+			onDisk = append(onDisk, f.Name)
+		}
 		for _, e := range es {
 			if err := tx.Environments.SetNode(ctx, e.ID, n.ID); err != nil {
 				return err
@@ -890,7 +900,25 @@ func (o *Orchestrator) adoptCommit(ctx context.Context, d store.NodeDisk, n stor
 				return err
 			}
 		}
-		return tx.Volumes.RepointNode(ctx, from, n.ID)
+		if err := tx.Volumes.RepointNode(ctx, from, n.ID); err != nil {
+			return err
+		}
+		// after the repoint, which would otherwise carry these along
+		for _, x := range orph {
+			if slices.Contains(onDisk, x.Name) {
+				continue
+			}
+			x.NodeID = from
+			if err := tx.Volumes.Update(ctx, x); err != nil {
+				return err
+			}
+		}
+		for _, e := range es {
+			if err := tx.Volumes.PinKept(ctx, e.ID, from, onDisk...); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return d, err
 }

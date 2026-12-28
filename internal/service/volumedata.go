@@ -160,9 +160,10 @@ func (o *Orchestrator) WipeVolume(ctx context.Context, id string, stopTiles, bac
 	return o.enqueueExclusive(ctx, kindVolumeWipe, p, lock[:1], errs.Conflictf("%s is already being wiped.", v.Slug), lock...)
 }
 
-// stoppedByOtherJob refuses while a live backup or restore of another volume
-// holds one of the tiles (it locks only its own volume, stops the tile and
-// starts it again by itself, which would be mid-wipe).
+// stoppedByOtherJob refuses a wipe, at the press, while a queued or running
+// pause or stop backup, or a restore, of another volume holds one of the
+// tiles. Stop backups and restores lock the tiles, so a wipe would wait for
+// them anyway; a pause backup does not, and freezes a tile the wipe stops.
 func (o *Orchestrator) stoppedByOtherJob(ctx context.Context, v Volume, mounting []Tile) error {
 	if len(mounting) == 0 {
 		return nil
@@ -263,7 +264,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 		return fmt.Errorf("wiping %s: %w", v.Slug, err)
 	}
 	_, _ = fmt.Fprintln(r.Log, "wiped")
-	return nil
+	return o.wipedRestores(ctx, v.ID)
 }
 
 func (o *Orchestrator) runVolumeDelete(ctx context.Context, r *jobs.Run, p volumeDataJob) error {

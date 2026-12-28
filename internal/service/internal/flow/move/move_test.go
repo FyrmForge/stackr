@@ -359,3 +359,24 @@ func TestMoveSourceTarAndRsyncEnsureTheSourceVolume(t *testing.T) {
 		t.Errorf("source calls %v: the volume is not ensured before the rsync client", methods(live.src))
 	}
 }
+
+// A row closed by the upgrade keeps its phase, so only its finish time says
+// it is over: it must not block a new move or count as unfinished.
+func TestMoveClosedRowDoesNotBlockOrListAsUnfinished(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	old := r.begin(t, false)
+	old.Phase = Starting
+	now := time.Now()
+	old.FinishedAt, old.Error = &now, "closed"
+	if err := r.moves.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	unfinished, err := r.moves.ListUnfinished(ctx)
+	if err != nil || len(unfinished) != 0 {
+		t.Fatalf("closed row listed as unfinished: %+v, %v", unfinished, err)
+	}
+	if _, err := r.f.Begin(ctx, Request{EnvID: "e1", From: "a", To: "b"}); err != nil {
+		t.Fatalf("closed row blocks a new move: %v", err)
+	}
+}

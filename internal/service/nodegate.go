@@ -436,6 +436,12 @@ func (o *Orchestrator) queueScheduled(ctx context.Context, s store.BackupSchedul
 	if skipped, err := o.skipIfDown(ctx, err, kindBackup, p, lock...); skipped || err != nil {
 		return err
 	}
+	// after lock[1], the catch-up's exclusive key
+	held, err := o.stopLocks(ctx, s.VolumeID, s.Method, s.Mode)
+	if err != nil {
+		return err
+	}
+	lock = append(lock, held...)
 	if !catchUp {
 		_, err = o.enqueue(ctx, kindBackup, p, lock...)
 		return err

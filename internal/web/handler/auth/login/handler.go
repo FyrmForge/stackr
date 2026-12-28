@@ -109,7 +109,11 @@ func (h *handler) Submit(c *echo.Context) error {
 func (h *handler) Logout(c *echo.Context) error {
 	sm := h.orch.Sessions()
 	if cookie, err := c.Cookie(sm.CookieName()); err == nil {
-		_ = h.orch.Logout(c.Request().Context(), cookie.Value)
+		if err := h.orch.Logout(c.Request().Context(), cookie.Value); err != nil {
+			logging.FromContext(c.Request().Context()).Error("logout failed", "error", err)
+			hamrmw.SetFlash(c, "Logout failed, try again.", hamrmw.FlashError)
+			return respond.Redirect(c, "/") // the session still stands: keep the cookie
+		}
 	}
 
 	auth.ClearSession(c, sm)

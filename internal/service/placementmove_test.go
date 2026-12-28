@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -52,7 +54,7 @@ func newPMFix(t *testing.T, opts ...Option) *pmFix {
 	ctx := context.Background()
 	var m *meshSvc
 	n := &pmFix{twoNodes: newTwoNodes(t, append([]Option{withSetup(func(o *Orchestrator) {
-		m = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
+		m = newMeshSvc(o.store, fakeMeshNodes())
 		ctlID, err := o.controllerID(context.Background())
 		must(t, err)
 		facts := worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}
@@ -221,8 +223,8 @@ func TestLegacyPlacementMoveFailureNeedsNewReview(t *testing.T) {
 	must(t, n.st.Moves.Update(ctx, m))
 	j, err := n.orch.enqueueMove(ctx, m, n.admin.User.ID, n.admin.KeyID)
 	must(t, err)
-	if j = n.wait(t, j); j.State != job.Failed {
-		t.Fatalf("legacy move job = %s", j.State)
+	if j = n.wait(t, j); j.State != job.Done {
+		t.Fatalf("legacy move job = %s %q", j.State, j.Error)
 	}
 	p, _ := n.st.Placements.GetByName(ctx, "eu")
 	e, _ := n.st.Environments.Get(ctx, n.dev.ID)
@@ -503,5 +505,50 @@ func TestFilePinRequiresReviewedBackupMove(t *testing.T) {
 	must(t, err)
 	if e.NodeID != n.ctl.ID || e.PlacementID != n.eu.ID || og.PlacementID != nil {
 		t.Fatalf("unreviewed file changed the pin: env %+v org pin %v", e, og.PlacementID)
+	}
+}
+
+// The forgotten-node rebuild: when its restore fails, the deploy queued behind
+// it refuses to start the app on the empty volume.
+func TestMovePlacementFailedRestoreKeepsAppDown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	must(t, n.st.ForgottenNodes.Create(ctx, store.ForgottenNode{ID: "gone", Name: "h3", ForgottenAt: time.Now()}))
+	lost := n.placement(t, "lost", "gone")
+	must(t, n.st.Environments.SetNode(ctx, n.edge.ID, "gone"))
+	must(t, n.st.Environments.SetPlacement(ctx, n.edge.ID, lost.ID))
+	must(t, n.st.Volumes.Create(ctx, store.Volume{ID: "v-lost", ScopeKind: "env", ScopeID: n.edge.ID, Slug: "data", Name: "data", CreatedAt: time.Now()}))
+	vid := "v-lost"
+	must(t, n.st.BackupDests.Create(ctx, store.BackupDest{ID: "d", Kind: "s3", Name: "d", Endpoint: "e", Bucket: "b", AccessKey: "a", SecretKey: "s", CreatedAt: time.Now()}))
+	must(t, n.st.BackupRuns.Create(ctx, store.BackupRun{ID: "r1", Kind: "volume", VolumeID: &vid, DestID: "d", Status: backup.Done, ObjectKey: "k.tar.age", CreatedAt: time.Now()}))
+	_, err := n.orch.MovePlacement(ctx, n.admin, "lost", "w1", "lost", false)
+	must(t, err)
+
+	js, err := n.st.Jobs.ListByState(ctx)
+	must(t, err)
+	var rs, ds []store.Job
+	for _, j := range js {
+		switch {
+		case j.Kind == string(kindRestore):
+			rs = append(rs, j)
+		case j.Kind == string(kindDeploy) && slices.Contains(j.LockSet, n.edgeT.ID):
+			ds = append(ds, j)
+		}
+	}
+	if len(rs) != 1 || len(ds) != 1 {
+		t.Fatalf("restores %d, deploys %d; want 1 and 1", len(rs), len(ds))
+	}
+	// the archive is gone when the restore runs
+	rs[0].State = job.Failed
+	must(t, n.st.Jobs.Update(ctx, rs[0]))
+	err = n.orch.handlers()[kindDeploy](ctx, &jobs.Run{Job: ds[0], Log: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "data") {
+		t.Fatalf("deploy behind a failed restore: %v", err)
+	}
+	for _, c := range n.wFake.Calls() {
+		if c.Method == "Create" {
+			t.Fatalf("a container was created: %+v", c)
+		}
 	}
 }
