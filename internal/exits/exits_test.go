@@ -94,10 +94,10 @@ func TestLinkUp(t *testing.T) {
 		"ip addr add 10.251.0.1/30 dev wgx-b",
 		"ip link set wgx-b mtu 1420 up",
 		"ip route replace default dev wgx-b table 1003",
-		"iptables -t nat -I STACKR-NAT 1 -o wgx-b -j ACCEPT",
-		"iptables -t raw -I STACKR-RAW 1 -i wgx-b -d 10.208.1.0/24 -j ACCEPT",
-		"iptables -t filter -I STACKR-XN 1 -i wgx-b -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-		"iptables -t filter -A STACKR-XN -i wgx-b -j DROP",
+		"iptables -w 5 -t nat -I STACKR-NAT 1 -o wgx-b -j ACCEPT",
+		"iptables -w 5 -t raw -I STACKR-RAW 1 -i wgx-b -d 10.208.1.0/24 -j ACCEPT",
+		"iptables -w 5 -t filter -I STACKR-XN 1 -i wgx-b -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+		"iptables -w 5 -t filter -A STACKR-XN -i wgx-b -j DROP",
 	} {
 		has(t, l, w)
 	}
@@ -106,7 +106,7 @@ func TestLinkUp(t *testing.T) {
 	for _, st := range s {
 		if st.Check != nil {
 			n++
-			if st.Check[3] != "-C" {
+			if st.Check[5] != "-C" {
 				t.Errorf("check = %v", st.Check)
 			}
 		}
@@ -188,16 +188,16 @@ func TestServeUp(t *testing.T) {
 	l := joined(s)
 	for _, w := range []string{
 		"wg set wgx-a listen-port 52000 private-key /k peer PA endpoint 10.207.255.2:52000 allowed-ips 10.208.1.0/24,10.251.0.1/32",
-		"iptables -t mangle -A STACKR-XM-wgx-a -i wgx-a -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x5002",
-		"iptables -t mangle -A STACKR-XM-wgx-a -m connmark --mark 0x5002 -j CONNMARK --restore-mark",
-		"iptables -t nat -A STACKR-XT-wgx-a -s 10.208.1.0/24 -o eth0 -j MASQUERADE",
-		"iptables -t filter -A STACKR-XF-wgx-a -o wgx-a -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-		"iptables -t filter -A STACKR-XF-wgx-a -i wgx-a -o eth0 -j ACCEPT",
-		"iptables -t filter -A STACKR-XF-wgx-a -i wgx-a -j DROP",
-		"iptables -t mangle -I PREROUTING 1 -j STACKR-XM-wgx-a",
-		"iptables -t nat -I POSTROUTING 1 -j STACKR-XT-wgx-a",
-		"iptables -t filter -I DOCKER-USER 1 -j STACKR-XF-wgx-a",
-		"iptables -t filter -A INPUT -i wgx-a -j DROP",
+		"iptables -w 5 -t mangle -A STACKR-XM-wgx-a -i wgx-a -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x5002",
+		"iptables -w 5 -t mangle -A STACKR-XM-wgx-a -m connmark --mark 0x5002 -j CONNMARK --restore-mark",
+		"iptables -w 5 -t nat -A STACKR-XT-wgx-a -s 10.208.1.0/24 -o eth0 -j MASQUERADE",
+		"iptables -w 5 -t filter -A STACKR-XF-wgx-a -o wgx-a -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+		"iptables -w 5 -t filter -A STACKR-XF-wgx-a -i wgx-a -o eth0 -j ACCEPT",
+		"iptables -w 5 -t filter -A STACKR-XF-wgx-a -i wgx-a -j DROP",
+		"iptables -w 5 -t mangle -I PREROUTING 1 -j STACKR-XM-wgx-a",
+		"iptables -w 5 -t nat -I POSTROUTING 1 -j STACKR-XT-wgx-a",
+		"iptables -w 5 -t filter -I DOCKER-USER 1 -j STACKR-XF-wgx-a",
+		"iptables -w 5 -t filter -A INPUT -i wgx-a -j DROP",
 		"ip route replace 10.208.1.0/24 dev wgx-a table 1302",
 		"ip rule add pref 20002 fwmark 0x5002 lookup 1302",
 	} {
@@ -207,11 +207,11 @@ func TestServeUp(t *testing.T) {
 	acc := -1
 	drops := map[string]int{}
 	for i, line := range l {
-		if line == "iptables -t filter -A STACKR-XF-wgx-a -i wgx-a -o eth0 -j ACCEPT" {
+		if line == "iptables -w 5 -t filter -A STACKR-XF-wgx-a -i wgx-a -o eth0 -j ACCEPT" {
 			acc = i
 		}
 		for _, r := range Refused {
-			if line == "iptables -t filter -A STACKR-XF-wgx-a -i wgx-a -d "+r+" -j DROP" {
+			if line == "iptables -w 5 -t filter -A STACKR-XF-wgx-a -i wgx-a -d "+r+" -j DROP" {
 				drops[r] = i
 			}
 		}
@@ -232,10 +232,10 @@ func TestServeUp(t *testing.T) {
 	// Chains are flushed before they are refilled.
 	f, a := -1, -1
 	for i, line := range l {
-		if line == "iptables -t mangle -F STACKR-XM-wgx-a" {
+		if line == "iptables -w 5 -t mangle -F STACKR-XM-wgx-a" {
 			f = i
 		}
-		if strings.HasPrefix(line, "iptables -t mangle -A STACKR-XM-wgx-a") && a < 0 {
+		if strings.HasPrefix(line, "iptables -w 5 -t mangle -A STACKR-XM-wgx-a") && a < 0 {
 			a = i
 		}
 	}
@@ -512,7 +512,7 @@ func TestFence(t *testing.T) {
 	} {
 		has(t, l, w)
 	}
-	has(t, joined([]Step{jump}), "iptables -t filter -I DOCKER-USER 1 -j STACKR-FENCE")
+	has(t, joined([]Step{jump}), "iptables -w 5 -t filter -I DOCKER-USER 1 -j STACKR-FENCE")
 	idx := func(line string) int {
 		for i, x := range l {
 			if x == line {
@@ -541,7 +541,7 @@ func TestFence(t *testing.T) {
 	if _, _, err := (Fence{Uplink: "eth0"}).Up(); err == nil {
 		t.Error("no sources accepted")
 	}
-	has(t, joined(f.Down()), "iptables -t filter -X STACKR-FENCE")
+	has(t, joined(f.Down()), "iptables -w 5 -t filter -X STACKR-FENCE")
 }
 
 // PortReplies marks only DNAT replies, the jump is appended, and the two ip
@@ -549,9 +549,9 @@ func TestFence(t *testing.T) {
 func TestPortReplies(t *testing.T) {
 	steps := PortReplies("10.208.0.0/12")
 	want := []string{
-		"iptables -t mangle -N STACKR-REPLY",
-		"iptables -t mangle -A STACKR-REPLY -s 10.208.0.0/12 -m mark --mark 0 -m conntrack --ctstate DNAT --ctdir REPLY -j MARK --set-mark 0x4f00",
-		"iptables -t mangle -A PREROUTING -j STACKR-REPLY",
+		"iptables -w 5 -t mangle -N STACKR-REPLY",
+		"iptables -w 5 -t mangle -A STACKR-REPLY -s 10.208.0.0/12 -m mark --mark 0 -m conntrack --ctstate DNAT --ctdir REPLY -j MARK --set-mark 0x4f00",
+		"iptables -w 5 -t mangle -A PREROUTING -j STACKR-REPLY",
 		"ip rule add pref 9999 fwmark 0x4f00 lookup main",
 	}
 	if got := joined(steps); !reflect.DeepEqual(got, want) {
@@ -564,5 +564,31 @@ func TestPortReplies(t *testing.T) {
 	}
 	if steps[1].Check == nil || steps[2].Check == nil {
 		t.Error("rule or jump has no check, a second run would add it again")
+	}
+}
+
+func TestIptablesStepsWaitForLock(t *testing.T) {
+	var steps []Step
+	up, err := link().Up()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := serve().Up()
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps = append(steps, up...)
+	steps = append(steps, link().Down()...)
+	steps = append(steps, sv...)
+	steps = append(steps, serve().Down()...)
+	steps = append(steps, Subject{Sources: []string{"10.208.1.0/24"}, PrefBase: 10002}.Clear()...)
+	steps = append(steps, Fence{}.Down()...)
+	steps = append(steps, PortReplies("10.208.0.0/16")...)
+	for _, st := range steps {
+		for _, argv := range [][]string{st.Argv, st.Check} {
+			if len(argv) > 0 && argv[0] == "iptables" && (len(argv) < 3 || argv[1] != "-w" || argv[2] != "5") {
+				t.Errorf("no lock wait: %v", argv)
+			}
+		}
 	}
 }

@@ -148,11 +148,11 @@ func TestFilterTable(t *testing.T) {
 
 	// Jumps are asserted at position 1: missing or displaced is re-inserted.
 	want := strings.Join([]string{
-		"iptables -D FORWARD -j STACKR-FWD", "iptables -D FORWARD -j STACKR-FWD",
-		"iptables -t raw -D PREROUTING -j STACKR-RAW", "iptables -t raw -D PREROUTING -j STACKR-RAW", "iptables -t raw -I PREROUTING 1 -j STACKR-RAW",
-		"iptables -t nat -D POSTROUTING -j STACKR-NAT", "iptables -t nat -D POSTROUTING -j STACKR-NAT", "iptables -t nat -I POSTROUTING 1 -j STACKR-NAT",
-		"iptables -D DOCKER-USER -j STACKR-FWD", "iptables -D DOCKER-USER -j STACKR-FWD", "iptables -I DOCKER-USER 1 -j STACKR-FWD",
-		"iptables -D INPUT -j STACKR-IN", "iptables -D INPUT -j STACKR-IN", "iptables -I INPUT 1 -j STACKR-IN",
+		"iptables -w 5 -D FORWARD -j STACKR-FWD", "iptables -w 5 -D FORWARD -j STACKR-FWD",
+		"iptables -w 5 -t raw -D PREROUTING -j STACKR-RAW", "iptables -w 5 -t raw -D PREROUTING -j STACKR-RAW", "iptables -w 5 -t raw -I PREROUTING 1 -j STACKR-RAW",
+		"iptables -w 5 -t nat -D POSTROUTING -j STACKR-NAT", "iptables -w 5 -t nat -D POSTROUTING -j STACKR-NAT", "iptables -w 5 -t nat -I POSTROUTING 1 -j STACKR-NAT",
+		"iptables -w 5 -D DOCKER-USER -j STACKR-FWD", "iptables -w 5 -D DOCKER-USER -j STACKR-FWD", "iptables -w 5 -I DOCKER-USER 1 -j STACKR-FWD",
+		"iptables -w 5 -D INPUT -j STACKR-IN", "iptables -w 5 -D INPUT -j STACKR-IN", "iptables -w 5 -I INPUT 1 -j STACKR-IN",
 	}, "\n")
 	if got := strings.Join(argvs[len(argvs)-14:], "\n"); got != want {
 		t.Fatalf("jumps:\n%s", got)
@@ -234,7 +234,7 @@ func TestFilterJumpFallsBackToForward(t *testing.T) {
 	if err := tb.Rebuild(context.Background(), nil, testBase); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(argvs, "\n"); !strings.Contains(got, "iptables -I FORWARD 1 -j STACKR-FWD") || strings.Contains(got, "DOCKER-USER 1") {
+	if got := strings.Join(argvs, "\n"); !strings.Contains(got, "iptables -w 5 -I FORWARD 1 -j STACKR-FWD") || strings.Contains(got, "DOCKER-USER 1") {
 		t.Fatalf("jumps:\n%s", got)
 	}
 }

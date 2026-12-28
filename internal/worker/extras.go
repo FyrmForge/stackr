@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/bits"
 	"net"
 	"net/http"
@@ -465,7 +466,7 @@ func (s *Server) restore(ctx context.Context, payload []byte) error {
 	if len(payload) == 0 {
 		return nil
 	}
-	out, err := s.cfg.Runner.Run(ctx, payload, "iptables-restore", "--noflush")
+	out, err := s.cfg.Runner.Run(ctx, payload, "iptables-restore", "-w", "5", "--noflush")
 	if err != nil {
 		return fmt.Errorf("iptables-restore: %w: %s", err, out)
 	}
@@ -478,7 +479,7 @@ func (s *Server) restore(ctx context.Context, payload []byte) error {
 // A leading boot hold stays first: the jump goes right under it.
 func (s *Server) jumpsFirst(ctx context.Context, payload string) error {
 	run := func(args ...string) (string, error) {
-		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", args...)
+		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", append([]string{"-w", "5"}, args...)...)
 		return string(out), err
 	}
 	tbl := ""
@@ -563,10 +564,10 @@ func (s *Server) iptables(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	// The payload redeclares chains the exits put rules in.
+	// The payload redeclares chains the exits put rules in. A failed refill is
+	// logged; the upkeep tries again.
 	if err := s.reassert(r.Context()); err != nil {
-		fail(w, 500, err)
-		return
+		slog.Warn("worker: reassert exit rules", "err", err)
 	}
 	w.WriteHeader(204)
 }
@@ -740,7 +741,7 @@ func (s *Server) waitDockerUser(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.DockerUserWait)
 	defer cancel()
 	for {
-		if _, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-n", "-L", "DOCKER-USER"); err == nil {
+		if _, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-n", "-L", "DOCKER-USER"); err == nil {
 			return nil
 		}
 		select {

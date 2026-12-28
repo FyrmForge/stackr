@@ -350,6 +350,8 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 			dirty[v.Iface] = v
 		}
 	}
+	// The env ranges this apply leaves without their own line.
+	fenced := slices.Compact(slices.Sorted(slices.Values(slices.Concat(spec.NoUplink, forcedSources(spec.Ladders)))))
 	// Held until the end of this apply: what it routes anew (all of it on a
 	// first apply) or takes the rules or the link from under, not all of them,
 	// one silent exit would cut every env. The hold leaves out ladders with an
@@ -363,7 +365,10 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		}
 	}
 	for _, l := range prev.Ladders {
-		if _, ok := want[l.Subject.PrefBase]; !ok {
+		_, ok := want[l.Subject.PrefBase]
+		if !ok && slices.ContainsFunc(forcedSources([]LadderSpec{{Subject: l.Subject}}), func(src string) bool {
+			return slices.Contains(fenced, src)
+		}) {
 			hold.Ladders = append(hold.Ladders, l)
 		}
 	}
@@ -374,6 +379,20 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		return fmt.Errorf("hold forced exit traffic: %w", err)
 	}
 	s.mesh.dirty = dirty
+
+	// The block shrinks before anything moves: an env that may use its own line
+	// again is let out now, not after a step that may fail.
+	var was []string
+	if s.mesh.fenceSure {
+		was = s.mesh.fence.Sources
+	}
+	was = slices.Compact(slices.Sorted(slices.Values(slices.Concat(was, prev.NoUplink, forcedSources(prev.Ladders)))))
+	keep := slices.DeleteFunc(slices.Clone(was), func(src string) bool { return !slices.Contains(fenced, src) })
+	if len(keep) < len(was) {
+		if err := s.meshFence(ctx, run, keep); err != nil {
+			return err
+		}
+	}
 
 	// Stop what changed or went and clear its rules before links move.
 	for base, rl := range s.mesh.ladders {
@@ -481,8 +500,7 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 		// them before its new ladder has routed it.
 		_ = exits.Apply(ctx, run, staleRules(prev.Ladders, spec.Ladders))
 	}
-	fenced := slices.Sorted(slices.Values(slices.Concat(spec.NoUplink, forcedSources(spec.Ladders))))
-	if err := s.meshFence(ctx, run, slices.Compact(fenced)); err != nil {
+	if err := s.meshFence(ctx, run, fenced); err != nil {
 		return err
 	}
 	// Last: every exit rule is in, so the boot hold can go.

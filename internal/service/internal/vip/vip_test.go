@@ -49,10 +49,10 @@ func TestTable(t *testing.T) {
 	}
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		argvs = append(argvs, strings.Join(argv, " "))
-		if argv[3] == "-C" && !jumped {
+		if argv[5] == "-C" && !jumped {
 			return context.Canceled // any error: the jump is missing
 		}
-		if argv[3] == "-I" && argv[4] == "OUTPUT" {
+		if argv[5] == "-I" && argv[6] == "OUTPUT" {
 			jumped = true
 		}
 		return nil
@@ -73,12 +73,12 @@ func TestTable(t *testing.T) {
 		t.Fatalf("after remove:\n%s", last)
 	}
 	wantArgv := []string{
-		"iptables -t nat -C PREROUTING -j STACKR-VIP",
-		"iptables -t nat -I PREROUTING -j STACKR-VIP",
-		"iptables -t nat -C OUTPUT -j STACKR-VIP",
-		"iptables -t nat -I OUTPUT -j STACKR-VIP",
-		"iptables -t nat -C PREROUTING -j STACKR-VIP",
-		"iptables -t nat -C OUTPUT -j STACKR-VIP",
+		"iptables -w 5 -t nat -C PREROUTING -j STACKR-VIP",
+		"iptables -w 5 -t nat -I PREROUTING -j STACKR-VIP",
+		"iptables -w 5 -t nat -C OUTPUT -j STACKR-VIP",
+		"iptables -w 5 -t nat -I OUTPUT -j STACKR-VIP",
+		"iptables -w 5 -t nat -C PREROUTING -j STACKR-VIP",
+		"iptables -w 5 -t nat -C OUTPUT -j STACKR-VIP",
 	}
 	if strings.Join(argvs[:6], "\n") != strings.Join(wantArgv, "\n") {
 		t.Fatalf("argv:\n%s", strings.Join(argvs, "\n"))

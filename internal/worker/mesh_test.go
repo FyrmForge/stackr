@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -905,5 +906,109 @@ func TestPortReplyRuleMissing(t *testing.T) {
 	}
 	if !s.mesh.replySure || run.count(replyRule) != 1 {
 		t.Errorf("the upkeep did not put the rule in:\n%s", strings.Join(run.calls, "\n"))
+	}
+}
+
+// newExit is an exit of an env that has no ladder, its link add can fail.
+func newExit(name string) exits.Link {
+	return exits.Link{Iface: exits.Iface(name), Port: 52009, PeerKey: "xk", Endpoint: "10.207.255.2:52009",
+		Addr: "10.251.9.1/30", Table: 1009, Sources: []string{"10.213.5.0/24"}}
+}
+
+// An env that gets its own line is let out of the block before a later step
+// fails, and a refill after that does not put its range back.
+func TestFenceShrinksBeforeFailedApply(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx", "ny"))
+	to := withOwn(forcedSpec("nx", "ny"))
+	to.Links = append(to.Links, newExit("nz"))
+	s.cfg.Runner = failOn{spy, "ip link add " + exits.Iface("nz")}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	s.cfg.Runner = spy
+	if want := []string{"10.213.2.0/24"}; !slices.Equal(s.mesh.fence.Sources, want) {
+		t.Fatalf("block %v, want %v", s.mesh.fence.Sources, want)
+	}
+	if err := s.Reassert(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if script := fenceScript(spy); !strings.Contains(script, "-s 10.213.2.0/24") || strings.Contains(script, "-s 10.213.1.0/24") {
+		t.Fatalf("refill:\n%s", script)
+	}
+}
+
+// Same as TestFenceShrinksBeforeFailedApply, on a fresh process that only has
+// the saved mesh.
+func TestFenceShrinksBeforeFailedApplyFresh(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	first, _, _ := newMeshServer(t, dir, &pingFake{})
+	if err := first.ApplyMesh(ctx, forcedSpec("nx", "ny")); err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := newMeshServer(t, dir, &pingFake{})
+	spy := &holdSpy{Runner: s.cfg.Runner}
+	to := withOwn(forcedSpec("nx", "ny"))
+	to.Links = append(to.Links, newExit("nz"))
+	s.cfg.Runner = failOn{spy, "ip link add " + exits.Iface("nz")}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	if script := fenceScript(spy); !strings.Contains(script, "-s 10.213.2.0/24") || strings.Contains(script, "-s 10.213.1.0/24") {
+		t.Fatalf("block:\n%s", script)
+	}
+}
+
+// An env whose ladder goes away is in neither the block nor the hold when a
+// later step fails.
+func TestGoneLadderLeavesBlockAndHold(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx", "ny"))
+	to := forcedSpec("nx")
+	to.Links = append(to.Links, newExit("nz"))
+	s.cfg.Runner = failOn{spy, "ip link add " + exits.Iface("nz")}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	if want := []string{"10.213.1.0/24"}; !slices.Equal(s.mesh.fence.Sources, want) {
+		t.Fatalf("block %v, want %v", s.mesh.fence.Sources, want)
+	}
+	if spy.held() != "" {
+		t.Fatalf("held %q", spy.held())
+	}
+}
+
+// An env that goes from forced to no uplink stays in the block when a later
+// step fails, and is held while its ladder is gone.
+func TestForcedToNoUplinkStaysBlocked(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	to := forcedSpec("nx")
+	to.Ladders, to.NoUplink = nil, []string{"10.213.1.0/24"}
+	to.Links = append(to.Links, newExit("nz"))
+	s.cfg.Runner = failOn{spy, "ip link add " + exits.Iface("nz")}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	if want := []string{"10.213.1.0/24"}; !slices.Equal(s.mesh.fence.Sources, want) {
+		t.Fatalf("block %v, want %v", s.mesh.fence.Sources, want)
+	}
+	if spy.held() != "10.213.1.0/24" {
+		t.Fatalf("held %q", spy.held())
+	}
+}
+
+// A new forced env is not in the block before its ladder runs.
+func TestNewForcedEnvNotFencedBeforeLadder(t *testing.T) {
+	ctx := context.Background()
+	s, _, spy := applied(t, forcedSpec("nx"))
+	to := forcedSpec("nx", "ny")
+	s.cfg.Runner = failOn{spy, "ip link add " + exits.Iface("ny")}
+	if err := s.ApplyMesh(ctx, to); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	if script := fenceScript(spy); strings.Contains(script, "10.213.2.0/24") {
+		t.Fatalf("block:\n%s", script)
 	}
 }
