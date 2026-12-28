@@ -128,7 +128,7 @@ func TestMeshFailedPlanAppliesSavedSpec(t *testing.T) {
 // spec with an empty ladder for that env. A failing worker push does not keep
 // it from the controller.
 func TestForgetOnlyExitMeshSpec(t *testing.T) {
-	t.Parallel()
+	// not parallel: it swaps hostUninstall
 	n := newTwoNodes(t, withNoMeshNodes())
 	ctx := context.Background()
 	seedNode(t, n, "h4", `["egress"]`, "10.210.0.0/16")

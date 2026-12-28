@@ -32,7 +32,7 @@ import (
 
 // rig is a source instance "pg" archiving into a local destination, with the
 // panel's flows over the real daemon and a store with the rows they read.
-type restoreWorld struct {
+type pitrWorld struct {
 	t       *testing.T
 	d       *docker.Client
 	st      *store.Store
@@ -47,7 +47,7 @@ type restoreWorld struct {
 	volumes []string // docker volumes to remove
 }
 
-func (w *restoreWorld) dk(args ...string) string {
+func (w *pitrWorld) dk(args ...string) string {
 	w.t.Helper()
 	out, err := exec.Command("docker", args...).CombinedOutput()
 	if err != nil {
@@ -57,13 +57,13 @@ func (w *restoreWorld) dk(args ...string) string {
 }
 
 // psql runs q as user in db inside container name, over TCP so passwords count.
-func (w *restoreWorld) psql(name, user, pass, db, q string) (string, error) {
+func (w *pitrWorld) psql(name, user, pass, db, q string) (string, error) {
 	out, err := exec.Command("docker", "exec", name, "env", "PGPASSWORD="+pass, "psql", "-q", "-tA", "-h", "127.0.0.1",
 		"-U", user, "-d", db, "-c", q).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
-func (w *restoreWorld) mustPsql(name, user, pass, db, q string) string {
+func (w *pitrWorld) mustPsql(name, user, pass, db, q string) string {
 	w.t.Helper()
 	out, err := w.psql(name, user, pass, db, q)
 	if err != nil {
@@ -72,7 +72,7 @@ func (w *restoreWorld) mustPsql(name, user, pass, db, q string) string {
 	return out
 }
 
-func (w *restoreWorld) until(what string, limit time.Duration, f func() bool) {
+func (w *pitrWorld) until(what string, limit time.Duration, f func() bool) {
 	w.t.Helper()
 	for end := time.Now().Add(limit); !f(); time.Sleep(time.Second) {
 		if time.Now().After(end) {
@@ -83,7 +83,7 @@ func (w *restoreWorld) until(what string, limit time.Duration, f func() bool) {
 
 // start runs a postgres:17 container for tile t on data (and archive, when
 // archive is not empty, with the instance's archiving command).
-func (w *restoreWorld) start(t store.Tile, data, archive string) string {
+func (w *pitrWorld) start(t store.Tile, data, archive string) string {
 	w.t.Helper()
 	def := mflow.Engines["postgres"].Definition()
 	name := fmt.Sprintf("stkr-it-%s-%d", t.Slug, time.Now().UnixNano())
@@ -103,7 +103,7 @@ func (w *restoreWorld) start(t store.Tile, data, archive string) string {
 	return name
 }
 
-func (w *restoreWorld) tile(slug, kind string, edit func(*store.Tile)) store.Tile {
+func (w *pitrWorld) tile(slug, kind string, edit func(*store.Tile)) store.Tile {
 	w.t.Helper()
 	row := store.Tile{StackID: w.stackID, EnvironmentID: w.env.ID, Name: slug, Kind: kind}
 	if kind == tile.Slice {
@@ -125,7 +125,7 @@ func (w *restoreWorld) tile(slug, kind string, edit func(*store.Tile)) store.Til
 
 // instance gives operated tile t its engine row, with the admin password the
 // container runs under.
-func (w *restoreWorld) instance(t store.Tile, pitrDays int) store.OperatedInstance {
+func (w *pitrWorld) instance(t store.Tile, pitrDays int) store.OperatedInstance {
 	w.t.Helper()
 	ctx := context.Background()
 	m, err := w.eng.Instances.Create(ctx, t.ID, "postgres", "stackr", "")
@@ -139,7 +139,7 @@ func (w *restoreWorld) instance(t store.Tile, pitrDays int) store.OperatedInstan
 	return m
 }
 
-func (w *restoreWorld) volume(slug string, m *store.OperatedInstance) (store.Volume, string) {
+func (w *pitrWorld) volume(slug string, m *store.OperatedInstance) (store.Volume, string) {
 	w.t.Helper()
 	ctx := context.Background()
 	var id *string
@@ -158,7 +158,7 @@ func (w *restoreWorld) volume(slug string, m *store.OperatedInstance) (store.Vol
 	return v, name
 }
 
-func newRestoreWorld(t *testing.T) *restoreWorld {
+func newPITRWorld(t *testing.T) *pitrWorld {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("no docker")
@@ -179,7 +179,7 @@ func newRestoreWorld(t *testing.T) *restoreWorld {
 	}
 	ctx := context.Background()
 	st := storetest.Store(t)
-	w := &restoreWorld{t: t, d: d, st: st}
+	w := &pitrWorld{t: t, d: d, st: st}
 	w.tiles = tile.New(st.Tiles, d, vipStub{})
 	w.vols = volume.New(st.Volumes, d)
 	w.eng = &mflow.Flow{
@@ -225,7 +225,7 @@ func newRestoreWorld(t *testing.T) *restoreWorld {
 // made after the time is back empty, and the archive carries on into the new
 // timeline.
 func TestPITRRestoreAgainstPostgres(t *testing.T) {
-	w := newRestoreWorld(t)
+	w := newPITRWorld(t)
 	ctx := context.Background()
 	def := mflow.Engines["postgres"].Definition()
 	pgTile := w.tile("pg", tile.Operated, nil)
