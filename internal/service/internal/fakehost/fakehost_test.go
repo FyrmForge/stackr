@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +170,50 @@ func TestAssignHonoursIPRange(t *testing.T) {
 	}
 	if ip, err := d.assign(d.st.Networks["env-a"]); err == nil {
 		t.Fatalf("range should be full, got %s", ip)
+	}
+}
+
+// A resume reads from its time: a viewer that has everything up to a time
+// gets nothing printed before it, and the same read without one gets all of it.
+func TestStreamLogsHonoursSince(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := d.Run(ctx, docker.ContainerSpec{Name: "job", Labels: map[string]string{"stackr.role": "run"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(ctx context.Context) []string {
+		lines, stop, err := d.StreamLogs(ctx, id, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		var got []string
+		for l := range lines {
+			got = append(got, l)
+		}
+		return got
+	}
+	all := read(ctx)
+	if len(all) == 0 {
+		t.Fatal("no lines without a since time")
+	}
+	if got := read(docker.WithLogsSince(ctx, time.Now().Add(time.Hour))); len(got) != 0 {
+		t.Errorf("since in the future: got %d lines, want none", len(got))
+	}
+	if got := read(docker.WithLogsSince(ctx, time.Now().Add(-time.Hour))); len(got) != len(all) {
+		t.Errorf("since an hour back: got %d lines, want all %d", len(got), len(all))
+	}
+	// the daemon's since is inclusive: the viewer skips what it already has
+	at, err := time.Parse(time.RFC3339Nano, strings.Fields(all[0])[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(docker.WithLogsSince(ctx, at)); len(got) == 0 || got[0] != all[0] {
+		t.Errorf("since the first line's own time: got %v, want it included", got)
 	}
 }

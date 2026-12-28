@@ -22,6 +22,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -44,8 +45,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	overview := func(c *echo.Context) error { return c.Redirect(http.StatusSeeOther, ui.Href("overview")) }
 	g.GET(b, overview, a.LoginFirst(), a.Require("admin.read"))
 	g.GET(b+"/", overview, a.LoginFirst(), a.Require("admin.read"))
-	g.GET(
-		"/-/jobs/:job/events",
+	stream.GET(
+		g, "/-/jobs/:job/events", wire.Job,
 		func(c *echo.Context) error { return render.JobStream(c, h.orch, "") },
 		a.Require("admin.read"),
 	)
@@ -54,8 +55,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET("/-/jobs/:job", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
-	g.GET(b+"/domains/live", h.domainsLive, a.Require("admin.read"))
-	g.GET(b+"/connectors/live", h.connectorsLive, a.Require("admin.read"))
+	stream.GET(g, b+"/domains/live", wire.Flip, h.domainsLive, a.Require("admin.read"))
+	stream.GET(g, b+"/connectors/live", wire.Flip, h.connectorsLive, a.Require("admin.read"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
 	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
@@ -67,8 +68,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(b+"/users/:user/enable", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "User enabled.", nil, h.orch.EnableUser(c.Request().Context(), c.Param("user"))
 	}), a.Require("user.admin"))
-	g.GET(b+"/problems/events", h.ProblemEvents, a.Require("admin.read"))
-	g.GET(b+"/overview/events", h.OverviewEvents, a.Require("admin.read"))
+	stream.GET(g, b+"/problems/events", wire.Problems, h.ProblemEvents, a.Require("admin.read"))
+	stream.GET(g, b+"/overview/events", wire.Overview, h.OverviewEvents, a.Require("admin.read"))
 	g.POST(b+"/problems/retry", h.problem(h.orch.RetryProblem), a.Require("container.admin"))
 	g.POST(b+"/problems/dismiss", h.problem(func(ctx context.Context, key string) (string, error) {
 		return "Dismissed.", h.orch.DismissProblem(ctx, key)

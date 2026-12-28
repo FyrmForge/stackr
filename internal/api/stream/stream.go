@@ -31,6 +31,9 @@ var PollEvery = 500 * time.Millisecond
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
 func detach(c *echo.Context, g *Guard) (ctx context.Context, gone func() bool) {
+	if s := sinkOf(c); s != nil {
+		g.OnCut(func(cause error) { s.cut(errors.Is(cause, ErrRevoked)) })
+	}
 	req := c.Request().Context()
 	return g.Context(), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() || !g.Live() }
 }
@@ -57,7 +60,10 @@ var (
 // Stop ends every open stream at its next poll. The server calls it on
 // shutdown, which otherwise waits its whole timeout on the browsers
 // holding one open.
-func Stop() { stopOnce.Do(func() { close(stopping) }) }
+func Stop() {
+	stopOnce.Do(func() { close(stopping) })
+	cancelSockets()
+}
 
 func stopped() bool {
 	select {
@@ -78,6 +84,11 @@ func start(c *echo.Context) {
 	h.Set(echo.HeaderCacheControl, "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	c.Response().WriteHeader(http.StatusOK)
+	if s := sinkOf(c); s != nil {
+		kind, _ := KindOf(c)
+		s.open(kind)
+		return
+	}
 	flush(c)
 }
 
@@ -95,6 +106,9 @@ func event(c *echo.Context, name string, v any) error { return eventID(c, name, 
 // eventID is event with an SSE id: line, so a reconnecting client sends it
 // back as Last-Event-ID.
 func eventID(c *echo.Context, name, id string, v any) error {
+	if s := sinkOf(c); s != nil {
+		return s.event(name, id, v)
+	}
 	b, err := json.Marshal(v)
 	if h, ok := v.(HTML); ok {
 		b, err = []byte(dataLines.Replace(string(h))), nil
@@ -116,10 +130,17 @@ func eventID(c *echo.Context, name, id string, v any) error {
 // event shaped like the API's error body (error, status, code), since the
 // 200 is long sent.
 func failed(c *echo.Context, err error) error {
+	if s := sinkOf(c); s != nil {
+		s.fail("stream: failed", "kind", s.kind, "err", err)
+		return nil
+	}
 	return event(c, "error", map[string]any{"error": err.Error(), "status": http.StatusInternalServerError, "code": "internal"})
 }
 
 func ping(c *echo.Context) error {
+	if sinkOf(c) != nil {
+		return nil // the socket has its own
+	}
 	if _, err := io.WriteString(c.Response(), ": ping\n\n"); err != nil {
 		return err
 	}
@@ -170,6 +191,9 @@ func pollAs(
 		return g.Refused()
 	}
 	if err != nil {
+		if ctx.Err() != nil && sinkOf(c) != nil {
+			return nil // the socket let go under the poll
+		}
 		return err // before any byte: the JSON error path still applies
 	}
 	start(c)
@@ -219,6 +243,37 @@ func pollAs(
 // Lines sends each line as a "line" event until the source closes or the
 // client leaves; stop releases the source.
 func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error {
+	return relay(c, lines, stop, func() (func(T) error, func()) {
+		return func(l T) error { return event(c, "line", l) }, nil
+	})
+}
+
+// Line is one rendered log row. ID is what a viewer coming back sends as
+// Last-Event-ID.
+type Line struct {
+	HTML HTML
+	ID   string
+}
+
+// LinesID is Lines for a log view that can resume. reset says first that the
+// view must be emptied. On a socket the rows go in batches that never hold the
+// source back; gap draws the row that stands for n dropped ones.
+func LinesID(c *echo.Context, lines <-chan Line, stop func(), reset bool, gap func(n int) HTML) error {
+	return relay(c, lines, stop, func() (func(Line) error, func()) {
+		if s := sinkOf(c); s != nil {
+			s.buffer(reset, gap)
+			return s.line, s.drain
+		}
+		if reset {
+			_ = event(c, "reset", nil)
+		}
+		return func(l Line) error { return eventID(c, "line", l.ID, l.HTML) }, nil
+	})
+}
+
+// relay is the loop of Lines: begin runs once the stream is open and gives
+// what takes a line and, if any, what runs before "end".
+func relay[T any](c *echo.Context, lines <-chan T, stop func(), begin func() (send func(T) error, finish func())) error {
 	defer stop()
 	if head(c) {
 		start(c)
@@ -232,18 +287,35 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 	_, gone := detach(c, g)
 	start(c)
 	cutWrites(c, g)
+	send, finish := begin()
 	tick := time.NewTicker(Heartbeat)
 	defer tick.Stop()
+	// A cancelled request lets go of the source at once; a deadline does not.
+	// A socket's subscription ends by that alone, not by the process channel.
+	req := c.Request().Context()
+	left, quit := req.Done(), stopping
+	if sinkOf(c) != nil {
+		quit = nil
+	}
 	for {
 		select {
+		case <-left:
+			if errors.Is(req.Err(), context.Canceled) {
+				return nil
+			}
+			left = nil
 		case l, ok := <-lines:
-			if !g.Live() {
+			// cut, or left: then the source closed because of it
+			if g.Context().Err() != nil {
 				return nil
 			}
 			if !ok {
+				if finish != nil {
+					finish()
+				}
 				return event(c, "end", nil)
 			}
-			if event(c, "line", l) != nil {
+			if send(l) != nil {
 				return nil
 			}
 		case <-tick.C:
@@ -252,7 +324,7 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 			}
 		case <-g.Context().Done():
 			return nil
-		case <-stopping:
+		case <-quit:
 			return nil
 		}
 	}
@@ -304,7 +376,8 @@ type Msg struct {
 }
 
 // ErrEnd is what a Watch poll returns to end the stream cleanly: whatever the
-// last poll returned has been sent, nothing is added.
+// last poll returned has been sent, nothing is added. From the first poll it
+// is a 204.
 var ErrEnd = errors.New("stream: end")
 
 // Watch sends what poll returns, each PollEvery, until the client leaves
@@ -345,6 +418,12 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		if gone() {
 			return nil
 		}
+		// Nothing to follow: a 204 stops a bare EventSource. The htmx sse
+		// extension (STACKR_LIVE=sse) opens a new one instead, at most every
+		// 4 s, while the element stays on the page.
+		if errors.Is(err, ErrEnd) {
+			return c.NoContent(http.StatusNoContent)
+		}
 		return err
 	}
 	start(c)
@@ -360,6 +439,11 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 	// bye sends the last word of a stream whose access ended
 	bye := func() error {
 		if last != nil && errors.Is(g.Cause(), ErrRevoked) {
+			if s := sinkOf(c); s != nil {
+				s.lastWord()
+				// no write deadline reaches a socket, and event waits for room
+				defer time.AfterFunc(closeWait, s.cancel).Stop()
+			}
 			for _, m := range last() {
 				if event(c, m.Name, m.Body) != nil {
 					break
@@ -375,7 +459,7 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		}
 		for _, m := range ms {
 			if event(c, m.Name, m.Body) != nil {
-				return nil
+				return bye() // access may have ended while it waited for room
 			}
 			lastWrite = time.Now()
 		}

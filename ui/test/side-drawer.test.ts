@@ -205,3 +205,21 @@ test("a refused save swaps the form back and stays edited; a successful 200 save
   handlers["htmx:afterSwap"]({ detail: { target: {} } }); // a poll keeps it
   assert.equal(el.dirty, true);
 });
+
+// A refresh that finds the app gone (404) must not close a drawer with typed text:
+// it stays open and says so in place; a clean drawer still closes quietly.
+test("a 404 on a dirty drawer keeps it open with the gone note; a clean one closes", () => {
+  const { el, body, isOpen, calls } = drawer({ dirty: true });
+  const made: Record<string, any> = {};
+  g.document = { ...(g.document as object), createElement: () => (made.p = { dataset: {}, setAttribute() {} }) };
+  (body as any).prepend = (n: unknown) => (made.shown = n);
+  const ev = (status: number) => ({ detail: { target: body, xhr: { status, getResponseHeader: () => null } }, preventDefault() {} });
+  handlers["htmx:responseError"](ev(404));
+  assert.deepEqual([isOpen(), calls.closed, el.dirty], [true, 0, true]);
+  assert.equal(made.shown, made.p);
+  assert.equal(made.p.textContent, "This no longer exists.");
+
+  const clean = drawer();
+  handlers["htmx:responseError"](ev(404));
+  assert.equal(clean.isOpen(), false);
+});
