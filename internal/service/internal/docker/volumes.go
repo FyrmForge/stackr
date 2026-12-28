@@ -94,6 +94,9 @@ func (d *Client) InspectVolume(ctx context.Context, name string) (VolumeInfo, er
 
 // ListVolumes returns the volumes carrying all of labels.
 func (d *Client) ListVolumes(ctx context.Context, labels map[string]string) ([]VolumeInfo, error) {
+	if err := d.negotiate(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := d.cli.VolumeList(ctx, volume.ListOptions{Filters: labelFilter(labels)})
 	if err != nil {
 		return nil, err

@@ -589,6 +589,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		// so the route survives the upgrade's stackr-<version> rename.
 		cfg.PanelUpstream = "stackr:8080"
 	}
+	injected := o.docker != nil // WithDocker: a test rig, not the fake host's own simulation
 	if cfg.FakeHost != "" {
 		fh, err := fakehost.New(cfg.FakeHost)
 		if err != nil {
@@ -1358,11 +1359,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err := orch.reconcileShells(ctx); err != nil { // before the panel serves
 		slog.Warn("node shells: boot reconcile skipped", "err", err.Error())
 	}
-	orch.detach(context.Background(), func(c context.Context) { // node shell helpers a dead panel left behind
-		if ctl, err := orch.controllerID(c); err == nil {
-			orch.sweepShells(c, ctl)
-		}
-	})
+	if !injected { // a test writes its Docker fake after New, beside this sweep
+		orch.detach(context.Background(), func(c context.Context) { // node shell helpers a dead panel left behind
+			if ctl, err := orch.controllerID(c); err == nil {
+				orch.sweepShells(c, ctl)
+			}
+		})
+	}
 	orch.detach(context.Background(), orch.sweepBoot) // disk helpers a dead panel left behind
 	// Tracked like the rollover steps: Close waits for it, stopNodes cancels it.
 	orch.startAlerts()

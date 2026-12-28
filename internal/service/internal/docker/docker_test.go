@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/docker/docker/client"
@@ -239,5 +240,38 @@ func TestHardeningFieldsAreNeutral(t *testing.T) {
 		if strings.Contains(string(b), k) {
 			t.Errorf("%s shows in a spec that does not set it: %s", k, b)
 		}
+	}
+}
+
+// Two first calls on a new client must not race on the SDK's API version.
+func TestFirstFilteredListsDoNotRace(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", "1.41") // below the SDK's, so negotiating writes
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_, _ = w.Write([]byte(`[]`))
+		case strings.HasSuffix(r.URL.Path, "/volumes"), strings.HasSuffix(r.URL.Path, "/system/df"):
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	for range 20 {
+		d, err := NewRemote("tcp://"+srv.Listener.Addr().String(), &http.Client{Transport: &http.Transport{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		labels := map[string]string{"a": "b"}
+		wg.Go(func() {
+			if _, err := d.List(context.Background(), labels); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if _, err := d.ListVolumes(context.Background(), labels); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
 	}
 }
