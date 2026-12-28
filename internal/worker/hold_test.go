@@ -412,9 +412,9 @@ func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantHeld(t, run, spy, tc.held)
-			// a failing rule add keeps the hold for the same envs
+			// a failing step keeps the hold for the same envs
 			s, _, spy = applied(t, tc.from)
-			s.cfg.Runner = failOn{spy, "ip rule"}
+			s.cfg.Runner = failOn{failOn{spy, "ip rule"}, "ip link add"} // one case changes only a link
 			if err := s.ApplyMesh(context.Background(), tc.to); err == nil {
 				t.Fatal("apply did not fail")
 			}

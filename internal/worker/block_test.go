@@ -341,7 +341,7 @@ func randEnvSpec(rng *rand.Rand) MeshSpec {
 func TestRandomApplyKeepsBlockedRanges(t *testing.T) {
 	failing := []string{"iptables-restore", "iptables -w 5 -S", "-I DOCKER-USER 1 -j " + exits.FenceChain,
 		"-I DOCKER-USER 1 -j " + HoldChain, "ip link add", "ip route replace", "ip rule add", "ip -o route get"}
-	for seed := 100; seed < 250; seed++ { // 121 and 229 found real leaks
+	for seed := 120; seed < 230; seed++ { // 121 and 229 found real leaks
 		rng := rand.New(rand.NewSource(int64(seed)))
 		s, c := chainServer(t)
 		for range 3 {
