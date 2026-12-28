@@ -597,11 +597,14 @@ func TestWipeVolumeFailureKeepsAppStopped(t *testing.T) {
 	j, err := w.orch.WipeVolume(ctx, v.ID, true, false)
 	must(t, err)
 	got := w.wait(t, j.ID)
-	if got.State != "failed" || !strings.Contains(got.Error, "Not started again: api. The wipe of data failed part way.") {
+	if got.State != "failed" || !strings.Contains(got.Error, "Not started again: api. The wipe of data failed and may have deleted part of it.") {
 		t.Fatalf("job = %s %q, want failed with api left stopped", got.State, got.Error)
 	}
 	if calls := w.callsFrom(0, "Stop", "Start"); !slices.Equal(calls, []string{"Stop c-api"}) {
 		t.Errorf("tiles = %v, want stopped and not started", calls)
+	}
+	if _, l, err := w.orch.PollJob(ctx, j.ID, 0); err != nil || !strings.Contains(string(l.Chunk), "Not started again: api.") {
+		t.Errorf("job log = %q, %v, want the same line", l.Chunk, err)
 	}
 }
 

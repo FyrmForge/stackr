@@ -326,15 +326,17 @@ func (o *Orchestrator) beginPGChange(ctx context.Context, by *Principal, tileID 
 		return
 	}
 	st, have := o.pgupOf(ctx, c.m.ID)
+	if !have || st.Done || !st.Swapped { // one under way too, until its data is swapped in
+		if err = o.refuseHalfWritten(ctx, c.t); err != nil {
+			return
+		}
+	}
 	if have && !st.Done {
 		if st.To != to {
 			err = errs.Conflictf("a change to postgres %d is in progress; wait for it to end", st.To)
 			return
 		}
 		lock, err = o.pgupLocks(ctx, c, st.Cand)
-		return
-	}
-	if err = o.refuseHalfWritten(ctx, c.t); err != nil {
 		return
 	}
 	c.to = to
@@ -626,10 +628,8 @@ func (u *pgupRun) stop(ctx context.Context) error {
 	if err := u.o.runGateTile(ctx, u.t.ID); err != nil {
 		return err
 	}
-	if !u.st.Swapped { // before the stop and the swap
-		if err := u.o.refuseHalfWritten(ctx, u.t); err != nil {
-			return err
-		}
+	if err := u.o.refuseHalfWritten(ctx, u.t); err != nil {
+		return err
 	}
 	if !u.o.tileRunning(ctx, u.t) {
 		return nil

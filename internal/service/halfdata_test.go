@@ -160,6 +160,24 @@ func TestHalfDataUpgradeJobRefusedBeforeAStop(t *testing.T) {
 	}
 }
 
+// A change that stopped before the swap is not picked up again on data a
+// restore left part way.
+func TestHalfDataUnfinishedUpgradeRefused(t *testing.T) {
+	t.Parallel()
+	r := newPGUpRig(t)
+	ctx, err := r.orch.withTileNode(context.Background(), r.pg.ID)
+	must(t, err)
+	u := r.begin(t, 18)
+	u.after = func(string) error { return context.Canceled } // after the stop
+	if err := u.run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	halfRow(t, r.branchRig, u.sv, job.Failed, time.Now())
+	if _, err := r.orch.ChangePGMajor(ctx, roleP(r.org, "member"), r.pg.ID, 18); !errors.Is(err, errs.ErrRefused) {
+		t.Errorf("resume = %v, want a refusal", err)
+	}
+}
+
 // A change that already swapped its data goes on, whatever the data has since.
 func TestHalfDataSwappedUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
