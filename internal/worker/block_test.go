@@ -99,8 +99,11 @@ func dropSources(script, chain string) []string {
 	return out
 }
 
+// in says src is dropped: a chain that holds it counts only with its jump.
 func (c *chainFake) in(src string) bool {
-	return slices.Contains(c.chain[exits.FenceChain], src) || slices.Contains(c.chain[HoldChain], src)
+	return slices.ContainsFunc([]string{exits.FenceChain, HoldChain}, func(ch string) bool {
+		return c.jump[ch] && slices.Contains(c.chain[ch], src)
+	})
 }
 
 // chainServer is a server whose commands go through a chainFake.
@@ -124,8 +127,8 @@ const (
 	rangeC = "10.213.8.0/24"
 )
 
-// a block range is written by the restore before the hold and the links move,
-// and a failed jump keeps the range that is not freed.
+// After an apply that could not put the jump in, C is on the hold, and the next
+// apply never leaves it in neither.
 func TestBlockKeepsRangeAcrossFailedJump(t *testing.T) {
 	ctx := context.Background()
 	s, c := chainServer(t)
@@ -141,9 +144,12 @@ func TestBlockKeepsRangeAcrossFailedJump(t *testing.T) {
 	spec.Links = []exits.Link{newExit("nz")}
 	c.fails = []string{"ip link add " + exits.Iface("nz")}
 	c.after = func() {
-		if !slices.Contains(c.chain[exits.FenceChain], rangeC) {
-			t.Errorf("C out of the block: %v", c.chain[exits.FenceChain])
+		if !c.in(rangeC) {
+			t.Errorf("C in neither: block %v hold %v jumps %v", c.chain[exits.FenceChain], c.chain[HoldChain], c.jump)
 		}
+	}
+	if c.after(); t.Failed() {
+		return
 	}
 	if err := s.ApplyMesh(ctx, spec); err == nil {
 		t.Fatal("apply did not fail")
@@ -245,6 +251,70 @@ func TestEarlyBlockFailsOnce(t *testing.T) {
 	}
 }
 
+// An env that is forced with no exit left stays on the hold while the uplink
+// lookup, and with it every block write, keeps failing.
+func TestHoldStaysWhileUplinkUnknown(t *testing.T) {
+	ctx := context.Background()
+	s, c := chainServer(t)
+	if err := s.ApplyMesh(ctx, blockSpec()); err != nil {
+		t.Fatal(err)
+	}
+	to := forcedSpec("nx")
+	to.Links, to.Ladders[0].Rungs = nil, nil
+	for i := range 3 {
+		c.fails = []string{"ip -o route get", "ip -o route get"}
+		if err := s.ApplyMesh(ctx, to); err == nil {
+			t.Fatal("apply did not fail")
+		}
+		if !c.in("10.213.1.0/24") {
+			t.Fatalf("push %d: env in neither the block nor the hold", i+1)
+		}
+	}
+}
+
+// A block write that fails does not let the hold be rewritten without the env
+// an earlier failed apply left on it.
+func TestFailedBlockWriteHoldsAll(t *testing.T) {
+	ctx := context.Background()
+	s, c := chainServer(t)
+	if err := s.ApplyMesh(ctx, withOwn(forcedSpec("nx"))); err != nil {
+		t.Fatal(err)
+	}
+	c.fails = []string{"ip -o route get", "ip -o route get"}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx")); err == nil {
+		t.Fatal("apply did not fail")
+	}
+	c.fails = []string{"ip -o route get", "ip link add " + exits.Iface("ny")}
+	c.after = func() {
+		if !c.in("10.213.1.0/24") {
+			t.Errorf("env in neither: block %v hold %v", c.chain[exits.FenceChain], c.chain[HoldChain])
+		}
+	}
+	if err := s.ApplyMesh(ctx, forcedSpec("nx", "ny")); err == nil {
+		t.Fatal("apply did not fail")
+	}
+}
+
+// A block the upkeep could not put back is written again by an unchanged apply.
+func TestLostBlockWrittenAgain(t *testing.T) {
+	ctx := context.Background()
+	s, c := chainServer(t)
+	if err := s.ApplyMesh(ctx, blockSpec(rangeB)); err != nil {
+		t.Fatal(err)
+	}
+	c.jump[exits.FenceChain] = false // Docker dropped the jump
+	c.fails = []string{"-I DOCKER-USER 1 -j " + exits.FenceChain}
+	if err := s.Reassert(ctx); err == nil {
+		t.Fatal("upkeep did not fail")
+	}
+	if err := s.ApplyMesh(ctx, blockSpec(rangeB)); err != nil {
+		t.Fatal(err)
+	}
+	if !c.in(rangeB) {
+		t.Error("B not in the block")
+	}
+}
+
 func randEnvSpec(rng *rand.Rand) MeshSpec {
 	m := blockSpec()
 	for i := range 3 {
@@ -270,8 +340,8 @@ func randEnvSpec(rng *rand.Rand) MeshSpec {
 // blocked in its spec is in the block or the hold after every command.
 func TestRandomApplyKeepsBlockedRanges(t *testing.T) {
 	failing := []string{"iptables-restore", "iptables -w 5 -S", "-I DOCKER-USER 1 -j " + exits.FenceChain,
-		"-I DOCKER-USER 1 -j " + HoldChain, "ip link add", "ip route replace", "ip rule add"}
-	for seed := range 50 {
+		"-I DOCKER-USER 1 -j " + HoldChain, "ip link add", "ip route replace", "ip rule add", "ip -o route get"}
+	for seed := 100; seed < 250; seed++ { // 121 and 229 found real leaks
 		rng := rand.New(rand.NewSource(int64(seed)))
 		s, c := chainServer(t)
 		for range 3 {
@@ -283,8 +353,8 @@ func TestRandomApplyKeepsBlockedRanges(t *testing.T) {
 				}
 			}
 			c.fails = nil
-			if rng.Intn(3) > 0 {
-				c.fails = []string{failing[rng.Intn(len(failing))]}
+			for range rng.Intn(3) { // two in one apply too
+				c.fails = append(c.fails, failing[rng.Intn(len(failing))])
 			}
 			c.after = func() {
 				for _, src := range must {

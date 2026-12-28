@@ -1000,7 +1000,7 @@ func TestForcedToNoUplinkStaysBlocked(t *testing.T) {
 }
 
 // A new forced env is in the block before its ladder runs.
-func TestNewForcedEnvNotFencedBeforeLadder(t *testing.T) {
+func TestNewForcedEnvFencedBeforeLadder(t *testing.T) {
 	ctx := context.Background()
 	s, _, spy := applied(t, forcedSpec("nx"))
 	to := forcedSpec("nx", "ny")

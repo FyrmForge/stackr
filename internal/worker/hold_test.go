@@ -414,7 +414,7 @@ func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
 			wantHeld(t, run, spy, tc.held)
 			// a failing rule add keeps the hold for the same envs
 			s, _, spy = applied(t, tc.from)
-			s.cfg.Runner = failOn{spy, "ip "}
+			s.cfg.Runner = failOn{spy, "ip rule"}
 			if err := s.ApplyMesh(context.Background(), tc.to); err == nil {
 				t.Fatal("apply did not fail")
 			}
@@ -454,7 +454,7 @@ func TestApplyMeshFailedKeepsHold(t *testing.T) {
 	ctx := context.Background()
 	s, run, spy := applied(t, forcedSpec("nx"))
 	to := forcedSpec("ny")
-	s.cfg.Runner = failOn{spy, "ip "}
+	s.cfg.Runner = failOn{spy, "ip rule"}
 	for range 2 {
 		spy.scripts = nil
 		if err := s.ApplyMesh(ctx, to); err == nil {

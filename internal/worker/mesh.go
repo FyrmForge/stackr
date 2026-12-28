@@ -116,6 +116,7 @@ type meshState struct {
 	// holds exactly that fence: false after a restart or a failed step.
 	fence     exits.Fence
 	fenceSure bool
+	fenceLost bool // the upkeep failed to put it back: the next apply writes it again
 	// replySure says the port reply rules are in (exits.PortReplies).
 	replySure bool
 	// legacyGone is set once the pre-stackr0 wg0 was checked for.
@@ -356,8 +357,9 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 	// range that need not be, before anything moves. It does not depend on what
 	// an earlier failed apply left. A missing DOCKER-USER fails it: tryHold
 	// makes the chain, and the call at the end works.
-	if err := s.meshFence(ctx, run, fenced); err != nil {
-		slog.Warn("worker: exit fence", "err", err) // tried again at the end
+	fenceErr := s.meshFence(ctx, run, fenced)
+	if fenceErr != nil {
+		slog.Warn("worker: exit fence", "err", fenceErr) // tried again at the end
 	}
 	// Held until the end of this apply: what it routes anew (all of it on a
 	// first apply) or takes the rules or the link from under, not all of them,
@@ -379,9 +381,12 @@ func (s *Server) meshExits(ctx context.Context, spec MeshSpec) error {
 			hold.Ladders = append(hold.Ladders, l)
 		}
 	}
+	if fenceErr != nil { // no block to rely on: hold all it would cover
+		hold.Ladders = []LadderSpec{{Subject: exits.Subject{Sources: fenced}}}
+	}
 	// A hold a failed apply left is taken away when this one holds nothing: the
 	// envs it cut may use their line now.
-	if s.mesh.fenceSure && holdScript(hold) == "" {
+	if fenceErr == nil && holdScript(hold) == "" {
 		if err := s.liftHold(ctx); err != nil {
 			slog.Warn("worker: lift exit hold", "err", err)
 		}
@@ -633,14 +638,14 @@ func (s *Server) meshFence(ctx context.Context, run exits.Runner, noUplink []str
 		return err
 	}
 	want := exits.Fence{Sources: noUplink, Uplink: up}
-	if s.mesh.fenceSure && reflect.DeepEqual(want, s.mesh.fence) {
+	if s.mesh.fenceSure && !s.mesh.fenceLost && reflect.DeepEqual(want, s.mesh.fence) {
 		return nil
 	}
 	s.mesh.fenceSure = false
 	if err := s.putFence(ctx, run, want); err != nil {
 		return err
 	}
-	s.mesh.fence, s.mesh.fenceSure = want, true
+	s.mesh.fence, s.mesh.fenceSure, s.mesh.fenceLost = want, true, false
 	return nil
 }
 
@@ -660,6 +665,7 @@ func (s *Server) reassert(ctx context.Context) error {
 	var fenceErr error
 	if s.mesh.fenceSure && len(s.mesh.fence.Sources) > 0 {
 		fenceErr = s.putFence(ctx, s.exitRunner(), s.mesh.fence)
+		s.mesh.fenceLost = fenceErr != nil
 	}
 	var steps []exits.Step
 	for _, l := range a.Links {
