@@ -276,6 +276,11 @@ stkr exit ls --stack shop --env prod
 
 With a list, traffic moves to the next exit when one is down. With one exit and it down, there is no internet.
 
+Known limits for an env whose internet leaves through another node:
+
+- **Published ports.** An app there does not answer visitors from the internet on a published port. Visitors on the LAN get an answer. To reach it from the internet, put it behind a [domain](domains.md), or let the env use its own node's line with `stkr exit set own --stack shop --env prod`.
+- **Managed Postgres.** Its standbys and connection poolers use their own node's line, not the exit. So does the primary after a switchover or failover.
+
 **Default exit.** A node without `egress` still needs a way out. Give it exits:
 
 ```bash
