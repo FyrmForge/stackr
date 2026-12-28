@@ -1053,7 +1053,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				t, _ := time.Parse(time.RFC3339, v)
 				return t
 			},
-			HalfWritten: orch.jobRows.HalfWrittenAt,
+			HalfWritten: func(ctx context.Context, volumeID string, _ time.Time) (bool, error) {
+				_, ok, err := getVolVerdict(ctx, st.Settings, volumeID)
+				return ok, err
+			},
+			Marked: func(ctx context.Context, runID string) (bool, error) {
+				return isBadBackup(ctx, st.Settings, runID)
+			},
 			Started: func(ctx context.Context, r store.BackupRun) error {
 				if r.VolumeID == nil {
 					return nil
@@ -1185,6 +1191,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Claims:          orch.jobClaims,
 			Review:          orch.jobDispatchRevision,
 			ReviewCancelled: orch.cancelReviewedJobRun,
+			Accept:          orch.acceptVerdicts,
 			AfterRun: func(j store.Job) {
 				orch.connectorLifecycleEnded(j)
 				orch.backupMoveEnded(j)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"sync"
@@ -65,7 +66,10 @@ type ranFirst struct {
 	mu    sync.Mutex
 	ids   map[string]bool
 	since time.Time
-	// person: the job is a person's own ask, see jobCtx.
+	// accepts are the revs of the volume records the job may start on.
+	accepts []string
+	// person: a job resumed after a panel restart, which has no actor, takes
+	// every record written before it was created.
 	person bool
 }
 
@@ -76,11 +80,15 @@ func withRanFirst(ctx context.Context, since time.Time) context.Context {
 	return context.WithValue(ctx, ranFirstKey{}, &ranFirst{ids: map[string]bool{}, since: since})
 }
 
-// jobCtx is withRanFirst for job j, noting whether a person asked for it:
-// only that may start on a volume a restore left half written.
+// jobCtx is withRanFirst for job j, with the volume records it accepted when a
+// person queued it.
 func jobCtx(ctx context.Context, j store.Job) context.Context {
 	ctx = withRanFirst(ctx, j.CreatedAt)
-	ranFirstOf(ctx).person = j.ActorID != ""
+	var p struct {
+		Accepts []string `json:"accepts"`
+	}
+	_ = json.Unmarshal([]byte(j.Payload), &p) // unread: nothing accepted
+	ranFirstOf(ctx).accepts = p.Accepts
 	return ctx
 }
 

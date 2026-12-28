@@ -522,17 +522,21 @@ func (o *Orchestrator) Deploy(ctx context.Context, id string) (Job, error) {
 
 // deployNoted is Deploy with a note the job log opens with.
 func (o *Orchestrator) deployNoted(ctx context.Context, id, note string) (Job, error) {
-	return o.deployAfter(ctx, id, note, nil)
+	return o.queueDeploy(ctx, tileJob{TileID: id, Note: note})
 }
 
-// deployAfter is deployNoted for a deploy queued behind restores: it starts
-// only if each of restores ended done (see restoresRefused).
+// deployAfter is deployNoted for a deploy a rebuild queues: it accepts no
+// volume record, so it starts only once its restores made the data whole.
 func (o *Orchestrator) deployAfter(ctx context.Context, id, note string, restores []string) (Job, error) {
-	if err := o.gateTile(ctx, id, true); err != nil {
+	return o.queueDeploy(ctx, tileJob{TileID: id, Note: note, Restores: restores, FromRebuild: true})
+}
+
+func (o *Orchestrator) queueDeploy(ctx context.Context, p tileJob) (Job, error) {
+	if err := o.gateTile(ctx, p.TileID, true); err != nil {
 		return Job{}, err
 	}
-	_, cascade := ctx.Value(cascadeKey{}).(bool)
-	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade, Restores: restores}, id)
+	_, p.Cascade = ctx.Value(cascadeKey{}).(bool)
+	return o.enqueue(ctx, kindDeploy, p, p.TileID)
 }
 
 // RebuildTile queues a build of the commit the env runs, without the build

@@ -53,9 +53,10 @@ type Flow struct {
 	// backing up volumes that came back empty, and newest-N would push the
 	// good archives out.
 	PruneHold func(ctx context.Context) time.Time
-	// HalfWritten says the volume was half written at t: a good backup taken
-	// then prunes nothing.
+	// HalfWritten says the volume's data is not whole, Marked that the run was
+	// taken while it was not: a good backup of either prunes nothing.
 	HalfWritten func(ctx context.Context, volumeID string, t time.Time) (bool, error)
+	Marked      func(ctx context.Context, runID string) (bool, error)
 	// Started runs right after a backup's run row is made. An error ends the
 	// run as failed before anything is touched. nil = none.
 	Started func(ctx context.Context, r store.BackupRun) error
@@ -318,6 +319,11 @@ func (f *Flow) walSegment(ctx context.Context, t store.Tile, argv []string) (str
 func (f *Flow) pruneHeld(ctx context.Context, prefix string, r store.BackupRun) bool {
 	if f.HalfWritten != nil && r.VolumeID != nil {
 		if half, err := f.HalfWritten(ctx, *r.VolumeID, r.CreatedAt); half || err != nil {
+			return true
+		}
+	}
+	if f.Marked != nil {
+		if bad, err := f.Marked(ctx, r.ID); bad || err != nil {
 			return true
 		}
 	}

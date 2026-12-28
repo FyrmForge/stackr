@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -600,7 +599,7 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 }
 
 // restoreGate refuses to start tileID ("" = any tile of the env) on a volume
-// restoreRefusal refuses. Only env volumes: a tile mounts no other kind.
+// volumeRefusal refuses. Only env volumes: a tile mounts no other kind.
 // reused is a start or restart: it runs the container as it is, with the
 // mounts it has, so the containers are asked too.
 func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, reused bool) error {
@@ -609,122 +608,195 @@ func (o *Orchestrator) restoreGate(ctx context.Context, envID, tileID string, re
 		return err
 	}
 	for _, v := range vs {
-		refusal := o.restoreRefusal(ctx, v)
+		refusal := o.volumeRefusal(ctx, v, tileID)
 		if refusal == nil {
 			continue
 		}
-		if !errors.Is(refusal, errs.ErrRefused) {
+		if !errors.Is(refusal, errs.ErrRefused) && !errors.Is(refusal, errVolVerdict) {
 			return refusal
 		}
-		ts, err := o.holderRows(ctx, v)
-		if errors.Is(err, errs.ErrNotFound) {
-			continue // its instance is gone
-		}
+		ts, err := o.volumeUsers(ctx, v, reused)
 		if err != nil {
 			return err
-		}
-		if reused { // unreadable: the rows' answer stands
-			if hs, err := o.restoreHolders(ctx, v, nil, true); err != nil {
-				slog.Warn("restore: could not read who holds the volume", "volume", v.Slug, "err", err)
-			} else {
-				ts = hs
-			}
-		}
-		if v.InstanceID != nil { // its apps mount nothing and need the data
-			cs, err := o.consumers(ctx, v)
-			if err != nil {
-				return err
-			}
-			ts = append(ts, cs...)
 		}
 		if tileID == "" && len(ts) > 0 || slices.Contains(tileIDs(ts), tileID) {
 			return refusal
 		}
 	}
-	return o.notStarted(ctx, envID, tileID, reused)
+	return nil
 }
 
-// notStarted refuses a job that would start a tile whose deploy ended without
-// its restores done, until it was deployed since. A reused container is let be.
-func (o *Orchestrator) notStarted(ctx context.Context, envID, tileID string, reused bool) error {
+// volumeUsers are the tiles that need v: the ones that mount it (reused: by
+// their containers) and, for a database, its apps. A gone instance has none.
+func (o *Orchestrator) volumeUsers(ctx context.Context, v store.Volume, reused bool) ([]Tile, error) {
+	ts, err := o.holderRows(ctx, v)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if reused { // unreadable: the rows' answer stands
+		if hs, err := o.restoreHolders(ctx, v, nil, true); err != nil {
+			slog.Warn("restore: could not read who holds the volume", "volume", v.Slug, "err", err)
+		} else {
+			ts = hs
+		}
+	}
+	if v.InstanceID != nil { // its apps mount nothing and need the data
+		cs, err := o.consumers(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		ts = append(ts, cs...)
+	}
+	return ts, nil
+}
+
+// restoring says a restore of the volume runs right now.
+func (o *Orchestrator) restoring(ctx context.Context, volumeID string) (bool, error) {
+	js, err := o.jobRows.Restores(ctx, volumeID)
+	return slices.ContainsFunc(js, func(j store.Job) bool { return j.State == job.Running }), err
+}
+
+// notWhole is a refusal made by a volume's waiting or incomplete record.
+type notWhole struct {
+	vol string
+	err error
+}
+
+func (e *notWhole) Error() string { return e.err.Error() }
+func (e *notWhole) Unwrap() error { return e.err }
+
+// volumeRefusal: a restore of v runs, or v's record says its data is not
+// whole and the calling job did not accept it. Outside a job (the verb's own
+// check, a change that puts good data in place) only a running restore or a
+// write in progress refuses.
+func (o *Orchestrator) volumeRefusal(ctx context.Context, v store.Volume, tileID string) error {
+	busy, err := o.restoring(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
+	}
+	r, has, err := getVolVerdict(ctx, o.store.Settings, v.ID)
+	if err != nil || !has {
+		return err
+	}
+	if r.State == volWriting {
+		what := "restored"
+		if r.Wipe {
+			what = "wiped"
+		}
+		return errs.Refusedf("%s is being %s. Try again when it is done.", v.Slug, what)
+	}
 	rf := ranFirstOf(ctx)
-	if rf == nil || rf.since.IsZero() || reused {
+	if rf == nil || rf.since.IsZero() || slices.Contains(rf.accepts, r.Rev) || rf.person && r.Since.Before(rf.since) {
 		return nil
 	}
-	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
-	for _, t := range ts {
-		var js []store.Job
-		for _, k := range []jobs.Kind{kindDeploy, kindPromote, kindEnvSync} { // by kind: cron runs must not push it out
-			ks, kerr := o.store.Jobs.ListTouching(ctx, []string{t.ID}, string(k), 100)
-			js, err = append(js, ks...), errors.Join(err, kerr)
+	// the engine must run before its dump can load
+	if r.State == volWaiting && r.Dump && v.InstanceID != nil && tileID != "" {
+		it, err := o.instanceTile(ctx, *v.InstanceID)
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return err
 		}
-		slices.SortFunc(js, func(a, b store.Job) int { return b.CreatedAt.Compare(a.CreatedAt) })
-		for _, j := range js {
-			if j.State == job.Done {
-				break
+		if it.ID == tileID {
+			return nil
+		}
+	}
+	what, again := "A restore", "Restore it again"
+	if r.Wipe {
+		what, again = "A wipe", "Wipe or restore it"
+	}
+	switch {
+	case r.State == volWaiting:
+		err = errs.Refusedf("%s still waits for its backup. Restore it, or deploy it yourself.", v.Slug)
+	case !r.Since.Before(rf.since):
+		err = errs.Refusedf("%s left the data of %s incomplete after this was queued. Check it, then start again.", what, v.Slug)
+	default:
+		err = errs.Refusedf("The data of %s is incomplete, so nothing starts it on its own. %s, or deploy it yourself.", v.Slug, again)
+	}
+	return &notWhole{vol: v.Slug, err: err}
+}
+
+// sayNotStarted puts a deploy refused by a volume's record on the env's
+// problem and the security log.
+func (o *Orchestrator) sayNotStarted(ctx context.Context, tileID string, refusal error) {
+	var e *notWhole
+	if !errors.As(refusal, &e) {
+		return
+	}
+	app := tileID
+	if t, err := o.tiles.Get(ctx, tileID); err == nil {
+		app = t.Slug
+	}
+	envID := o.tileEnvID(ctx, tileID)
+	o.rebuildFailed(ctx, envID, fmt.Sprintf("%s in %s was not started. %s", app, o.scopePath(ctx, ScopeEnv, envID), e))
+	_ = o.noted(ctx, nil, auditEnvRestoreFailed, "env", envID, "restore failed: "+e.vol+"; "+app+" not started")
+}
+
+// acceptVerdicts is the runner's Accept hook: a person's job stores the revs
+// of the records it may start on. Runs under the runner's lock.
+func (o *Orchestrator) acceptVerdicts(ctx context.Context, j store.Job, live []store.Job) (string, error) {
+	var p tileJob
+	_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has these
+	if j.ActorID == "" || p.Cascade || p.FromRebuild {
+		return j.Payload, nil
+	}
+	recs, err := o.store.Settings.ListPrefix(ctx, volVerdictKey)
+	if err != nil {
+		return "", err
+	}
+	var revs []string
+	for key := range recs {
+		id := strings.TrimPrefix(key, volVerdictKey)
+		if slices.ContainsFunc(live, func(l store.Job) bool {
+			return l.Kind == string(kindRestore) && slices.Contains(l.LockSet, "volume:"+id)
+		}) {
+			continue
+		}
+		r, has, err := getVolVerdict(ctx, o.store.Settings, id)
+		if err != nil && !errors.Is(err, errVolVerdict) {
+			return "", err
+		}
+		if has && r.State != volWriting {
+			revs = append(revs, r.Rev)
+		}
+	}
+	if len(revs) == 0 {
+		return j.Payload, nil
+	}
+	return setKey(j.Payload, "accepts", revs), nil
+}
+
+// startedOnWaiting clears the waiting records the job accepted on the volumes
+// the started tiles use: a person took the empty start.
+func (o *Orchestrator) startedOnWaiting(ctx context.Context, reused bool, started ...string) error {
+	rf := ranFirstOf(ctx)
+	if rf == nil || len(rf.accepts) == 0 || len(started) == 0 {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: o.tileEnvID(ctx, started[0])})
+	for _, v := range vs {
+		r, has, verr := getVolVerdict(ctx, o.store.Settings, v.ID)
+		if !has || r.State != volWaiting || !slices.Contains(rf.accepts, r.Rev) {
+			if !errors.Is(verr, errVolVerdict) {
+				err = errors.Join(err, verr)
 			}
-			var p tileJob
-			_ = json.Unmarshal([]byte(j.Payload), &p) // only a deploy has restores
-			if j.State == job.Superseded || rf.person && j.FinishedAt != nil && j.FinishedAt.Before(rf.since) {
-				continue
-			}
-			// another tile's waiting deploy may be what loads our data: only a restore that ended badly counts
-			if tileID != "" && t.ID != tileID && !job.Terminal(j.State) {
-				var lookup error // unread is not fine: refuse this run
-				p.Restores = slices.DeleteFunc(p.Restores, func(id string) bool {
-					r, err := o.jobs.Get(ctx, id)
-					lookup = cmp.Or(lookup, err)
-					return r.State != job.Failed && r.State != job.Cancelled
-				})
-				if lookup != nil {
-					return lookup
-				}
-			}
-			if vols, said := o.notRestored(ctx, p.Restores); len(said) > 0 && (tileID == "" || t.ID == tileID || o.share(ctx, envID, vols, tileID, t.ID)) {
-				return errs.Refusedf("%s was not started. %s Restore it again, or deploy it yourself.", t.Slug, strings.Join(said, " "))
-			}
+			continue
+		}
+		ts, uerr := o.volumeUsers(ctx, v, reused)
+		err = errors.Join(err, uerr)
+		if slices.ContainsFunc(ts, func(t Tile) bool { return slices.Contains(started, t.ID) }) {
+			err = errors.Join(err, o.store.Tx(ctx, func(tx store.Tx) error {
+				_, err := clearVolVerdictIf(ctx, tx.Settings, v.ID, r.Rev)
+				return err
+			}))
 		}
 	}
 	return err
-}
-
-// share says a and b both use one of the env's volumes in slugs; a failed read says yes.
-func (o *Orchestrator) share(ctx context.Context, envID string, slugs []string, a, b string) bool {
-	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
-	vs = slices.DeleteFunc(vs, func(v store.Volume) bool { return !slices.Contains(slugs, v.Slug) })
-	for _, v := range vs {
-		ts, herr := o.holderRows(ctx, v)
-		cs, cerr := o.consumers(ctx, v)
-		if ids := tileIDs(append(ts, cs...)); slices.Contains(ids, a) && slices.Contains(ids, b) {
-			return true
-		}
-		err = errors.Join(err, herr, cerr)
-	}
-	return err != nil
-}
-
-// restoreRefusal: a restore of v is running, or one left it half written and
-// the calling job is not a person's, queued after that. Outside a job (the
-// verb's own check, a change that puts good data in place) only a running
-// one refuses.
-func (o *Orchestrator) restoreRefusal(ctx context.Context, v store.Volume) error {
-	js, err := o.jobRows.Restores(ctx, v.ID)
-	if err != nil || len(js) == 0 {
-		return err
-	}
-	if js[0].State == job.Running {
-		return errs.Refusedf("%s is being restored. Try again when it is done.", v.Slug)
-	}
-	rf, at := ranFirstOf(ctx), js[0].FinishedAt
-	switch {
-	case rf == nil || rf.since.IsZero():
-		return nil
-	case at != nil && !at.Before(rf.since):
-		return errs.Refusedf("A restore left the data of %s incomplete after this was queued. Check it, then start again.", v.Slug)
-	case !rf.person:
-		return errs.Refusedf("The data of %s is incomplete, so nothing starts it on its own. Restore it again, or deploy it yourself.", v.Slug)
-	}
-	return nil
 }
 
 func (o *Orchestrator) envGate(ctx context.Context, envID string) error {

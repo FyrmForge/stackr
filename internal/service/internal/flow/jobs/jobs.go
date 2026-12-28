@@ -6,7 +6,6 @@ package jobs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -164,6 +163,9 @@ type Options struct {
 	// while queued or waiting still lets go of what it holds. Called with
 	// the runner's lock held; it must not call back into the Runner. nil = nothing.
 	Ended func(j store.Job)
+	// Accept answers the payload a new job is stored with, given the live ones.
+	// Called with the runner's lock held; it must not call back. nil = as is.
+	Accept func(ctx context.Context, j store.Job, live []store.Job) (string, error)
 	// AfterRun observes a terminal job after its row is durable and its
 	// locks are released. It may enqueue the operation's next step.
 	AfterRun func(j store.Job)
@@ -723,7 +725,11 @@ func (r *Runner) EnqueueExclusive(
 			replaced = append(replaced, o)
 		}
 	}
-	j.Payload = keepRestores(j.Payload, replaced) // before the review reads it
+	if r.opt.Accept != nil { // before the review reads it
+		if j.Payload, err = r.opt.Accept(ctx, j, older); err != nil {
+			return store.Job{}, err
+		}
+	}
 	if paused && r.opt.Review != nil {
 		review, err := r.captureDispatchReview(ctx, nil, j)
 		if err != nil {
@@ -747,30 +753,6 @@ func (r *Runner) EnqueueExclusive(
 	}
 	r.poke()
 	return j, nil
-}
-
-// keepRestores adds to payload the restore jobs the replaced deploys waited
-// on ("restores"): the job that takes their place must not start without them.
-func keepRestores(payload string, replaced []store.Job) string {
-	type waits struct {
-		Restores []string `json:"restores"`
-	}
-	var old []string
-	for _, o := range replaced {
-		var w waits
-		_ = json.Unmarshal([]byte(o.Payload), &w)
-		old = append(old, w.Restores...)
-	}
-	var m map[string]any
-	var w waits
-	if len(old) == 0 || json.Unmarshal([]byte(payload), &m) != nil || json.Unmarshal([]byte(payload), &w) != nil {
-		return payload
-	}
-	ids := slices.Concat(w.Restores, old)
-	slices.Sort(ids)
-	m["restores"] = slices.Compact(ids)
-	b, _ := json.Marshal(m)
-	return string(b)
 }
 
 // Skip records a job that never ran, finished at once as skipped with the

@@ -94,6 +94,8 @@ type tileJob struct {
 	// Restores are the restore jobs queued before this deploy: it starts only
 	// if each ended done.
 	Restores []string `json:"restores,omitempty"`
+	// FromRebuild: a rebuild queued it, so it accepts no volume record.
+	FromRebuild bool `json:"from_rebuild,omitempty"`
 }
 
 type promoteJob struct {
@@ -282,18 +284,13 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 			}
 			r.Job.Payload = withLeftOut(r.Job.Payload, nil) // a parked job runs again: no stale note
-			if err := o.restoresRefused(ctx, p.TileID, p.Restores); err != nil {
-				return err
-			}
 			ctx, err := o.withTileNode(ctx, p.TileID)
 			if err != nil {
 				return err
 			}
 			ctx = jobCtx(ctx, r.Job)
-			if p.Cascade { // a person changed something else, not asked for this app
-				ranFirstOf(ctx).person = false
-			}
 			if err := o.runGateTile(ctx, p.TileID); err != nil {
+				o.sayNotStarted(ctx, p.TileID, err)
 				return err
 			}
 			if err := o.checkTileLayout(ctx, p.TileID); err != nil {
@@ -326,6 +323,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				return o.parkOnApproval(ctx, r, err)
 			}
 			err = o.afterDeploy(ctx, []string{p.TileID}, false)
+			if err == nil {
+				err = o.startedOnWaiting(ctx, false, p.TileID)
+			}
 			o.noteLeftOut(ctx, r, []string{p.TileID})
 			return err
 		}),
@@ -380,6 +380,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
 				o.noteLeftOut(ctx, r, plan.Deployed)
+				if err == nil {
+					err = o.startedOnWaiting(ctx, false, plan.Deployed...)
+				}
 			}
 			return o.parkOnApproval(ctx, r, err)
 		}),
@@ -420,10 +423,14 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(jobCtx(ctx, r.Job), t.ID, true); err != nil {
+				ctx = jobCtx(ctx, r.Job)
+				if err := o.runGateTile(ctx, t.ID, true); err != nil {
 					return err
 				}
 				if err := o.container.Restart(ctx, t, r.Log); err != nil {
+					return err
+				}
+				if err := o.startedOnWaiting(ctx, true, t.ID); err != nil {
 					return err
 				}
 				return o.pushAfter(ctx, r, "restarted")
@@ -444,13 +451,17 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.mayStartTile(ctx, t); err != nil {
 					return err
 				}
-				if err := o.runGateTile(jobCtx(ctx, r.Job), t.ID, true); err != nil {
+				ctx = jobCtx(ctx, r.Job)
+				if err := o.runGateTile(ctx, t.ID, true); err != nil {
 					return err
 				}
 				if err := o.container.Start(ctx, t, r.Log); err != nil {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)
+				if err := o.startedOnWaiting(ctx, true, t.ID); err != nil {
+					return err
+				}
 				return o.pushAfter(ctx, r, "started")
 			})
 		}),
@@ -600,6 +611,9 @@ func (o *Orchestrator) applyPromotion(ctx context.Context, r *jobs.Run, p promot
 	if plan != nil {
 		err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
 		o.noteLeftOut(ctx, r, plan.Deployed)
+		if err == nil {
+			err = o.startedOnWaiting(ctx, false, plan.Deployed...)
+		}
 	}
 	var st *promote.Stopped
 	if errors.As(err, &st) {

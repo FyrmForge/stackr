@@ -414,37 +414,43 @@ func (o *Orchestrator) volumeLink(ctx context.Context, v Volume) (href, text str
 	return "/" + o.scopePath(ctx, v.ScopeKind, v.ScopeID), "Open env", true
 }
 
-// restoreEnded keeps a half written volume's problem as a restore job ends.
+// restoreEnded keeps a volume's problem as a restore or wipe job ends.
 func (o *Orchestrator) restoreEnded(j store.Job) {
-	var p restoreJob
-	if j.Kind != string(kindRestore) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+	var p struct {
+		Target string `json:"target_volume_id"`
+		Wiped  string `json:"volume_id"`
+	}
+	if j.Kind != string(kindRestore) && j.Kind != string(kindVolumeWipe) || json.Unmarshal([]byte(j.Payload), &p) != nil {
 		return
 	}
-	o.restoreProblem(context.Background(), p.TargetVolumeID)
+	o.restoreProblem(context.Background(), cmp.Or(p.Target, p.Wiped))
 }
 
-// restoreProblem opens or clears the problem of the volume's restores.
+// restoreProblem opens or clears the problem of the volume's record. One that
+// cannot be read, or is being written, leaves it as it is.
 func (o *Orchestrator) restoreProblem(ctx context.Context, volumeID string) {
 	key := "alert.restore." + volumeID
-	js, err := o.jobRows.Restores(ctx, volumeID)
-	if err != nil {
+	rec, has, err := getVolVerdict(ctx, o.store.Settings, volumeID)
+	if err != nil || has && rec.State == volWriting {
 		return
 	}
-	i := slices.IndexFunc(js, job.HalfWritten)
-	if i < 0 {
+	if !has || rec.State != volIncomplete {
 		o.clearProblem(ctx, key)
 		return
 	}
 	v, err := o.volumes.Get(ctx, volumeID)
-	if err != nil || js[i].FinishedAt == nil {
+	if err != nil {
 		return
 	}
 	ts, _ := o.holderRows(ctx, v) // the names are best effort
 	cs, _ := o.consumers(ctx, v)
 	where := v.Slug + " in " + o.scopePath(ctx, v.ScopeKind, v.ScopeID)
 	msg := "The restore of " + where + " failed part way. Its data is incomplete. Restore it again"
-	if js[i].State == job.Done { // it put a backup of bad data back
+	switch {
+	case rec.FromBackup:
 		msg = where + " was restored from a backup of incomplete data. Restore an older backup"
+	case rec.Wipe:
+		msg = "The wipe of " + where + " failed part way. Its data is incomplete. Wipe it again, or restore it"
 	}
 	if ts = append(ts, cs...); len(ts) > 0 {
 		var apps []string
@@ -454,8 +460,8 @@ func (o *Orchestrator) restoreProblem(ctx context.Context, volumeID string) {
 		msg += " before you start " + strings.Join(apps, ", ")
 	}
 	o.updateProblem(ctx, key, SevCritical, msg+".", func(r *problemRow) {
-		if at := *js[i].FinishedAt; at.After(r.DismissedAt) { // a newer half write
-			r.Since, r.Dismissed, r.DismissedAt = at, false, time.Time{}
+		if rec.Since.After(r.DismissedAt) { // a newer half write
+			r.Since, r.Dismissed, r.DismissedAt = rec.Since, false, time.Time{}
 		}
 	})
 }
@@ -478,18 +484,16 @@ func (o *Orchestrator) wipedRestores(ctx context.Context, volumeID string) error
 	return err
 }
 
-// bootRestores is restoreEnded for the rows the runner never ran to an end:
-// the boot failed them, or the panel died before the problem was written.
+// bootRestores is restoreProblem for every record: the boot may have written
+// it, or the panel died before the problem was.
 func (o *Orchestrator) bootRestores(ctx context.Context) {
-	js, err := o.jobRows.List(ctx, job.Failed, job.Done, job.Cancelled, job.Superseded)
+	recs, err := o.store.Settings.ListPrefix(ctx, volVerdictKey)
 	if err != nil {
-		slog.Warn("problems: restores not read", "err", err)
+		slog.Warn("problems: volume records not read", "err", err)
 		return
 	}
-	for _, j := range js {
-		if j.Kind == string(kindRestore) && job.HalfWritten(j) {
-			o.restoreEnded(j)
-		}
+	for key := range recs {
+		o.restoreProblem(ctx, strings.TrimPrefix(key, volVerdictKey))
 	}
 }
 

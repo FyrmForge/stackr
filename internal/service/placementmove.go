@@ -944,7 +944,11 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 	dumps := map[string][]dump{} // instance tile id -> its dump restores
 	var notes, why []string      // why: what stops every deploy of the env
 	var errl, readErr []error
-	var queued []string // restore jobs queued so far: a deploy waits for them
+	defer func() { // a record cleared or set here moves its problem with it
+		for _, v := range vs {
+			o.restoreProblem(ctx, v.ID)
+		}
+	}()
 	for _, v := range vs {
 		if v.OrphanedAt != nil {
 			continue
@@ -961,11 +965,11 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		}
 		if c == volume.ContentsData {
 			// a restore that failed part way leaves data too
-			rs, err := o.jobRows.Restores(ctx, v.ID)
+			busy, err := o.restoring(ctx, v.ID)
 			if err != nil {
 				return Job{}, notes, err
 			}
-			if len(rs) > 0 || has && rec.State != volWaiting { // running, or left half written
+			if busy || has && rec.State != volWaiting { // running, or left half written
 				why = append(why, "The last restore of "+v.Slug+" did not finish.")
 				readErr = append(readErr, errs.Refusedf("the last restore of %s did not finish", v.Slug))
 				continue
@@ -1042,13 +1046,10 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		if err := volWaits(ctx, o.store.Settings, v.ID, false); err != nil {
 			return Job{}, notes, err
 		}
-		j, err := o.queueRestore(ctx, newest.ID, v, v, hold...)
-		if err != nil {
+		if _, err := o.queueRestore(ctx, newest.ID, v, v, hold...); err != nil {
 			errl = append(errl, fmt.Errorf("restore %s: %w", v.Slug, err))
 			why = append(why, notQueued(v.Slug))
-			continue
 		}
-		queued = append(queued, j.ID)
 	}
 	if len(why) > 0 {
 		// no deploy of the env is queued
@@ -1059,7 +1060,7 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 	var first Job
 	order := deployOrder(ts)
 	for i, t := range order {
-		j, err := o.deployAfter(ctx, t.ID, note, slices.Clone(queued))
+		j, err := o.deployAfter(ctx, t.ID, note, nil)
 		var down *NodeDownError
 		switch {
 		case errors.As(err, &down):
@@ -1071,13 +1072,10 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 		}
 		var lost []string
 		for _, d := range dumps[t.ID] {
-			dj, err := o.queueRestore(ctx, d.run, d.v, d.v, hold...)
-			if err != nil {
+			if _, err := o.queueRestore(ctx, d.run, d.v, d.v, hold...); err != nil {
 				errl = append(errl, fmt.Errorf("restore %s: %w", d.v.Slug, err))
 				lost = append(lost, notQueued(d.v.Slug))
-				continue
 			}
-			queued = append(queued, dj.ID)
 		}
 		delete(dumps, t.ID)
 		if len(lost) > 0 {
@@ -1212,15 +1210,10 @@ func (o *Orchestrator) newestBackup(ctx context.Context, volumeID string) (*stor
 	bad := false
 	for i, r := range runs {
 		if r.Status == backup.Done && r.Trigger != backup.PreRestore && (newest == nil || r.CreatedAt.After(newest.CreatedAt)) {
-			half, err := o.jobRows.HalfWrittenAt(ctx, volumeID, r.CreatedAt)
+			half, err := isBadBackup(ctx, o.store.Settings, r.ID)
 			if err != nil {
 				return nil, err
 			}
-			marked, err := isBadBackup(ctx, o.store.Settings, r.ID)
-			if err != nil {
-				return nil, err
-			}
-			half = half || marked
 			if bad = bad || half; !half {
 				newest = &runs[i]
 			}
