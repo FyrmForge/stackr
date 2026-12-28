@@ -2,12 +2,15 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/instance"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/slice"
 	"github.com/FyrmForge/stackr/internal/web/render"
@@ -213,6 +216,9 @@ func (h *handler) overviewOf(ctx context.Context, s service.Scope, by *service.P
 	o := h.pgLive(rctx, by, canAdd, s.Tile.ID, instance.OverviewView{})
 	o = h.pgStatic(rctx, s, s.Tile.ID, o)
 	if st, err := h.orch.TileStatus(rctx, s.Tile.ID); err != nil {
+		if errors.Is(err, errs.ErrNotFound) { // deleted, as in headOf
+			return o, stream.ErrEnd
+		}
 		o.Unread["job"] = unreadReason(err)
 	} else {
 		o.Word = st.Word

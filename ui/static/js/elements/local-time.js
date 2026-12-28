@@ -1,16 +1,28 @@
+const formatters = new Map();
+function formatterPair(zone) {
+    let pair = formatters.get(zone);
+    if (!pair) {
+        pair = [
+            new Intl.DateTimeFormat("en-US", {
+                timeZone: zone || undefined,
+                year: "numeric", month: "short", day: "numeric",
+                hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+            }),
+            new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }),
+        ];
+        formatters.set(zone, pair);
+    }
+    return pair;
+}
 export function fmtTime(iso, layout, zone) {
     const d = new Date(iso);
     if (isNaN(d.getTime()))
         return "";
     const p = {};
-    const f = new Intl.DateTimeFormat("en-US", {
-        timeZone: zone || undefined,
-        year: "numeric", month: "short", day: "numeric",
-        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-    });
+    const [f, m] = formatterPair(zone);
     for (const x of f.formatToParts(d))
         p[x.type] = x.value;
-    const mm = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }).format(d);
+    const mm = m.format(d);
     const tok = {
         Jan: p.month, "01": mm, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
         "15": p.hour, "04": p.minute, "05": p.second,

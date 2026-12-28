@@ -1,6 +1,8 @@
 package tile_test
 
 import (
+	"context"
+	"html"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,6 +18,7 @@ import (
 // Status tab, that tab's; each is sent once at connect and again only when its
 // markup changes.
 func TestTileLiveStream(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
@@ -24,7 +27,7 @@ func TestTileLiveStream(t *testing.T) {
 			t.Errorf("the drawer holds %d streams, want 1", n)
 		}
 		for _, want := range []string{
-			`sse-connect="` + drawer + `/live?tab=status"`,
+			`sse-connect="` + drawer + `/live?tab=status&amp;was=none"`,
 			`sse-swap="actions"`, `sse-swap="status"`, `sse-swap="lastjob"`, `sse-swap="urls"`, `sse-swap="access"`,
 			`hx-trigger="sse:word"`,
 		} {
@@ -53,12 +56,16 @@ func TestTileLiveStream(t *testing.T) {
 // connect and again whenever the rendered rows change (here a domain is added
 // while it is open), and the list reads itself on that event.
 func TestTileLiveStreamDomains(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
 	synctest.Test(t, func(t *testing.T) {
 		s := webtest.New(t)
 		page := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
 		if !strings.Contains(page, `hx-trigger="sse:domains"`) || !strings.Contains(page, `data-poll-retry="sse:domains"`) {
 			t.Error("the domain list does not read itself on the domains event")
+		}
+		if !strings.Contains(page, `data-poll-guard="region rows dirty-drawer"`) {
+			t.Error("the domain list refresh does not wait while the drawer holds typed text")
 		}
 		if i := strings.Index(page, `id="live-domains"`); i < 0 || strings.Contains(page[i:min(len(page), i+600)], "every 4s") {
 			t.Error("the domain list still polls")
@@ -98,4 +105,93 @@ func TestTilePolls(t *testing.T) {
 			t.Errorf("%s tab lacks the self-polling domains list", tab)
 		}
 	}
+}
+
+// A drawer whose tile is deleted while it is open ends its stream, so the
+// page is told (the socket re-subscribes and gets the route's 404) instead of
+// staying silent.
+func TestTileLiveEndsWhenDeleted(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.DoCtx(ctx, t, "GET", drawer+"/live?tab=jobs", nil)
+		}()
+		synctest.Wait()
+		if err := s.Store.Tiles.Delete(ctx, s.Tile.ID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond) // the fake clock runs the stream's next read
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the stream of a deleted tile is still open")
+		}
+		cancel()
+		<-done
+	})
+}
+
+// sseAddr is the address the drawer's stream connects to, as the html holds it.
+func sseAddr(t *testing.T, page string) string {
+	t.Helper()
+	const attr = `sse-connect="`
+	i := strings.Index(page, attr)
+	if i < 0 {
+		t.Fatalf("the drawer has no stream:\n%s", page)
+	}
+	addr, _, _ := strings.Cut(page[i+len(attr):], `"`)
+	return html.UnescapeString(addr)
+}
+
+// The stream starts from the word the drawer drew, so an unchanged status
+// sends no word: running, stopped, paused (a container) and a paused cron.
+func TestTileLiveNoWordWhenUnchanged(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		for _, state := range []string{"running", "exited", "paused"} {
+			s := webtest.New(t)
+			s.TileState(s.Tile.ID, state)
+			addr := sseAddr(t, s.Do(t, "GET", drawer+"?tab=status", nil).Body.String())
+			if body := s.Stream(t, addr, nil); strings.Contains(body, "event: word") {
+				t.Errorf("%s: unchanged status sent word:\n%s", state, body)
+			}
+		}
+		s := webtest.New(t)
+		cron, err := s.Orch.CreateTile(t.Context(), service.Tile{
+			StackID: s.Tile.Stack, EnvironmentID: s.Tile.Env, Name: "nightly", Kind: "cron",
+			ImageRef: "busybox:1", Schedule: "0 3 * * *", Command: "echo hi",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Orch.PauseTile(t.Context(), cron.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		addr := sseAddr(t, s.Do(t, "GET", "/acme/shop/dev/-/tiles/nightly", nil).Body.String())
+		if body := s.Stream(t, addr, nil); strings.Contains(body, "event: word") {
+			t.Errorf("paused cron: unchanged status sent word:\n%s", body)
+		}
+	})
+}
+
+// A change between the draw and the stream's first read is sent once.
+func TestTileLiveWordChangedSinceDraw(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &tile.LiveEvery)
+	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		s.TileState(s.Tile.ID, "running")
+		addr := sseAddr(t, s.Do(t, "GET", drawer+"?tab=status", nil).Body.String())
+		s.TileState(s.Tile.ID, "exited")
+		if body := s.Stream(t, addr, nil); strings.Count(body, "event: word\n") != 1 {
+			t.Errorf("word sent %d times, want once:\n%s", strings.Count(body, "event: word\n"), body)
+		}
+	})
 }

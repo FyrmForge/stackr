@@ -31,7 +31,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	healthHandler := health.NewHandler(deps.Orch)
 	api.GET("/health", healthHandler.Health)
 
-	h := &v1.H{Orch: deps.Orch}
+	h := &v1.H{Orch: deps.Orch, CookieSecure: deps.CookieSecure}
 	// Changes wait out an upgrade's trial; the nodes' own calls and the CLI
 	// login go through (middleware.UpgradeHold).
 	hold := middleware.UpgradeHold(deps.Orch.UpgradeHeld,
@@ -85,7 +85,7 @@ var Gzip = server.GzipConfig{
 	Enabled: true,
 	Skipper: func(c *echo.Context) bool {
 		p := c.Request().URL.Path
-		return strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/logs/stream") || strings.HasSuffix(p, "/exec") ||
+		return strings.HasPrefix(p, "/-/live/") || strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/logs/stream") || strings.HasSuffix(p, "/exec") ||
 			strings.HasSuffix(p, "/terminal") || strings.HasSuffix(p, "/forward")
 	},
 }

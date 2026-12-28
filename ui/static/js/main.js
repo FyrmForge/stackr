@@ -63,6 +63,7 @@ function pollDirty(root) {
     if (!root) return false;
     return Array.prototype.some.call(root.querySelectorAll('input,select,textarea'), function (f) {
         if (f.type === 'hidden' || f.type === 'submit' || f.type === 'button' || f.type === 'file') return false;
+        if (f.dataset && 'look' in f.dataset) return false; // a canvas view option, kept in the browser
         if (f.type === 'checkbox' || f.type === 'radio') return f.checked !== f.defaultChecked;
         if (f.tagName === 'SELECT') {
             if (!f.multiple) {
@@ -193,43 +194,62 @@ document.addEventListener('htmx:sseOpen', function (evt) {
     if (el.hasAttribute('sse-close')) return;
     if (el.id === 'graph') { document.dispatchEvent(new Event('graph-stale')); return; }
     var r = el.hasAttribute('data-poll-retry') ? el : el.querySelector('[data-poll-retry]');
-    if (r) htmx.trigger(r, r.getAttribute('data-poll-retry'));
+    if (!r) return;
+    var log = el.querySelector('log-pane [sse-connect]');
+    r._log = log && log.getAttribute('sse-connect');
+    htmx.trigger(r, r.getAttribute('data-poll-retry'));
+});
+// That refresh starts an open log anew with its last lines: the pane says so, unless it is another container's log.
+document.addEventListener('htmx:afterSwap', function (evt) {
+    var c = evt.detail && evt.detail.requestConfig, r = c && c.elt;
+    if (!r || !r._log) return;
+    var p = document.querySelector('side-drawer log-pane'), s = p && p.querySelector('[sse-connect]');
+    if (s && s.getAttribute('sse-connect') === r._log) p.setAttribute('gap', '');
+    r._log = null;
 });
 
 // Live regions that hold one stream each ([data-stream]: the header's problem
-// banner, Overview's tab) are connected only while the tab is visible. A
-// browser allows 6 connections per host over HTTP/1.1, and a few background
-// tabs would use them all. Hidden: the stream is closed and sse-connect taken
+// banner, Overview's tab) are connected only while the tab is visible, so a
+// background tab costs no reads. With STACKR_LIVE=sse it also saves
+// connections: a browser allows 6 per host over HTTP/1.1. Hidden: the stream is closed and sse-connect taken
 // off. Visible again: the attribute is back and htmx processes the element
 // anew, so the sse extension opens a fresh stream, which sends the current
 // state at connect. The extension's own reconnect after an error is left alone
 // while the tab is visible (a stream still connecting or open is never doubled).
 (function () {
-    // every stream the sse extension opens, by url: the one place that can close
-    // them all, whatever the extension or a morph did to the element since
-    var made = {};
-    var create = htmx.createEventSource || function (u) { return new EventSource(u, { withCredentials: true }); };
-    htmx.createEventSource = function (u) {
-        // one stream per region, by construction: a newer one replaces any older
-        if (document.querySelector('[data-stream="' + CSS.escape(u) + '"]')) liveSources(u).forEach(function (o) { o.close(); });
-        var e = create(u);
-        (made[u] = made[u] || []).push(e);
-        return e;
-    };
-    function liveSources(u) {
-        made[u] = (made[u] || []).filter(function (e) { return e.readyState !== 2; });
-        return made[u];
+    // Each element that has a stream. htmx does not close a stream
+    // whose element was dropped without its cleanup (a morph, a clone, a drawer
+    // emptied by replaceChildren), so the sweep closes those once they are off the page.
+    var opened = new Set();
+    // when the element is processed, not at sseOpen: one dropped while still connecting must go too
+    document.addEventListener('htmx:afterProcessNode', function (evt) {
+        if (evt.target.hasAttribute && evt.target.hasAttribute('sse-connect')) opened.add(evt.target);
+    });
+    function sweep() {
+        opened.forEach(function (el) {
+            if (el.isConnected) return;
+            opened.delete(el);
+            var d = el['htmx-internal-data'];
+            if (d && d.sseEventSource) d.sseEventSource.close();
+        });
+    }
+    document.addEventListener('htmx:afterSettle', sweep);
+    document.addEventListener('drawer-closed', sweep);
+    setInterval(sweep, 15000); // a bare remove() fires no event; the beat is off in sse mode
+    function live(el) {
+        var d = el['htmx-internal-data'], s = d && d.sseEventSource;
+        return !!s && s.readyState !== 2; // open, or the extension is reconnecting it
     }
     function connect(el) {
-        var u = el.getAttribute('data-stream');
-        if (liveSources(u).length) return; // open, or the extension is reconnecting it
-        el.setAttribute('sse-connect', u);
+        if (live(el)) return;
+        el.setAttribute('sse-connect', el.getAttribute('data-stream'));
         var d = el['htmx-internal-data'];
         if (d) d.initHash = null; // same attributes as before: make htmx process it again
         htmx.process(el);
     }
     function disconnect(el) {
-        liveSources(el.getAttribute('data-stream')).forEach(function (e) { e.close(); });
+        var d = el['htmx-internal-data'];
+        if (d && d.sseEventSource) d.sseEventSource.close();
         el.removeAttribute('sse-connect'); // a reconnect timer then finds nothing to open
     }
     function sync(root) {
@@ -636,11 +656,19 @@ document.addEventListener('input', function (evt) {
 })();
 
 // A canvas dropped a stream update while a note had focus: fetch the page's graph now.
+// Once the fetch has landed, the canvas stream opens again, so its footers and graph come after the fetched
+// markup and an old answer cannot land on a newer frame. A failed fetch leaves the stream alone.
 document.addEventListener('graph-stale', function () {
     // The stream swaps the canvas inside #graph (which owns the SSE connection): do the same, and leave ?drawer= out so no drawer is touched.
     var u = new URL(location.href);
     u.searchParams.delete('drawer');
-    htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' });
+    htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' }).then(function () {
+        var g = document.getElementById('graph');
+        if (!g) return;
+        var d = g['htmx-internal-data'];
+        if (d) d.initHash = null; // same sse-connect as before: htmx would skip the element
+        htmx.process(g); // the sse extension closes the old stream and opens a new one
+    }, function () {});
 });
 
 // Idiomorph keeps element instances, so custom elements that draw themselves in
@@ -695,6 +723,10 @@ function problemFocusAfter(m) {
 document.addEventListener('htmx:beforeRequest', function (evt) {
     var b = evt.detail.elt;
     if (b.getAttribute && b.getAttribute('aria-disabled') === 'true' && b.hasAttribute('data-act')) evt.preventDefault();
+});
+// The out of date bar's Reload (live-socket.ts reveals it). A listener, not an inline handler: the CSP forbids those.
+document.addEventListener('click', function (evt) {
+    if (evt.target.closest && evt.target.closest('[data-reload]')) location.reload();
 });
 // Enter held down repeats: only the first press acts, never the row that moved up under the focus.
 document.addEventListener('keydown', function (evt) {

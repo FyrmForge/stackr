@@ -24,7 +24,10 @@ import (
 )
 
 // H holds the one orchestrator every handler calls.
-type H struct{ Orch *service.Orchestrator }
+type H struct {
+	Orch         *service.Orchestrator
+	CookieSecure bool // the panel's cookie scheme, for the socket origin rule
+}
 
 // list renders a nil slice as [], never null.
 func list[T any](xs []T, err error) ([]T, error) {

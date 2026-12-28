@@ -20,6 +20,8 @@ g.document = {
 };
 g.window = g;
 g.htmx = { trigger: () => {}, defineExtension: () => {} };
+// main.js runs a 15 s sweep: no timer, so node exits when the tests do
+(globalThis as { setInterval?: unknown }).setInterval = () => 0;
 await import("../static/js/main.js");
 const fire = (n: string) => (handlers[n] ?? []).forEach((f) => f({ detail: {}, target: {} }));
 

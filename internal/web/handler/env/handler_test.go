@@ -459,6 +459,7 @@ func TestCreateSlice(t *testing.T) {
 // A job's stream sends its rendered status, the finished state included,
 // then ends.
 func TestJobEvents(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery)
 	stream.PollEvery = 10 * time.Millisecond
 	s := webtest.New(t)
 	s.Healthy(s.Tile.Env)
@@ -639,12 +640,13 @@ func TestInstanceAndSliceRename(t *testing.T) {
 // region once at connect and again only when a region's markup changes: a
 // switchover with no standby is refused, not queued.
 func TestInstanceLiveStream(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	s := webtest.New(t)
 	pg := operated(t, s)
 	d := "/acme/shop/dev/-/instances/" + pg.Slug
 	page := s.Do(t, "GET", d, nil).Body.String()
-	if !strings.Contains(page, `sse-connect="`+d+`/live?tab=slices"`) {
+	if !strings.Contains(page, `sse-connect="`+d+`/live?tab=slices&amp;was=none"`) {
 		t.Fatalf("the overview does not open the live stream:\n%s", page)
 	}
 	for _, region := range []string{"pooler", "members", "failover", "sync", "overview", "slices"} {
@@ -676,6 +678,7 @@ func TestInstanceLiveStream(t *testing.T) {
 // A drawer opened before any job exists gets the job region on a later poll,
 // once a deploy is queued, without a reload.
 func TestInstanceLiveJobAppears(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
 	s := webtest.New(t)
 	pg := operated(t, s)
@@ -751,5 +754,64 @@ func TestCreateTileStepsDoNotCreate(t *testing.T) {
 	rec := s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{"what": {"database"}, "name": {"pg1"}, "step": {"3"}})
 	if rec.Header().Get("HX-Redirect") == "" {
 		t.Fatalf("the review's post did not create: %d", rec.Code)
+	}
+}
+
+// An instance drawer whose database is deleted while it is open ends its
+// stream instead of staying silent.
+func TestInstanceLiveEndsWhenDeleted(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	for _, tab := range []string{"overview", "settings"} {
+		t.Run(tab, func(t *testing.T) {
+			s := webtest.New(t)
+			pg := operated(t, s)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.DoCtx(ctx, t, "GET", "/acme/shop/dev/-/instances/"+pg.Slug+"/live?tab="+tab, nil)
+			}()
+			time.Sleep(100 * time.Millisecond)
+			if err := s.Store.Tiles.Delete(context.Background(), pg.ID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Error("the stream of a deleted instance is still open")
+			}
+		})
+	}
+}
+
+// A slice drawer whose slice is deleted while it is open ends its stream
+// instead of showing a stale read for ever.
+func TestSliceLiveEndsWhenDeleted(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	s := webtest.New(t)
+	ctx := context.Background()
+	operated(t, s)
+	main, err := s.Orch.CreateSliceTile(ctx, s.Tile.Env, "main", "shop:dev:pg", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/slices/main/live?tab=slices", nil)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := s.Store.Tiles.Delete(ctx, main.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("the stream of a deleted slice is still open")
 	}
 }

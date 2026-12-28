@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -34,8 +35,8 @@ const (
 // service checks again.
 func (h *handler) mountAddress(g *echo.Group, m echo.MiddlewareFunc) {
 	g.GET(nodesBase+"/:node/address-plan", h.addressPlan, m)
-	g.GET(nodesBase+"/:node/address/events", h.addressEvents, m)
-	g.GET(ui.Base+"/address/events", h.addressRegionEvents, m)
+	stream.GET(g, nodesBase+"/:node/address/events", wire.Address, h.addressEvents, m)
+	stream.GET(g, ui.Base+"/address/events", wire.Address, h.addressRegionEvents, m)
 	g.POST(nodesBase+"/:node/keep-address", h.nodeAct("network", "Kept.", func(c *echo.Context) error {
 		return h.orch.KeepTypedAddress(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
