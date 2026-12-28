@@ -348,21 +348,29 @@ func (d *Client) ExecTTY(
 		if err != nil || !insp.Running {
 			return err == nil || cerrdefs.IsNotFound(err)
 		}
-		_, err = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
-		return err == nil
+		_, _ = d.Exec(ctx, id, []string{"sh", "-c", `kill -HUP "$1"`, "sh", strconv.Itoa(pid)})
+		return false // sent is not gone: the next try looks
 	}
 	hup := func(pid int) {
-		if ctx.Value(noHangUpKey{}) != nil || hupTry(pid) {
+		if ctx.Value(noHangUpKey{}) != nil {
 			return
 		}
+		first := make(chan struct{})
 		go func() { // a worker that restarts does not answer for a moment
-			for range 30 {
-				time.Sleep(every)
-				if hupTry(pid) {
+			gone := hupTry(pid)
+			close(first)
+			for range 29 {
+				if gone {
 					return
 				}
+				time.Sleep(every)
+				gone = hupTry(pid)
 			}
 		}()
+		select { // a stopping panel ends right after: let the signal go out
+		case <-first:
+		case <-time.After(2 * time.Second):
+		}
 	}
 	ended := func(limit time.Duration) bool { // the exec is over, within limit
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), limit)
@@ -432,11 +440,7 @@ func (t *ttyConn) Read(b []byte) (int, error) {
 	if err == nil || errors.Is(err, net.ErrClosed) {
 		return n, err
 	}
-	limit := 500 * time.Millisecond // a reset: as before
-	if err == io.EOF {
-		limit = 2 * time.Second // a real exit may be marked late
-	}
-	if t.ended(limit) {
+	if t.ended(2 * time.Second) { // a real exit may be marked late
 		return n, io.EOF
 	}
 	if err == io.EOF {
