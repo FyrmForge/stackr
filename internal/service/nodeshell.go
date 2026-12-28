@@ -33,8 +33,8 @@ const (
 	shellExitWait = 2 * time.Second  // reading the exit code of a shell that ended itself
 	shellRetry    = 10 * time.Second // between the tries at a helper that will not come off
 	// The helper rm's the beat file every 5 seconds: a miss is a round the panel
-	// did not touch it (every 30 seconds). 18 misses in a row is 90 seconds, and
-	// 5760 rounds is the 8 hour life.
+	// did not touch it (every 30 seconds). 18 misses in a row stop it, up to 100
+	// seconds after the last touch, and 5760 rounds is the 8 hour life.
 	shellBeatLoop = `touch ` + shellBeatFile + `; missed=0; rounds=0; while [ $rounds -lt 5760 ] && [ $missed -lt 18 ]; do rounds=$((rounds+1)); if rm ` + shellBeatFile + ` 2>/dev/null; then missed=0; else missed=$((missed+1)); fi; sleep 5; done`
 )
 
@@ -56,7 +56,7 @@ const (
 	ShellExited = "exit"
 )
 
-// shellCmd joins the host namespaces but not its pids, so ExecTTY sees the shell pid.
+// shellCmd joins the host's other namespaces: the helper already shares its pids.
 var shellCmd = []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
 	"/usr/bin/env", "-i", "HOME=/root", "TERM=xterm-256color", "/bin/sh", "-l", "-c",
 	`cd "$HOME" 2>/dev/null || cd /; command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l`}
@@ -269,8 +269,8 @@ func (o *Orchestrator) NodeShell(ctx context.Context, by *Principal, sessionID, 
 }
 
 // hangUp is the shell's socket. The pump closes it before Finish, and a Docker
-// line slow to hang up must not hold the helper's removal: Close starts the
-// hang up and returns, and the hang up runs once however often Close is called.
+// line slow to close must not hold the helper's removal: Close starts the close,
+// once, and returns. No signal goes to the shell, the removal ends it.
 // A panic in Read, Write or Resize is offered on closed before the call returns,
 // so the pump ends the shell as a panel error and not as a lost line.
 type hangUp struct {
