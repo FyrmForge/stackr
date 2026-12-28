@@ -48,7 +48,8 @@ type SecretRowView struct {
 // secret row is a mask and a chip, and its box is blank (blank keeps it).
 // Every row's Save posts the one form.
 templ ParamEditor(v ParamEditorView) {
-	<form id="param-editor" hx-post={ v.Action } hx-target="#param-editor" hx-swap="outerHTML">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form id="param-editor" method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action } hx-target="#param-editor" hx-swap="outerHTML">
 		if v.ReadOnly {
 			<p class="banner mb-4">{ v.Why }</p>
 		}

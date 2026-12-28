@@ -15,6 +15,15 @@ const graph = {
   getAttribute: (n: string) => graph.attrs[n] ?? null,
   "htmx-internal-data": { initHash: "x" },
 };
+// the drawer's log pane as it is on the page now
+const paneOf = (url: string) => ({
+  marks: [] as string[],
+  setAttribute(n: string) {
+    this.marks.push(n);
+  },
+  querySelector: () => ({ getAttribute: () => url }),
+});
+let pane = paneOf("/logs?container=a");
 const fetches: unknown[][] = [];
 const opened: string[] = [];
 const processed: unknown[] = [];
@@ -23,7 +32,7 @@ let fail: () => void = () => {};
 g.document = {
   addEventListener: (n: string, f: Fn) => (handlers[n] ??= []).push(f),
   dispatchEvent: (e: { type: string }) => dispatched.push(e.type),
-  querySelector: () => null,
+  querySelector: (s: string) => (s === "side-drawer log-pane" ? pane : null),
   querySelectorAll: () => [],
   getElementById: (id: string) => (id === "graph" ? graph : null),
   body: {},
@@ -109,4 +118,20 @@ test("a failed graph fetch leaves the canvas stream as it was", async () => {
   await tick();
   assert.deepEqual(opened, []);
   assert.deepEqual(processed, []);
+});
+
+test("a drawer redrawn after a drop marks its log as having a gap, when it is the same log", () => {
+  const el = { id: "", hasAttribute: () => false, querySelector: (s: string) => (s.startsWith("log-pane") ? { getAttribute: () => "/logs?container=a" } : refresher) };
+  const swap = () => handlers["htmx:afterSwap"].forEach((f) => f({ target: {}, detail: { requestConfig: { elt: refresher } } }));
+  swap();
+  assert.deepEqual(pane.marks, [], "a redraw without a drop");
+  fire("htmx:sseError", el);
+  fire("htmx:sseOpen", el);
+  swap();
+  assert.deepEqual(pane.marks, ["gap"]);
+  fire("htmx:sseError", el);
+  fire("htmx:sseOpen", el);
+  pane = paneOf("/logs?container=b");
+  swap();
+  assert.deepEqual(pane.marks, [], "a new container starts a new log");
 });

@@ -36,6 +36,10 @@ class LogPane extends HTMLElement {
     onReset = () => {
         this.lines()?.replaceChildren();
         this.pinned = 0;
+        if (!this.hasAttribute("gap"))
+            return;
+        this.removeAttribute("gap");
+        this.lines()?.append(Object.assign(document.createElement("div"), { className: "text-rw-faint", textContent: "Some lines may be missing here." }));
     };
     onScroll = () => {
         const l = this.lines();
@@ -126,7 +130,7 @@ class LogPane extends HTMLElement {
     filter(node, c) {
         const rank = RANK[node.dataset.level ?? ""];
         const levelOK = c.min === "" || rank === undefined || rank <= (RANK[c.min] ?? 3);
-        node.hidden = !levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query));
+        node.hidden = node.dataset.level !== undefined && (!levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query)));
     }
 }
 customElements.define("log-pane", LogPane);

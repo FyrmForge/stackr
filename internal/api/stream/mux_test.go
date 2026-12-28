@@ -348,7 +348,7 @@ func TestMuxBroken(t *testing.T) {
 	}{
 		{"undeclared event", "canvas", watch(Msg{Name: "nope", Body: HTML("x")})},
 		{"wrong body class", "canvas", watch(Msg{Name: "graph", Body: "x"})},
-		{"frame over the bound", "canvas", watch(Msg{Name: "graph", Body: HTML(strings.Repeat("x", maxBytes))})},
+		{"frame over the bound", "canvas", watch(Msg{Name: "graph", Body: HTML(strings.Repeat("x", maxEvent))})},
 		{"failing poll", "canvas", func(c *echo.Context) error {
 			n := 0
 			return Watch(c, func(context.Context) ([]Msg, error) {
@@ -376,6 +376,35 @@ func TestMuxBroken(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A canvas of a thousand apps is over the queue's bytes in one frame: it goes
+// out once the queue is empty, and the sub lives on.
+func TestMuxBigFrame(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		body := strings.Repeat("x", maxBytes+1)
+		n := 0
+		p, m, _ := dial(t, panel(func(c *echo.Context) error {
+			return Watch(c, func(context.Context) ([]Msg, error) {
+				if n++; n > 2 {
+					return nil, nil
+				}
+				return []Msg{{Name: "footer:1", Body: HTML("f")}, {Name: "graph", Body: HTML(body)}}, nil
+			})
+		}), nil)
+		p.sub(t, 1, "/t/canvas")
+		p.want(t, "open 1 canvas")
+		time.Sleep(5 * time.Second) // the browser does not read: one big frame is held, never two
+		if _, b := held(m); b > maxEvent {
+			t.Errorf("holds %d bytes", b)
+		}
+		for i := range 4 {
+			g := p.recv(t)
+			if want := []int{1, len(body)}[i%2]; g.Op != "event" || len(g.Data) != want {
+				t.Fatalf("frame %d = %s, %d bytes, want an event of %d", i, g.Op, len(g.Data), want)
+			}
+		}
+	})
 }
 
 // The server's Recover answers a panic itself before the stream opened.

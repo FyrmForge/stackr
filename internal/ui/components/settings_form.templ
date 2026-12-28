@@ -234,7 +234,8 @@ templ ConfigRepoFields(v ConfigRepoView) {
 }
 
 templ SettingsForm(v SettingsFormView) {
-	<form id={ v.ID } if !v.ReadOnly { hx-post={ v.Action } } hx-target={ v.target() } hx-swap="outerHTML" class="group space-y-4">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form id={ v.ID } if !v.ReadOnly { method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action } } hx-target={ v.target() } hx-swap="outerHTML" class="group space-y-4">
 		if v.ReadOnly && v.Why != "" {
 			<p class="banner">{ v.Why }</p>
 		}

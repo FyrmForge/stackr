@@ -938,6 +938,10 @@ func TestTerminalLineLost(t *testing.T) {
 			time.AfterFunc(500*time.Millisecond, func() { _ = m.far.Close() })
 			return 0, broken
 		}, nil, false},
+		{"write fails, exit read 1.5 s later", func(m *memShell, _ []byte) (int, error) {
+			time.AfterFunc(1500*time.Millisecond, func() { _ = m.far.Close() })
+			return 0, broken
+		}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -993,7 +997,7 @@ func TestTerminalExitUnreadKeepsOutput(t *testing.T) {
 	_, _ = m.far.Write([]byte("bye")) // taken by the pump, which now waits on the client
 	_ = m.far.Close()
 	send(t, ws, websocket.MessageBinary, "q")
-	time.Sleep(2 * lostWait) // the client's stall
+	time.Sleep(3 * lostWait / 2) // the client's stall: past lostWait, under cleanupWait
 	got := drain(t, ws)
 	wantEnd(t, got, 7, "", websocket.StatusNormalClosure, "")
 	if got.out != "bye" {
@@ -1128,6 +1132,7 @@ func TestTerminalDeafUnderFlood(t *testing.T) {
 func TestSetupEndsOnStop(t *testing.T) {
 	cred := newCred()
 	cause := make(chan error, 1)
+	setup := make(chan struct{})
 	e := echo.New()
 	e.GET("/setup", func(c *echo.Context) error {
 		SetRights(c, cred.rights(""))
@@ -1138,6 +1143,7 @@ func TestSetupEndsOnStop(t *testing.T) {
 		defer release()
 		ctx, _, done := Setup(c, g)
 		defer done()
+		close(setup)
 		<-ctx.Done()
 		cause <- context.Cause(ctx)
 		return nil
@@ -1145,7 +1151,11 @@ func TestSetupEndsOnStop(t *testing.T) {
 	srv := httptest.NewServer(e)
 	defer srv.Close()
 	go func() { _, _ = http.Get(srv.URL + "/setup") }()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-setup:
+	case <-time.After(bound):
+		t.Fatal("the setup never started")
+	}
 	cancelSockets()
 	select {
 	case err := <-cause:

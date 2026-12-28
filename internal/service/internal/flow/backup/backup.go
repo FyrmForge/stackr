@@ -53,6 +53,9 @@ type Flow struct {
 	// backing up volumes that came back empty, and newest-N would push the
 	// good archives out.
 	PruneHold func(ctx context.Context) time.Time
+	// HalfWritten says the volume was half written at t: a good backup taken
+	// then prunes nothing.
+	HalfWritten func(ctx context.Context, volumeID string, t time.Time) (bool, error)
 
 	mu      sync.Mutex
 	running map[string]bool // volume id → claimed
@@ -212,8 +215,8 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		// Window retention, never count: the archive's WAL sits beside it. A
 		// failed base never reaches here, so a broken schedule cannot eat
 		// the archive.
-		if f.pruneHeld(ctx, sp.Prefix, r.ID) {
-			logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
+		if f.pruneHeld(ctx, sp.Prefix, r) {
+			logf(log, "not pruning yet: a half restored volume, or the first backup since a panel restore\n")
 		} else if n, err := f.PruneWindow(ctx, sp.Dest, path.Dir(sp.Prefix), sp.PITRDays, time.Now(), log); err != nil {
 			logf(log, "pruning the archive: %v\n", err)
 		} else if n > 0 {
@@ -229,8 +232,8 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	if sp.moveID != "" {
 		return f.stuckResult(ctx, r.ID, s, stuck)
 	}
-	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r.ID) {
-		logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
+	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r) {
+		logf(log, "not pruning yet: a half restored volume, or the first backup since a panel restore\n")
 	} else if sp.Trigger != bk.PreRestore {
 		var protect []string
 		if digest != nil {
@@ -303,12 +306,17 @@ func (f *Flow) walSegment(ctx context.Context, t store.Tile, argv []string) (str
 	return seg, err
 }
 
-func (f *Flow) pruneHeld(ctx context.Context, prefix, runID string) bool {
+func (f *Flow) pruneHeld(ctx context.Context, prefix string, r store.BackupRun) bool {
+	if f.HalfWritten != nil && r.VolumeID != nil {
+		if half, err := f.HalfWritten(ctx, *r.VolumeID, r.CreatedAt); half || err != nil {
+			return true
+		}
+	}
 	if f.PruneHold == nil {
 		return false
 	}
 	since := f.PruneHold(ctx)
-	return !since.IsZero() && f.Backups.FirstSince(ctx, prefix, since, runID)
+	return !since.IsZero() && f.Backups.FirstSince(ctx, prefix, since, r.ID)
 }
 
 // write produces the archive and uploads it: streamed for a live copy or a
@@ -635,7 +643,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	// Only after a good restore: a failed one may be retried from a run in
 	// the same prefix, and pre-restore runs never prune themselves.
 	defer func() {
-		if err == nil && pre.Keep > 0 && !in.SourceHalf {
+		if err == nil && pre.Keep > 0 && !in.SourceHalf && !in.TargetHalf {
 			f.Backups.Prune(ctx, open(pre.Dest), pre.Prefix, pre.Keep, preRun.ObjectKey)
 		}
 	}()

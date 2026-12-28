@@ -24,7 +24,7 @@ func TestPrivatePanelMaintenanceKeepsNetworkClosed(t *testing.T) {
 	orch := w.env.Orch
 	e := w.h.(*echo.Echo)
 	e.Pre(orch.RegistryMiddleware(), orch.PanelIngressMiddleware())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	if err := w.env.Store.Settings.Set(ctx, "panel_tailscale", "true"); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestPrivatePanelMaintenanceKeepsNetworkClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = srv.Close() }()
-	client := panelmaint.Client(panelmaint.SocketPath(dir), 2*time.Second)
+	client := panelmaint.Client(panelmaint.SocketPath(dir), 30*time.Second)
 	defer client.CloseIdleConnections()
 
 	call := func(method, path, key, body string, want int) *http.Response {

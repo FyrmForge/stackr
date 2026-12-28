@@ -239,16 +239,16 @@ func TestHeldMailButtonOpensTheChange(t *testing.T) {
 	r.reboot(t, box)
 	r.mailOn(t)
 	r.hold(t, AddressChange{ID: "un1", Old: ipX, New: ipY, At: r.now, Nodes: []string{"w1"}, Hold: HoldUnverified, Reason: ReasonCannotTest, Inside: true})
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.at(r.now.Add(5 * time.Minute))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 0 {
 		t.Fatalf("mail after 5 minutes: %d", box.count())
 	}
 	r.at(r.now.Add(10 * time.Minute))
-	r.o.addressNotices(ctx)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 {
 		t.Fatalf("mails after 15 minutes = %d", box.count())
@@ -275,13 +275,13 @@ func TestHeldMailNotSentWhenReleasedEarly(t *testing.T) {
 	r.mailOn(t)
 	r.hold(t, AddressChange{ID: "h1", Old: ipX, New: ipY, At: r.now, Nodes: []string{"w1"}, Hold: HoldOneSource})
 	r.at(r.now.Add(10 * time.Minute))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	must(t, r.o.updateAddressChanges(ctx, func(cs []AddressChange) ([]AddressChange, error) {
 		cs[0].Hold = ""
 		return cs, nil
 	}))
 	r.at(r.now.Add(30 * time.Minute))
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 0 {
 		t.Errorf("mails = %d", box.count())
@@ -364,7 +364,7 @@ func TestFinishedChangeThatMovedNothingIsQuiet(t *testing.T) {
 	done := r.now
 	r.hold(t, AddressChange{ID: "z", Old: ipX, New: ipY, At: done, DoneAt: &done, Nodes: []string{"w1"},
 		Done: []dnscap.ZoneMoved{{Zone: "home.dev", Old: ipX, New: ipY}}})
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if r.o.hasProblem(ctx, addrChangedAlert("z")) || box.count() != 0 {
 		t.Errorf("notice %v, mails %d", r.o.hasProblem(ctx, addrChangedAlert("z")), box.count())
@@ -375,7 +375,7 @@ func TestFinishedChangeThatMovedNothingIsQuiet(t *testing.T) {
 		t.Errorf("rows = %+v", out)
 	}
 	r.finish(t, "l", 0, done) // moved 0, left 1
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	r.o.WaitMail()
 	if box.count() != 1 || r.o.hasProblem(ctx, addrChangedAlert("l")) {
 		t.Errorf("left behind: mails %d, notice %v", box.count(), r.o.hasProblem(ctx, addrChangedAlert("l")))

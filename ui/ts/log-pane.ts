@@ -2,7 +2,7 @@
 // log: follow the tail, filter by minimum level, search, and toggle
 // timestamps and wrapping. htmx owns the stream and appends LogLine divs to
 // [data-lines]; this element only reads and hides them (the hidden
-// attribute), it never builds markup. It mirrors the stream's state onto
+// attribute), and builds no markup but the row for lines lost to a redraw. It mirrors the stream's state onto
 // [state] (the CSS words it in [data-status]), keeps the newest MAX lines,
 // and scrolling up off the tail turns follow off.
 const RANK: Record<string, number> = { error: 0, warn: 1, info: 2, debug: 3 };
@@ -47,6 +47,9 @@ class LogPane extends HTMLElement {
   private onReset = (): void => {
     this.lines()?.replaceChildren();
     this.pinned = 0;
+    if (!this.hasAttribute("gap")) return; // main.js: drawn again after a lost connection
+    this.removeAttribute("gap");
+    this.lines()?.append(Object.assign(document.createElement("div"), { className: "text-rw-faint", textContent: "Some lines may be missing here." }));
   };
 
   // only the reader's scroll up stops follow. A trim clamps scrollTop too, and
@@ -136,7 +139,7 @@ class LogPane extends HTMLElement {
   private filter(node: HTMLElement, c: { min: string; query: string }): void {
     const rank = RANK[node.dataset.level ?? ""];
     const levelOK = c.min === "" || rank === undefined || rank <= (RANK[c.min] ?? 3);
-    node.hidden = !levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query));
+    node.hidden = node.dataset.level !== undefined && (!levelOK || (c.query !== "" && !(node.textContent ?? "").toLowerCase().includes(c.query)));
   }
 }
 

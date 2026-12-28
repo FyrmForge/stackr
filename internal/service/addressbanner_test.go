@@ -130,7 +130,7 @@ func TestDNSBannerFollowsTheChange(t *testing.T) {
 		t.Fatal("banner missing")
 	}
 	r.holdOne(t)
-	r.o.addressNotices(ctx)
+	r.o.noticesForTest(ctx)
 	if msg, ok := r.banner(t); ok {
 		t.Fatalf("banner after the change = %q", msg)
 	}

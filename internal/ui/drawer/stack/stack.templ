@@ -138,7 +138,8 @@ templ move(icon, label, action string, ids []string, moved string, focus bool) {
 
 templ config(v SettingsView) {
 	<p class="text-xs text-rw-faint" data-hint>Bind a repository holding stackr-compose.yml and deploys read the stack from it.</p>
-	<form id="bar-stack-stack-1" data-bar novalidate if v.Base != "" { hx-post={ v.Base + "/config" } } hx-target={ target() } hx-swap="outerHTML">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form id="bar-stack-stack-1" data-bar novalidate if v.Base != "" { method="post" action={ templ.SafeURL(v.Base + "/config") } hx-post={ v.Base + "/config" } } hx-target={ target() } hx-swap="outerHTML">
 		@c.KeepOpen("config")
 		<fieldset disabled?={ v.Base == "" } class="space-y-4">
 			<legend class="sr-only">Config repository</legend>

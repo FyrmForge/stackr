@@ -83,8 +83,9 @@ func Setup(c *echo.Context, g *Guard) (ctx context.Context, ready func(), releas
 }
 
 // lostWait is what the read side gets to report a shell's exit once a write
-// to it has failed.
-const lostWait = time.Second
+// to it has failed. It is longer than the 2 s ExecTTY's Read may spend asking
+// Docker whether the shell exited, so a real exit is not called a lost line.
+const lostWait = 2500 * time.Millisecond
 
 // termEnd is why a terminal ends and what goes out last.
 type termEnd struct {

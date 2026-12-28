@@ -455,8 +455,11 @@ Pass the form struct and errors map:
 
 ```
 templ createForm(c *echo.Context, f CreateForm, errors map[string]string) {
+    // templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
     <form
         id="create-form"
+        method="post"
+        action="/things"
         hx-post="/things"
         hx-swap="outerHTML"
         hx-target="#create-form"
@@ -494,9 +497,23 @@ All in `internal/ui/components`:
 ### CSRF Token
 
 `render.Page` puts the token from `c.Get("csrf")` into the layout's
-`<body hx-headers>`, so every htmx request carries `X-CSRF-Token`. Forms are
-htmx-only (`hx-post`, never `method`/`action`: templint's `htmx-conflict`),
-so no form needs a hidden token field.
+`<body hx-headers>`, so every htmx request carries `X-CSRF-Token`, and no form
+needs a hidden token field. Forms submit through htmx (`hx-post`).
+
+A form that can hold a secret (password, token, key, env value) also carries
+`method="post"` and an `action` with the same URL: when scripts fail to load,
+the browser would otherwise submit it as a GET and put the secret in the URL.
+Put the ignore comment on the line above it:
+
+```templ
+// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+<form method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action }>
+```
+
+- A form with a file input also needs `enctype="multipart/form-data"`, or only
+  the file's name is sent.
+- A form whose buttons do the posting gets `method="dialog"` and no `action`:
+  a native submit then sends nothing.
 
 ### Flash Messages
 

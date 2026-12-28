@@ -308,7 +308,7 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 	}); err != nil {
 		slog.Warn("address: judging changes", "err", err)
 	}
-	o.addressNotices(ctx)
+	o.detach(ctx, o.addressNotices) // a slow node never holds up the watch
 }
 
 // addrLookupProblem is the amber problem for a lookup that has said nothing

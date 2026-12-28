@@ -24,6 +24,9 @@ const (
 	// a slow tab costs little memory and its producers wait instead.
 	maxEvents = 16
 	maxBytes  = 2 << 20
+	// One event may be bigger when it is alone in the queue: a canvas is about
+	// 2.3 KB per app.
+	maxEvent = 8 << 20
 
 	// Answers (open, closed) never wait, so a browser that asks and does not
 	// read is dropped instead of growing the queue.

@@ -957,6 +957,12 @@ func (f *Flow) readFileIngress(ctx context.Context, w *work, tiles map[string]Ti
 	return nil
 }
 
+// privateIngress is whether the ingress name keeps addresses private; nil
+// hook counts none.
+func (f *Flow) privateIngress(ctx context.Context, orgID, name string) bool {
+	return f.PrivateIngress != nil && f.PrivateIngress(ctx, orgID, name)
+}
+
 // planDomains: the file's domains vs the tile's rows, by host+path.
 func (f *Flow) planDomains(
 	ctx context.Context,
@@ -1027,7 +1033,7 @@ func (f *Flow) planDomains(
 		want[key] = true
 		for _, o := range all {
 			if domKey(o.Host, o.Path) == key && o.TileID != old.ID {
-				p.block("tile %s: %s is already routed to another tile", name, key)
+				p.block("tile %s: %s is already routed to another tile. Moved in two promotes, it takes the domain's default unless the new row names tile_ingress", name, key)
 			}
 		}
 		row, ok := findDomain(have, key)
@@ -1060,10 +1066,16 @@ func (f *Flow) planDomains(
 				return err
 			}
 		}
+		// a file row that names no ingress keeps the private pick its stored
+		// row has; a public pick goes back to the zone default as before
+		keep := ok && sp.TileIngress == "" && row.TileIngress != "" && f.privateIngress(ctx, w.st.OrgID, row.TileIngress)
 		if f.CheckHostRow != nil {
 			explicit := sp.TileIngress
 			if explicit == "" && ok && row.TileIngress != "" {
 				explicit = ClearsPick
+			}
+			if keep {
+				explicit = row.TileIngress
 			}
 			err := f.CheckHostRow(ctx, w.st.OrgID, host, explicit, w.e.Slug, w.e.Type == environment.Ephemeral)
 			_, conflict := errs.IsConflict(err)
@@ -1082,6 +1094,12 @@ func (f *Flow) planDomains(
 				p.block("tile %s: domain %s: %v", name, host, err)
 			case err != nil:
 				return err
+			}
+		}
+		if keep {
+			sp.TileIngress = row.TileIngress
+			if msg := fmt.Sprintf("%s stays private (%s). To open it, write tile_ingress: direct", host, row.TileIngress); !slices.Contains(p.Warnings, msg) {
+				p.Warnings = append(p.Warnings, msg)
 			}
 		}
 		rowID := ""

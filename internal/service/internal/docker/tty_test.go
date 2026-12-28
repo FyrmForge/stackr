@@ -98,3 +98,173 @@ func TestExecTTYCloseOnce(t *testing.T) {
 		t.Errorf("inspects = %d, want 1", n)
 	}
 }
+
+// answerJSON writes a daemon JSON answer; every answer carries the API version.
+func answerJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Api-Version", "1.45")
+	_, _ = w.Write([]byte(body))
+}
+
+// rawConn hijacks an attach into a raw stream and hands the connection to f.
+func rawConn(w http.ResponseWriter, r *http.Request, f func(net.Conn)) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"))
+	f(conn)
+}
+
+// fakeShell is a terminal daemon. The shell is exec "e": its attach runs shell
+// on the hijacked connection, its inspect answers status for the n-th call. The
+// hang-up, exec "k", exits 0 at once and its create body goes to kills.
+func fakeShell(t *testing.T, shell func(net.Conn), status func(n int32) (int, bool), kills chan<- string) *Client {
+	t.Helper()
+	var inspects atomic.Int32
+	return daemonAt(t, func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/exec"):
+			body, _ := io.ReadAll(r.Body)
+			id := "e"
+			if strings.Contains(string(body), "kill -HUP") {
+				id = "k"
+				select {
+				case kills <- string(body):
+				default:
+				}
+			}
+			answerJSON(w, `{"Id":"`+id+`"}`)
+		case strings.HasSuffix(path, "/start") && strings.Contains(path, "/exec/k/"):
+			rawConn(w, r, func(net.Conn) {})
+		case strings.HasSuffix(path, "/start"):
+			rawConn(w, r, shell)
+		case strings.HasSuffix(path, "/json") && strings.Contains(path, "/exec/k/"):
+			answerJSON(w, `{"ID":"k","Running":false}`)
+		case strings.HasSuffix(path, "/json"):
+			code, running := status(inspects.Add(1))
+			if code != http.StatusOK {
+				w.WriteHeader(code)
+				return
+			}
+			answerJSON(w, fmt.Sprintf(`{"ID":"e","Running":%t}`, running))
+		default:
+			answerJSON(w, `{}`)
+		}
+	})
+}
+
+// The shell's pid comes only after the caller gave up: ExecTTY returns at once,
+// and the shell is still hung up.
+func TestExecTTYPIDAfterCancelHangsUp(t *testing.T) {
+	stop := make(chan struct{})
+	attached := make(chan struct{}, 1)
+	sendPid := make(chan struct{})
+	kills := make(chan string, 4)
+	d := fakeShell(t, func(c net.Conn) {
+		attached <- struct{}{}
+		select {
+		case <-sendPid:
+			_, _ = c.Write([]byte("4242\n"))
+		case <-stop:
+		}
+		<-stop
+	}, func(int32) (int, bool) { return http.StatusOK, true }, kills)
+	t.Cleanup(func() { close(stop) }) // before the daemon closes
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.ExecTTY(ctx, "c", []string{"sh"})
+		done <- err
+	}()
+	<-attached
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled terminal answered no error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ExecTTY still waiting after ctx ended")
+	}
+	close(sendPid)
+	select {
+	case body := <-kills:
+		if !strings.Contains(body, "kill -HUP") || !strings.Contains(body, `"4242"`) {
+			t.Errorf("hang-up exec = %s", body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the shell was never hung up after its pid came")
+	}
+}
+
+// The attach never answers: the terminal returns when its ctx ends.
+func TestExecTTYAttachNeverAnswersGivesUp(t *testing.T) {
+	stop := make(chan struct{})
+	started := make(chan struct{}, 1)
+	d := daemonAt(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/start") {
+			answerJSON(w, `{"Id":"e"}`)
+			return
+		}
+		started <- struct{}{}
+		<-stop
+	})
+	t.Cleanup(func() { close(stop) }) // before the daemon closes
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := d.ExecTTY(ctx, "c", []string{"sh"})
+		done <- err
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled terminal answered no error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ExecTTY still waiting on the attach after ctx ended")
+	}
+}
+
+// The first hang-up inspects fail: Close returns at once and the hang-up is
+// retried until the exec answers, so the kill still arrives.
+func TestExecTTYCloseRetriesHangUp(t *testing.T) {
+	old := hupEvery
+	hupEvery = 10 * time.Millisecond
+	t.Cleanup(func() { hupEvery = old })
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) }) // before the daemon closes
+	kills := make(chan string, 4)
+	d := fakeShell(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("4242\n"))
+		<-stop
+	}, func(n int32) (int, bool) {
+		if n <= 2 {
+			return http.StatusInternalServerError, false
+		}
+		return http.StatusOK, true
+	}, kills)
+	conn, _, _, err := d.ExecTTY(context.Background(), "c", []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_ = conn.Close()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Close took %v", took)
+	}
+	select {
+	case body := <-kills:
+		if !strings.Contains(body, `"4242"`) {
+			t.Errorf("hang-up exec = %s", body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the hang-up was never retried")
+	}
+}

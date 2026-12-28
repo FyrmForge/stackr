@@ -270,12 +270,7 @@ func shellAdminUser(t *testing.T, s *webtest.Site) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := s.Store.Users.Get(t.Context(), uid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.PasswordHash = hash
-	if err := s.Store.Users.Update(t.Context(), u); err != nil {
+	if err := s.Store.Users.SetColumn(t.Context(), uid, "password_hash", hash, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return uid, s.Session(t, uid)

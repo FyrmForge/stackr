@@ -28,7 +28,6 @@ type UserStore interface {
 	Get(ctx context.Context, id string) (User, error)
 	GetByEmail(ctx context.Context, email string) (User, error)
 	List(ctx context.Context) ([]User, error)
-	Update(ctx context.Context, u User) error
 	// SetColumn writes one column and updated_at by id. col is a column name
 	// from code, never input.
 	SetColumn(ctx context.Context, id, col string, val any, at time.Time) error

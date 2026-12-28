@@ -187,6 +187,25 @@ func TestPreRestorePrunedAfterRestore(t *testing.T) {
 	}
 }
 
+// The backup taken before repairing a half written volume counts for nothing:
+// it must not push good archives out.
+func TestNoPreRestorePruneForAHalfWrittenTarget(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	must(t, err)
+	pre := Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, ""), Keep: 1}
+	dir := filepath.Join(w.dest.Endpoint, pre.Prefix)
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "20200101-000000-old.tar.gz.age"), nil, 0o600))
+	must(t, w.f.Restore(ctx, Restore{RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub, Pre: pre, TargetHalf: true}, io.Discard))
+	keys, err := open(w.dest).List(ctx, pre.Prefix+"/")
+	must(t, err)
+	if len(keys) != 2 {
+		t.Errorf("after restore: %v", keys)
+	}
+}
+
 // A corrupt archive fails verification before anything is stopped or wiped.
 func TestCorruptArchiveTouchesNothing(t *testing.T) {
 	w := setup(t)

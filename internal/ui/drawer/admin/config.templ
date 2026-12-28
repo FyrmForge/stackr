@@ -121,7 +121,8 @@ templ configForm(v ConfigView) {
 	if len(v.Connectors) == 0 && v.Repo == "" {
 		<p class="text-sm text-rw-muted">Create a server connector first, in <a href={ templ.SafeURL(Href("connectors")) } hx-get={ Href("connectors") } hx-target="#main" hx-push-url="true" class="link">Connectors</a>. The server file is fetched through it.</p>
 	} else {
-		<form novalidate hx-post={ v.Base + "/config" } hx-target={ target() } hx-swap="outerHTML">
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form novalidate if v.Base != "" { method="post" action={ templ.SafeURL(v.Base + "/config") } } hx-post={ v.Base + "/config" } hx-target={ target() } hx-swap="outerHTML">
 			<fieldset disabled?={ v.Base == "" } class="space-y-4">
 				<legend class="sr-only">Config repository</legend>
 				<div>

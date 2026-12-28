@@ -143,6 +143,7 @@ func (r *addrRig) passes(n int) {
 	r.o.trustAsync.Wait() // a pass a switch to Automatic started in the background
 	for range n {
 		r.o.CheckAddresses(context.Background())
+		r.o.trustAsync.Wait() // its notice pass
 	}
 }
 
@@ -602,6 +603,7 @@ func TestAddressOwnInterfaceChangeRaisesTheSameEvent(t *testing.T) {
 	if r.found(t, ctl) != ipX {
 		t.Fatalf("remembered %q", r.found(t, ctl))
 	}
+	r.o.SettleForTest() // no background pass may read the interfaces while they change
 	iface[0].Prefixes = []string{ipY + "/24"}
 	r.passes(2)
 	cs := r.changes(t)

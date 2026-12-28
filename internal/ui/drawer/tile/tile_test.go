@@ -432,3 +432,26 @@ func TestEntrypointFieldRenders(t *testing.T) {
 		}
 	}
 }
+
+// The variables row editor posts natively as well as through htmx: without
+// scripts its values (secrets are often here) must not land in the URL.
+func TestEnvRowEditorPostsNatively(t *testing.T) {
+	var b strings.Builder
+	if err := Env(View{Base: "/t"}, EnvView{Rows: []EnvRow{{Name: "A", Value: "1"}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/t/env?open=variables"`) {
+		t.Errorf("variables row editor without a native post: %s", b.String())
+	}
+}
+
+// A forward auth URL can carry a token.
+func TestAddDomainPostsNatively(t *testing.T) {
+	var b strings.Builder
+	if err := addDomain(View{Base: "/t"}, DomainsView{}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/t/domains?open=network"`) {
+		t.Errorf("add domain form without a native post: %s", b.String())
+	}
+}

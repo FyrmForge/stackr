@@ -920,7 +920,8 @@ templ Shares(v SharesView) {
 		}
 		if v.Add != "" {
 			@c.AddFold("Add share") {
-			<form novalidate hx-post={ v.Add } hx-target={ target() } hx-swap="outerHTML" class="space-y-4 [&:has(option[value=nfs]:checked)_[data-smb]]:hidden">
+			// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+			<form novalidate method="post" action={ templ.SafeURL(v.Add) } hx-post={ v.Add } hx-target={ target() } hx-swap="outerHTML" class="space-y-4 [&:has(option[value=nfs]:checked)_[data-smb]]:hidden">
 				@c.Field(c.FieldView{Name: "slug", Label: "Name", Required: true, Help: "Tiles mount it as share:<name>."})
 				<div>
 					<label for="share-kind" class="label">Kind</label>
@@ -1018,7 +1019,8 @@ templ latestPlan(v ConfigView) {
 // configForm is the binding as it was: the fields, Save and plan, Plan now,
 // and Unbind. Bound, it is folded behind "Change".
 templ configForm(v ConfigView) {
-	<form novalidate hx-post={ v.Base + "/config" } hx-target={ target() } hx-swap="outerHTML">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form novalidate if v.Base != "" { method="post" action={ templ.SafeURL(v.Base + "/config") } } hx-post={ v.Base + "/config" } hx-target={ target() } hx-swap="outerHTML">
 		<fieldset disabled?={ v.Base == "" } class="space-y-4">
 			<legend class="sr-only">Config repository</legend>
 			if v.Base == "" {
@@ -1071,7 +1073,8 @@ func (v PickerView) noRepos() bool {
 }
 
 templ Picker(v PickerView) {
-	<form novalidate hx-post={ v.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-5">
+	// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+	<form novalidate method="post" action={ templ.SafeURL(v.Action) } hx-post={ v.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-5">
 		<div>
 			<label class="label" for="bind-conn">Connector</label>
 			<select id="bind-conn" name="connector_id" class="input">

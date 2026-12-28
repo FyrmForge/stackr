@@ -954,6 +954,11 @@ func (o *Orchestrator) restoreSomeThenDeploy(ctx context.Context, envID string, 
 			return Job{}, notes, err
 		}
 		newest, err := o.newestBackup(ctx, v.ID)
+		if errors.Is(err, errOnlyHalfBackups) {
+			why = append(why, "Every backup of "+v.Slug+" was taken while it was half restored.")
+			readErr = append(readErr, err)
+			continue
+		}
 		if err != nil {
 			return Job{}, notes, err
 		}
@@ -1137,19 +1142,32 @@ func (o *Orchestrator) restoredSince(ctx context.Context, j store.Job) bool {
 	return err == nil && i >= 0 && js[i].State == job.Done && !job.HalfWritten(js[i])
 }
 
+var errOnlyHalfBackups = errs.Refusedf("every backup was taken while the volume was half restored")
+
 // newestBackup is the volume's newest finished backup run, nil when it has
 // none. A pre-restore run is skipped: on a lost volume it is the empty one
-// the restore itself took, not data.
+// the restore itself took, not data. So is one taken while the volume was half
+// restored; with none but those the error is errOnlyHalfBackups.
 func (o *Orchestrator) newestBackup(ctx context.Context, volumeID string) (*store.BackupRun, error) {
 	runs, err := o.store.BackupRuns.ListByVolume(ctx, volumeID)
 	if err != nil {
 		return nil, err
 	}
 	var newest *store.BackupRun
+	bad := false
 	for i, r := range runs {
 		if r.Status == backup.Done && r.Trigger != backup.PreRestore && (newest == nil || r.CreatedAt.After(newest.CreatedAt)) {
-			newest = &runs[i]
+			half, err := o.jobRows.HalfWrittenAt(ctx, volumeID, r.CreatedAt)
+			if err != nil {
+				return nil, err
+			}
+			if bad = bad || half; !half {
+				newest = &runs[i]
+			}
 		}
+	}
+	if newest == nil && bad {
+		return nil, errOnlyHalfBackups
 	}
 	return newest, nil
 }

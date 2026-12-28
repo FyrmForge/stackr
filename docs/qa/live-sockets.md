@@ -69,7 +69,8 @@ Each step says what to do, then what you should see.
 
 ## Results
 
-Walked 25-12 on a fake Docker host. "Live" is a change made elsewhere that
+Walked 25-12 on a fake Docker host and 26-12 on a test VM with real Docker,
+Caddy with TLS and a worker node. "Live" is a change made elsewhere that
 arrives, "after a drop" the state once the socket is back.
 
 | Screen | Live | After a drop | Note |
@@ -83,11 +84,13 @@ arrives, "after a drop" the state once the socket is back.
 | App drawer | yes | yes | own Stop and Start too |
 | Database drawer | yes | yes | |
 | Job status | yes | yes | |
-| Logs | yes | yes | no line lost or doubled over 20 s offline |
-| Terminal | yes | starts anew | fake shell only |
-| Slice drawer | not seen | not seen | subscribes; the fake host has no extensions |
-| Metrics | not seen | not seen | subscribes; the fake host has no points |
-| Tailscale, outside connector, move progress | not seen | not seen | cannot be produced on the fake host |
+| Logs | yes | yes | with Follow off no line lost or doubled over 20 and 60 s offline, see the limits |
+| Terminal | yes | starts anew | real shells on the controller and a worker |
+| Slice drawer | yes | not tried | |
+| Metrics | yes | not tried | |
+| Outside connector | yes | not tried | |
+| Move progress | yes | yes | no Postgres move |
+| Tailscale | setup and errors | not tried | the test VM cannot join a tailnet |
 
 ## Known limits
 
@@ -97,12 +100,34 @@ arrives, "after a drop" the state once the socket is back.
   row.
 - A line can be missing when the connection drops while normal and error
   output arrive out of order.
+- With Follow on and no search typed, an open log is no better after a drop
+  than in v0.8.65: the drawer draws itself again and the log starts anew with
+  its last 200 lines. At 20 lines a second a cut of 20 s lost 230 lines on
+  screen and one of 60 s 1,038 (v0.8.65: 215 and 985). The row "Some lines
+  may be missing here." now says so.
+- A deploy that changes a route drops every socket: live views are back
+  within about 1.5 s, but an open terminal of any app ends with
+  "[disconnected]", as before the sockets.
 - With `STACKR_LIVE=sse` a busy log can freeze its tab.
 - A tab that falls back to EventSource keeps only the last 200 lines of an
   open log.
-- From about 20,000 lines a second an open log runs 6 to 10 seconds behind.
+- From about 20,000 lines a second an open log runs 6 to 10 seconds behind,
+  at 45,000 up to 37 seconds.
 - A user's 41st live connection is refused without a message. The tab
   shows what it loaded and tries again every 30 seconds.
+- A canvas update over 8 MiB, about 3,600 apps in one environment, is refused:
+  the canvas then loads itself again and again.
+- A connector that restarts in a new container during a drop keeps its log
+  address, so the panel cannot tell the logs apart: the row "Some lines may be
+  missing here." stands above the new container's lines, or is left out when
+  Follow is off or a search is typed.
+- When only the log connection falls back to event streams, an open log
+  starts anew with its last 200 lines, without that row.
+- When Docker takes a terminal's start and never answers, the user gets the
+  15 second message, but the panel keeps that one connection to Docker until
+  it ends.
+- When the line to Docker drops before a new shell has said its number, that
+  shell can stay behind in the container.
 - One view that sends more than the others can delay them: the turn taking
   is not strictly fair.
 - Views that wait for room hold their update outside the 2 MiB queue, so one

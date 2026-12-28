@@ -37,7 +37,7 @@ func (o *Orchestrator) pruneOld(ctx context.Context) {
 	keep := o.jobsToKeep(ctx)
 	if js, err := o.store.Jobs.ListFinishedBefore(ctx, cut, jobPruneBatch); err != nil {
 		slog.Warn("prune: jobs not listed", "err", err)
-	} else {
+	} else if keep != nil { // nil: what to keep could not be read
 		for _, j := range js {
 			if keep[j.ID] {
 				continue

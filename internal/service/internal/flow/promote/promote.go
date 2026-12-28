@@ -374,11 +374,6 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			return err
 		}
 		dw := w.domains[name]
-		for _, row := range dw.remove {
-			if err := d.Domains.Detach(ctx, row); err != nil {
-				return err
-			}
-		}
 		for id, sp := range dw.update {
 			row, err := d.Domains.Get(ctx, id)
 			if err != nil {
@@ -419,6 +414,16 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			// the replicas joined an ingress network after they started: the
 			// rules of a tile with no internet must name that address now
 			reroute = reroute || len(reps) > 0
+		}
+	}
+	// The removals come after every addition: a stop before them leaves each
+	// old route in place, and a new row without a name has taken the private
+	// pick of the host from the rows still there.
+	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
+		for _, row := range w.domains[name].remove {
+			if err := d.Domains.Detach(ctx, row); err != nil {
+				return err
+			}
 		}
 	}
 	if err := f.deleteTiles(ctx, w, e, log); err != nil {

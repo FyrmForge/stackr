@@ -161,3 +161,15 @@ func TestRowsChanged(t *testing.T) {
 		}
 	}
 }
+
+// Without scripts the browser sends the stack binding as a GET, which would
+// put the repository in the URL.
+func TestStackConfigPostsWithoutScripts(t *testing.T) {
+	var b strings.Builder
+	if err := config(SettingsView{Base: "/s"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/s/config"`) {
+		t.Errorf("config form without a native post: %s", b.String())
+	}
+}

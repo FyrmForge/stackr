@@ -33,14 +33,11 @@ func mailOn(t *testing.T, env *servicetest.Env) string {
 func userWithPassword(t *testing.T, env *servicetest.Env, addr, pw string) string {
 	t.Helper()
 	id := env.User(t, addr, false)
-	u, err := env.Store.Users.Get(context.Background(), id)
+	hash, err := user.HashPassword(pw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.PasswordHash, err = user.HashPassword(pw); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.Store.Users.Update(context.Background(), u); err != nil {
+	if err := env.Store.Users.SetColumn(context.Background(), id, "password_hash", hash, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return id

@@ -394,10 +394,7 @@ func TestSetSettingsAllOrNothing(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	before := func() int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.pushed) }
-	// New's boot push runs in the background: count from after it.
-	for i := 0; i < 200 && before() == 0; i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
+	w.orch.trustAsync.Wait() // the boot's own pushes: count from after them
 	n := before()
 	err := w.orch.SetSettings(ctx, map[string]string{
 		"panel_backup_schedule": "0 5 * * *",

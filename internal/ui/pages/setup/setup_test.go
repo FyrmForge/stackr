@@ -39,3 +39,23 @@ func TestApproveDestroysUsesPanelConfirm(t *testing.T) {
 		t.Error("native hx-confirm left")
 	}
 }
+
+// Without scripts the browser sends the server file and the git config as
+// GETs, which would put the repository in the URL.
+func TestSetupRepoFormsPostWithoutScripts(t *testing.T) {
+	var b strings.Builder
+	if err := ServerFile(ServerFileView{Base: "/s"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/s/bind"`) {
+		t.Errorf("server file form without a native post: %s", b.String())
+	}
+	b.Reset()
+	v := GitView{Base: "/s", Connected: true, Label: "Git", Loaded: true, Connectors: []Option{{Value: "c", Label: "GitHub"}}, Repos: []Repo{{FullName: "a/b"}}}
+	if err := ConfigBody(v).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ` method="post" action="/s/config"`) {
+		t.Errorf("git config form without a native post: %s", b.String())
+	}
+}
