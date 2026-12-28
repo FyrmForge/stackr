@@ -1291,3 +1291,22 @@ func TestNodeShellSlowCleanupKeepsTheExitCode(t *testing.T) {
 		t.Errorf("close rows = %q, want one with exit 7", details)
 	}
 }
+
+// The helper shares the host's pids: a hang up sent late could hit another
+// process of the host, so the line is opened without one.
+func TestNodeShellSendsNoHangUp(t *testing.T) {
+	t.Parallel()
+	w, by := shellDockerWorld(t)
+	f := steer(w)
+	asked := ""
+	f.tty = func(ctx context.Context) (io.ReadWriteCloser, func(uint, uint) error, func() (int, error), error) {
+		asked = fmt.Sprint(ctx) // names each value's key type
+		return f.Fake.ExecTTY(ctx, "c", nil)
+	}
+	sess, err := openShell(t, w, by, "w1", nil, nil)
+	must(t, err)
+	sess.Finish(ShellClientLeft)
+	if !strings.Contains(asked, "noHangUpKey") {
+		t.Errorf("ctx = %s, want WithoutHangUp", asked)
+	}
+}

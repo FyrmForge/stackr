@@ -286,6 +286,15 @@ func (d *Client) ExecStream(
 	return pr, wait, nil
 }
 
+type noHangUpKey struct{}
+
+// WithoutHangUp makes ExecTTY's Close send no signal, for a container in the
+// host's pid namespace: there a reused pid is another process of the host. The
+// caller removes the container, which kills everything in it.
+func WithoutHangUp(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noHangUpKey{}, true)
+}
+
 // ExecTTY runs cmd on a TTY and hands back the raw stream: no stdcopy
 // demux, a TTY merges stdout and stderr. resize follows the user's window;
 // exit reads the code once the stream has ended (WithoutCancel, as
@@ -343,7 +352,7 @@ func (d *Client) ExecTTY(
 		return err == nil
 	}
 	hup := func(pid int) {
-		if hupTry(pid) {
+		if ctx.Value(noHangUpKey{}) != nil || hupTry(pid) {
 			return
 		}
 		go func() { // a worker that restarts does not answer for a moment

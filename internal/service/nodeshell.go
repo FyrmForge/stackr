@@ -349,7 +349,7 @@ func (o *Orchestrator) attachShell(ctx context.Context, name string) (io.ReadWri
 		t := tty{err: errors.New("exec panicked")}
 		defer func() { got <- t }()
 		defer shellCaught(nil)
-		t.conn, t.resize, t.exit, t.err = o.docker.ExecTTY(ctx, name, shellCmd)
+		t.conn, t.resize, t.exit, t.err = o.docker.ExecTTY(docker.WithoutHangUp(ctx), name, shellCmd)
 	}()
 	select {
 	case t := <-got:

@@ -565,3 +565,53 @@ func TestTarVolumeStops(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The node shell's helper shares the host's pids, so its shell gets no hang up:
+// closing the line leaves it alone, and removing the helper kills it with every
+// job it started.
+func TestRemovalKillsAHostShell(t *testing.T) {
+	d, ctx := newClient(t)
+	name := uniq("stkr-it-shell")
+	if _, err := d.Run(ctx, ContainerSpec{Name: name, Image: testImage, Cmd: []string{"sleep", "300"},
+		Privileged: true, PidHost: true, DisableNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.StopRemove(WithForceRemoval(context.Background()), name) })
+	conn, _, _, err := d.ExecTTY(WithoutHangUp(ctx), name, []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
+		"/bin/sh", "-c", `sleep 301 & a=$!; nohup setsid sleep 302 >/dev/null 2>&1 & echo "pids $$ $a $! end"; wait`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids [3]int
+	out, b := "", make([]byte, 256)
+	for !strings.Contains(out, "end") {
+		n, err := conn.Read(b)
+		if out += string(b[:n]); err != nil {
+			t.Fatalf("read %q: %v", out, err)
+		}
+	}
+	if _, err := fmt.Sscanf(out[strings.Index(out, "pids"):], "pids %d %d %d", &pids[0], &pids[1], &pids[2]); err != nil {
+		t.Fatalf("%q: %v", out, err)
+	}
+	alive := func() (n int) {
+		for _, p := range pids {
+			if st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p)); err == nil && !strings.Contains(string(st), ") Z ") {
+				n++
+			}
+		}
+		return n
+	}
+	_ = conn.Close()
+	time.Sleep(2 * time.Second)
+	if n := alive(); n != 3 {
+		t.Errorf("%d of 3 processes left after the close, want all: something was signalled", n)
+	}
+	if err := d.StopRemove(WithForceRemoval(ctx), name); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); alive() > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d of 3 processes outlived the helper", alive())
+		}
+	}
+}
