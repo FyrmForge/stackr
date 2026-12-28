@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/FyrmForge/hamr/pkg/auth"
 	"github.com/FyrmForge/hamr/pkg/ctx"
 	"github.com/FyrmForge/hamr/pkg/logging"
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
@@ -164,7 +165,8 @@ func setupOpen(c *echo.Context) bool {
 // request queues record who asked.
 func acting(c *echo.Context, p *service.Principal) {
 	r := c.Request()
-	c.SetRequest(r.WithContext(service.WithActor(r.Context(), p.User.ID, p.KeyID)))
+	meta := service.RequestMeta{IP: c.RealIP(), UserAgent: r.UserAgent()}
+	c.SetRequest(r.WithContext(service.WithMeta(service.WithActor(r.Context(), p.User.ID, p.KeyID), meta)))
 }
 
 // Authed gates the routes about the caller alone: /me, the org list.
@@ -350,6 +352,15 @@ func differs[T any](row string, route *T, id func(*T) string) bool {
 func Principal(c *echo.Context) *service.Principal {
 	p, _ := hamrmw.GetSubject(c).(*service.Principal)
 	return p
+}
+
+// SessionID is the browser session behind the request, "" for a key.
+func SessionID(c *echo.Context) string {
+	s, _ := ctx.GetAs[*auth.Session](c, ctx.SessionKey)
+	if s == nil {
+		return ""
+	}
+	return s.ID
 }
 
 // ScopeOf is what Require resolved.

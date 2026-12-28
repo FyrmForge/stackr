@@ -99,24 +99,37 @@ func (h *diskHost) Disk(ctx context.Context, nodeID string, r hostdisk.Request) 
 	// the image is pulled outside the op deadline (a first pull is slow and is
 	// not a dead mount) under its own, so a hung registry never holds the
 	// caller's locks for good. A node that lost the image since gets one retry.
-	for try := 0; ; try++ {
-		ref, err := h.pull(ctx, nodeID)
-		if err != nil {
-			return hostdisk.Result{}, err
-		}
+	var res hostdisk.Result
+	err := h.withImage(ctx, nodeID, nil, func(ctx context.Context, ref string) error {
 		octx, cancel := context.WithTimeout(ctx, wait)
-		res, err := h.helper(octx, nodeID, ref, r, wait)
-		cancel()
-		if err != nil && try == 0 && errors.Is(err, docker.ErrNotFound) {
+		defer cancel()
+		var err error
+		res, err = h.helper(octx, nodeID, ref, r, wait)
+		return err
+	})
+	return res, err
+}
+
+// withImage runs fn with the helper image on the node. A run that finds the
+// image gone forgets the cache and runs once more, after a pull.
+func (h *diskHost) withImage(ctx context.Context, nodeID string, progress io.Writer, fn func(ctx context.Context, ref string) error) error {
+	for try := 0; ; try++ {
+		ref, err := h.pull(ctx, nodeID, progress)
+		if err != nil {
+			return err
+		}
+		err = fn(ctx, ref)
+		if try == 0 && errors.Is(err, docker.ErrNotFound) {
 			h.pulled.Delete(nodeID + " " + ref)
 			continue
 		}
-		return res, err
+		return err
 	}
 }
 
-// pull makes sure the helper image is on the node and names it.
-func (h *diskHost) pull(ctx context.Context, nodeID string) (string, error) {
+// pull makes sure the helper image is on the node and names it. progress gets
+// a line only when a pull really runs.
+func (h *diskHost) pull(ctx context.Context, nodeID string, progress io.Writer) (string, error) {
 	// one deadline for the whole image step: resolving the ref can wait for a
 	// publication, and the pull follows
 	pctx, cancel := context.WithTimeout(ctx, h.pullWait)
@@ -127,6 +140,9 @@ func (h *diskHost) pull(ctx context.Context, nodeID string) (string, error) {
 	}
 	if _, done := h.pulled.Load(nodeID + " " + ref); done {
 		return ref, nil
+	}
+	if progress != nil {
+		_, _ = io.WriteString(progress, "Getting the image\r\n")
 	}
 	if err := h.o.docker.Pull(docker.WithNode(pctx, nodeID), ref, "", io.Discard); err != nil {
 		return "", fmt.Errorf("pull %s: %w", ref, err)

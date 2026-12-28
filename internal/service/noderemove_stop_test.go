@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -47,5 +48,24 @@ func TestRemoveNodeRefusesAPausedContainer(t *testing.T) {
 	}
 	if len(*ran) != 0 || sawCall(f, "Stop(c1)") {
 		t.Errorf("ran %v, calls %v", *ran, callNames(f))
+	}
+}
+
+// A shell helper is stopped with the rest, but a failed remove does not start
+// it again: its heartbeat is gone and the shell with it.
+func TestRemoveNodeStopsButDoesNotRestartAShellHelper(t *testing.T) {
+	n := newTwoNodes(t)
+	f, _ := seedRemovable(t, n, "w2")
+	shell := map[string]string{installspec.LabelRole: shellRole, docker.LabelManaged: "true"}
+	f.Containers = append(f.Containers, docker.Container{ID: "c3", Name: "stackr-shell-x", State: "running", Labels: shell})
+	f.Err = map[string]error{"TarVolume(stackr-vol-leftover)": errors.New("disk full")}
+	fakeUninstall(t, nil)
+
+	err := n.orch.runRemoveNode(context.Background(), &jobs.Run{Log: io.Discard}, nodeJob{NodeID: "w2", By: "u-admin"})
+	if err == nil {
+		t.Fatal("the remove did not fail")
+	}
+	if !sawCall(f, "Stop(c3)") || sawCall(f, "Start(c3)") {
+		t.Errorf("calls = %v, want the shell helper stopped and not started", callNames(f))
 	}
 }
