@@ -82,6 +82,7 @@ var verbLevels = map[Verb]Level{
 	"serverplan.approve": LevelAdmin,
 	"connector.admin":    LevelAdmin, // server connectors: create, rename, share, delete
 	"serverparams.write": LevelAdmin, // server params: reveal secrets, set, delete
+	"node.shell":         LevelAdmin, // a root shell on a node: the panel's and the controller's
 }
 
 // User is the request's principal, loaded once per request from live rows:

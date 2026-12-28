@@ -184,7 +184,10 @@ func (o *Orchestrator) stopNodeContainers(ctx context.Context, log io.Writer) ([
 		if err := o.docker.Stop(ctx, c.ID); err != nil {
 			return stopped, fmt.Errorf("stopping %s: %w", c.Name, err)
 		}
-		stopped = append(stopped, c)
+		// a shell helper stays down: its shell goes with it
+		if c.Labels[installspec.LabelRole] != shellRole {
+			stopped = append(stopped, c)
+		}
 	}
 	return stopped, nil
 }

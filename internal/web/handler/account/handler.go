@@ -71,8 +71,10 @@ func (h *handler) Password(c *echo.Context) error {
 	err := h.orch.ChangePassword(
 		c.Request().Context(),
 		me(c).ID,
+		middleware.SessionID(c),
 		c.FormValue("current_password"),
 		c.FormValue("password"),
+		service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()},
 	)
 	if err == nil {
 		return respond.HTML(c, http.StatusOK, password(PasswordView{Done: true}))

@@ -13,6 +13,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -75,7 +76,7 @@ func TestAccessRevokePointsCutStreams(t *testing.T) {
 			must0(t, env.Orch.Logout(ctx, token))
 		}},
 		{"change password", false, false, func(t *testing.T, env *servicetest.Env, _ *outbox, _, id, _ string, _ *service.Principal) {
-			must0(t, env.Orch.ChangePassword(ctx, id, pw, next))
+			must0(t, env.Orch.ChangePassword(ctx, id, "sess-1", pw, next, service.RequestMeta{}))
 		}},
 		{"set password", false, false, func(t *testing.T, env *servicetest.Env, _ *outbox, _, id, _ string, _ *service.Principal) {
 			must0(t, env.Orch.SetPassword(ctx, id, next))
@@ -240,4 +241,47 @@ func mustSession(t *testing.T, env *servicetest.Env, id string) *service.Princip
 	p, err := env.Orch.SessionPrincipal(context.Background(), id)
 	must0(t, err)
 	return p
+}
+
+// Disabling and enabling an account each write one row with the actor and
+// the address, and a repeat of the same change writes none.
+// Fails first: no row was written.
+func TestUserDisableEnableWriteTheirRows(t *testing.T) {
+	t.Parallel()
+	env := servicetest.New(t)
+	id := env.User(t, "a@x", false)
+	ctx := store.WithActor(service.WithMeta(context.Background(), service.RequestMeta{IP: "203.0.113.5", UserAgent: "curl/8"}), id, "")
+	must0(t, env.Orch.DisableUser(ctx, id))
+	must0(t, env.Orch.DisableUser(ctx, id))
+	must0(t, env.Orch.EnableUser(ctx, id))
+	must0(t, env.Orch.EnableUser(ctx, id))
+	for _, action := range []string{"user.disable", "user.enable"} {
+		es, err := env.Orch.SecurityLog(context.Background(), service.SecurityFilter{Action: action})
+		must0(t, err)
+		if len(es) != 1 {
+			t.Fatalf("%s rows = %d, want 1", action, len(es))
+		}
+		if e := es[0]; e.ActorID != id || e.IP != "203.0.113.5" || e.UserAgent != "curl/8" || e.TargetKind != "user" || e.TargetID != id {
+			t.Errorf("%s row = %+v", action, e)
+		}
+	}
+}
+
+// A disable whose row cannot be written does not happen.
+// Fails first: the disable went through with no row.
+func TestUserDisableNeedsItsRow(t *testing.T) {
+	t.Parallel()
+	env := servicetest.New(t)
+	id := env.User(t, "b@x", false)
+	ctx := store.WithActor(context.Background(), id, "")
+	_, err := env.Store.DB().ExecContext(ctx, `DROP TABLE security_events`)
+	must0(t, err)
+	if err := env.Orch.DisableUser(ctx, id); err == nil {
+		t.Fatal("the disable passed with a broken log")
+	}
+	p, err := env.Orch.SessionPrincipal(ctx, id)
+	must0(t, err)
+	if !p.Access.Active {
+		t.Error("the account was disabled although its row failed")
+	}
 }

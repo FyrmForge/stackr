@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 )
@@ -565,3 +566,69 @@ func TestTarVolumeStops(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The node shell's helper shares the host's pids, so its shell gets no hang up:
+// closing the line leaves it alone. Removing the helper kills it with every job it
+// started, and so does a helper that stops by itself, the net under a dead panel
+// or a failed removal.
+func TestRemovalKillsAHostShell(t *testing.T) {
+	t.Run("removed", func(t *testing.T) { hostShellDies(t, "300", true) })
+	t.Run("stops itself", func(t *testing.T) { hostShellDies(t, "8", false) })
+}
+
+func hostShellDies(t *testing.T, life string, remove bool) {
+	t.Helper()
+	d, ctx := newClient(t)
+	name := uniq("stkr-it-shell")
+	if _, err := d.Run(ctx, ContainerSpec{Name: name, Image: testImage, Cmd: []string{"sh", "-c", "sleep " + life + "; true"},
+		Privileged: true, PidHost: true, DisableNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.StopRemove(WithForceRemoval(context.Background()), name) })
+	conn, _, _, err := d.ExecTTY(WithoutHangUp(ctx), name, []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
+		"/bin/sh", "-c", `sleep 301 & a=$!; nohup setsid sleep 302 >/dev/null 2>&1 & echo "pids $$ $a $! end"; wait`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids [3]int
+	out, b := "", make([]byte, 256)
+	for !strings.Contains(out, "end") {
+		n, err := conn.Read(b)
+		if out += string(b[:n]); err != nil {
+			t.Fatalf("read %q: %v", out, err)
+		}
+	}
+	if _, err := fmt.Sscanf(out[strings.Index(out, "pids"):], "pids %d %d %d", &pids[0], &pids[1], &pids[2]); err != nil {
+		t.Fatalf("%q: %v", out, err)
+	}
+	alive := func() (n int) {
+		for _, p := range pids {
+			if st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p)); err == nil && !strings.Contains(string(st), ") Z ") {
+				n++
+			}
+		}
+		return n
+	}
+	_ = conn.Close()
+	time.Sleep(2 * time.Second)
+	if n := alive(); n != 3 {
+		t.Errorf("%d of 3 processes left after the close, want all: something was signalled", n)
+	}
+	if remove {
+		if err := d.StopRemove(WithForceRemoval(ctx), name); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		waited, errc := d.cli.ContainerWait(ctx, name, container.WaitConditionNotRunning)
+		select {
+		case <-waited:
+		case err := <-errc:
+			t.Fatal(err)
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); alive() > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d of 3 processes outlived the helper", alive())
+		}
+	}
+}

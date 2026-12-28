@@ -200,7 +200,7 @@ func TestRotateMasterKeyRefusedOnEnvKey(t *testing.T) {
 	env := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.KeyFromEnv = true }))
 	admin, err := env.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, pw), "Adm")
 	must(t, err)
-	if err := env.orch.RotateMasterKey(ctx, admin.ID, pw); err == nil {
+	if err := env.orch.RotateMasterKey(ctx, admin.ID, pw, RequestMeta{}); err == nil {
 		t.Fatal("rotated an environment key")
 	}
 	if _, err := os.Stat(filepath.Join(env.orch.cfg.DataDir, installspec.KeyNextFile)); err == nil {
@@ -210,10 +210,10 @@ func TestRotateMasterKeyRefusedOnEnvKey(t *testing.T) {
 	w := newWorld(t)
 	admin, err = w.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, pw), "Adm")
 	must(t, err)
-	if err := w.orch.RotateMasterKey(ctx, admin.ID, "wrong"); err == nil {
+	if err := w.orch.RotateMasterKey(ctx, admin.ID, "wrong", RequestMeta{}); err == nil {
 		t.Fatal("rotated behind a wrong password")
 	}
-	must(t, w.orch.RotateMasterKey(ctx, admin.ID, pw))
+	must(t, w.orch.RotateMasterKey(ctx, admin.ID, pw, RequestMeta{}))
 	if _, err := secrets.New(readFile(t, w.orch.cfg.DataDir, installspec.KeyNextFile)); err != nil {
 		t.Errorf("next key: %v", err)
 	}
