@@ -94,6 +94,11 @@ func (o *Orchestrator) BranchSlice(ctx context.Context, by *Principal, sliceID s
 	if st.ConfigRepo != "" {
 		return Tile{}, Job{}, errs.Conflictf("stack %s is config-managed; a branch there would be swept by its stack file", st.Slug)
 	}
+	if in.At == "" {
+		if err := o.refuseHalfWritten(ctx, srcInst); err != nil {
+			return Tile{}, Job{}, err
+		}
+	}
 	from, err := o.branchFrom(ctx, srcInst, st, env, in.Instance)
 	if err != nil {
 		return Tile{}, Job{}, err

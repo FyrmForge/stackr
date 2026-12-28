@@ -237,6 +237,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 	if err := o.volumes.EnsureTool(ctx, v); err != nil {
 		return err
 	}
+	halfWiped := false
 	if p.StopTiles && len(running) > 0 {
 		_, _ = fmt.Fprintf(r.Log, "stopping %s\n", tileSlugs(running))
 		resume, err := o.tiles.QuiesceChecked(ctx, mounting)
@@ -244,6 +245,12 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 			return err
 		}
 		defer func() {
+			if halfWiped {
+				msg := fmt.Sprintf("Not started again: %s. The wipe of %s failed part way. Wipe it again or restore a backup first.", tileSlugs(running), v.Slug)
+				_, _ = fmt.Fprintln(r.Log, msg)
+				runErr = errors.Join(runErr, errors.New(msg))
+				return
+			}
 			if rerr := resume(); rerr != nil {
 				_, _ = fmt.Fprintf(r.Log, "could not start the tiles again: %v\n", rerr)
 				runErr = errors.Join(runErr, fmt.Errorf("tiles did not start again (%s), start them from their pages: %w", tileSlugs(running), rerr))
@@ -261,6 +268,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 	}
 	_, _ = fmt.Fprintf(r.Log, "wiping %s\n", v.Slug)
 	if err := o.volumes.Wipe(ctx, v); err != nil {
+		halfWiped = true
 		return fmt.Errorf("wiping %s: %w", v.Slug, err)
 	}
 	_, _ = fmt.Fprintln(r.Log, "wiped")

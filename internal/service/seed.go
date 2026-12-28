@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
@@ -197,6 +198,28 @@ func (o *Orchestrator) runSeed(ctx context.Context, r *jobs.Run, p seedJob) (err
 	return o.engines.Seed(ctx, s, p.Format, dump, r.Log)
 }
 
+// refuseHalfWritten refuses a copy or change of postgres inst while its data is half written.
+func (o *Orchestrator) refuseHalfWritten(ctx context.Context, inst Tile) error {
+	v, err := o.dataVolume(ctx, inst)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	js, err := o.jobRows.Restores(ctx, v.ID)
+	i := slices.IndexFunc(js, job.HalfWritten)
+	switch {
+	case err != nil:
+		return err
+	case i < 0:
+		return nil
+	case js[i].State == job.Done:
+		return errs.Refusedf("The last restore of %s put back a backup of incomplete data. Restore an older backup first.", inst.Slug)
+	}
+	return errs.Refusedf("The last restore of %s failed part way, so its data is incomplete. Restore it again first.", inst.Slug)
+}
+
 // seedFromSlice pipes pg_dump of the source slice, run on its instance,
 // into the load of s: no file. A failure on either side fails the job.
 func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s Tile, p seedJob) error {
@@ -206,6 +229,9 @@ func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s Tile, p
 	}
 	srcInst, err := o.postgresOf(ctx, src)
 	if err != nil {
+		return err
+	}
+	if err := o.refuseHalfWritten(ctx, srcInst); err != nil {
 		return err
 	}
 	dctx, err := o.withTileNode(ctx, srcInst.ID) // the dump runs where the source does, the load where s does

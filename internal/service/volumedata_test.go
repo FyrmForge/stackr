@@ -585,6 +585,31 @@ func TestWipeVolumeBackupFirstFailure(t *testing.T) {
 	}
 }
 
+// A wipe that fails part way leaves its running app stopped: it must not start
+// on half deleted data. The job log and error say so.
+func TestWipeVolumeFailureKeepsAppStopped(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	v := w.dataVol(t)
+	w.mountedBy(t, "api", true)
+	w.fake.Err = map[string]error{"UntarVolume": errors.New("disk full")}
+	j, err := w.orch.WipeVolume(ctx, v.ID, true, false)
+	must(t, err)
+	got := w.wait(t, j.ID)
+	if got.State != "failed" || !strings.Contains(got.Error, "Not started again: api. The wipe of data failed part way.") {
+		t.Fatalf("job = %s %q, want failed with api left stopped", got.State, got.Error)
+	}
+	if calls := w.callsFrom(0, "Stop", "Start"); !slices.Equal(calls, []string{"Stop c-api"}) {
+		t.Errorf("tiles = %v, want stopped and not started", calls)
+	}
+	_, l, err := w.orch.PollJob(ctx, j.ID, 0)
+	must(t, err)
+	if !strings.Contains(string(l.Chunk), "Not started again: api. The wipe of data failed part way.") {
+		t.Errorf("job log = %q, want the same line", l.Chunk)
+	}
+}
+
 // A replica a backup holds paused is not stopped under it: the wipe refuses.
 func TestWipeVolumeRefusesPausedByBackup(t *testing.T) {
 	t.Parallel()

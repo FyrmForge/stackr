@@ -139,6 +139,9 @@ func (o *Orchestrator) pgChangeOf(ctx context.Context, by *Principal, tileID str
 	if err != nil {
 		return c, err
 	}
+	if err := o.refuseHalfWritten(ctx, c.t); err != nil {
+		return c, err
+	}
 	c.to = to
 	if err := noCustomImageForChange(c.t, c.m, to); err != nil {
 		return c, err
@@ -329,6 +332,9 @@ func (o *Orchestrator) beginPGChange(ctx context.Context, by *Principal, tileID 
 			return
 		}
 		lock, err = o.pgupLocks(ctx, c, st.Cand)
+		return
+	}
+	if err = o.refuseHalfWritten(ctx, c.t); err != nil {
 		return
 	}
 	c.to = to
@@ -619,6 +625,11 @@ func (u *pgupRun) stop(ctx context.Context) error {
 	// the data it would convert: not what a restore left part way
 	if err := u.o.runGateTile(ctx, u.t.ID); err != nil {
 		return err
+	}
+	if !u.st.Swapped { // before the stop and the swap
+		if err := u.o.refuseHalfWritten(ctx, u.t); err != nil {
+			return err
+		}
 	}
 	if !u.o.tileRunning(ctx, u.t) {
 		return nil
