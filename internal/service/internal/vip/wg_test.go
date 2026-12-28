@@ -84,7 +84,7 @@ func TestAllowTCPForwardRule(t *testing.T) {
 	var got []string
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		got = append(got, strings.Join(argv, " "))
-		if argv[1] == "-S" || argv[1] == "-I" {
+		if argv[3] == "-S" || argv[3] == "-I" {
 			return nil // DOCKER-USER exists, inserts work
 		}
 		return errors.New("absent")

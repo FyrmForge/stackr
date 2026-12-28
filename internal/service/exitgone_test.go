@@ -48,7 +48,7 @@ func secondCtlEnv(t *testing.T, n *twoNodes) Environment {
 // Forgetting the only exit of an env takes its internet; an env with no exit
 // set keeps its own line.
 func TestForgetOnlyExitLeavesNoOwnLine(t *testing.T) {
-	t.Parallel()
+	// not parallel: it swaps hostUninstall
 	n := newTwoNodes(t, withNoMeshNodes())
 	ctx := context.Background()
 	seedNode(t, n, "h4", `["egress"]`, "10.210.0.0/16")
@@ -100,7 +100,7 @@ func TestExitDefaultGoneOrUnreadable(t *testing.T) {
 }
 
 func TestRemoveDefaultExitNodeRefused(t *testing.T) {
-	t.Parallel()
+	// not parallel: it swaps hostUninstall
 	n := newTwoNodes(t, withNoMeshNodes())
 	ctx := context.Background()
 	seedNode(t, n, "h4", `["egress"]`, "10.210.0.0/16")
@@ -191,7 +191,7 @@ func problemKeys(t *testing.T, o *Orchestrator) []string {
 // The mesh pass opens and closes the exit problems by itself; a dead default
 // exit is one problem, not one per env.
 func TestMeshReportsExitProblems(t *testing.T) {
-	t.Parallel()
+	// not parallel: it swaps hostUninstall
 	n := newTwoNodes(t, withSetup(func(o *Orchestrator) {
 		o.mesh.nodes = func(string) (MeshNode, bool) { return nil, false }
 	}))
@@ -319,7 +319,7 @@ func TestExitUpgradeKeepsOfflineAndSurvivesACut(t *testing.T) {
 
 // Two forgotten exits in one list: each can still be taken out.
 func TestExitRemoveWithTwoForgottenPlacements(t *testing.T) {
-	t.Parallel()
+	// not parallel: it swaps hostUninstall
 	n := newTwoNodes(t, withNoMeshNodes())
 	ctx := context.Background()
 	adm := nodeExitAdmin()

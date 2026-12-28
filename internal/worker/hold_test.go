@@ -20,7 +20,7 @@ const holdFlush = "-F STACKR-EXITHOLD"
 func TestApplyMeshLiftsHold(t *testing.T) {
 	ctx := context.Background()
 	s, run, _ := newMeshServer(t, t.TempDir(), &pingFake{})
-	if err := s.ApplyMesh(ctx, meshSpec()); err != nil {
+	if err := s.ApplyMesh(ctx, exitOnlySpec()); err != nil {
 		t.Fatal(err)
 	}
 	if run.count(holdFlush) != 1 || run.count("-D DOCKER-USER -j STACKR-EXITHOLD") != 1 {
@@ -38,7 +38,7 @@ func TestApplyMeshLiftsHold(t *testing.T) {
 
 	s2, run2, _ := newMeshServer(t, t.TempDir(), &pingFake{})
 	s2.cfg.Runner = failOn{run2, "ip link add"}
-	if err := s2.ApplyMesh(ctx, meshSpec()); err == nil {
+	if err := s2.ApplyMesh(ctx, exitOnlySpec()); err == nil {
 		t.Fatal("apply did not fail")
 	}
 	if run2.count(holdFlush) != 0 {
@@ -205,7 +205,7 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	}
 	held := slices.Index(run.calls, "iptables -w 5 -I DOCKER-USER 1 -j STACKR-EXITHOLD")
 	changed := slices.IndexFunc(run.calls, func(c string) bool {
-		return strings.HasPrefix(c, "ip link") || strings.HasPrefix(c, "ip rule") || strings.HasPrefix(c, "iptables -t")
+		return strings.HasPrefix(c, "ip link") || strings.HasPrefix(c, "ip rule") || ruleChange(c)
 	})
 	lift := slices.Index(run.calls, "iptables -w 5 "+holdFlush)
 	if held < 0 || held > changed || lift < changed {
@@ -225,7 +225,8 @@ func TestFreshApplyHoldsWhileRebuilding(t *testing.T) {
 	if err := s3.ApplyMesh(ctx, exitOnlySpec()); err == nil {
 		t.Fatal("apply did not fail")
 	}
-	if run3.count("iptables-restore") != 1 || run3.count(holdFlush) != 0 {
+	if run3.count("iptables-restore") != 2 || // the block and the hold
+		run3.count(holdFlush) != 0 {
 		t.Errorf("failed tick: %q", run3.calls)
 	}
 }
@@ -237,7 +238,7 @@ type userChain struct {
 }
 
 func (u *userChain) Run(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
-	op, rest := args[2], args[4:]
+	op, rest := args[4], args[6:]
 	switch op {
 	case "-S":
 		out := "-N DOCKER-USER\n"
@@ -380,19 +381,30 @@ func wantHeld(t *testing.T, run *meshRunner, spy *holdSpy, want string) {
 func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
 	gone := forcedSpec("nx")
 	gone.Links, gone.Ladders[0].Rungs = nil, nil
-	cleared := forcedSpec("nx")
-	cleared.Links, cleared.Ladders = nil, nil
 	moved := forcedSpec("nx", "ny")
 	moved.Links[0].Endpoint = "10.207.255.3:52001"
+	// one env with two exits: the first ladder routes through nx and ny
+	twoExit := forcedSpec("nx", "ny")
+	twoExit.Ladders = twoExit.Ladders[:1]
+	twoExit.Ladders[0].Rungs = append(twoExit.Ladders[0].Rungs,
+		exits.Rung{NodeID: "ny", Iface: exits.Iface("ny"), Table: twoExit.Links[1].Table, Target: "10.251.0.2"})
+	swapped := twoExit
+	swapped.Ladders = slices.Clone(twoExit.Ladders)
+	swapped.Ladders[0].Rungs = slices.Clone(twoExit.Ladders[0].Rungs)
+	slices.Reverse(swapped.Ladders[0].Rungs)
 	for name, tc := range map[string]struct {
 		from, to MeshSpec
 		held     string
 	}{
 		"exit removed, ladder empty":   {forcedSpec("nx"), gone, "10.213.1.0/24"},
-		"exit cleared":                 {forcedSpec("nx"), cleared, "10.213.1.0/24"},
 		"second env joins the exit":    {forcedSpec("nx"), forcedSpec("nx", "nx"), "10.213.1.0/24 10.213.2.0/24"},
 		"new forced env":               {forcedSpec("nx"), forcedSpec("nx", "ny"), "10.213.2.0/24"},
 		"the other exit is left alone": {forcedSpec("nx", "ny"), moved, "10.213.1.0/24"},
+		"exit moves to another iface":  {forcedSpec("nx"), forcedSpec("ny"), "10.213.1.0/24"},
+		"env gets a second exit":       {forcedSpec("nx"), twoExit, "10.213.1.0/24"},
+		"env loses one of two exits":   {twoExit, forcedSpec("nx"), "10.213.1.0/24"},
+		"two exits swap order":         {twoExit, swapped, "10.213.1.0/24"},
+		"own line rung lost":           {withOwn(forcedSpec("nx")), forcedSpec("nx"), "10.213.1.0/24"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, run, spy := applied(t, tc.from)
@@ -400,6 +412,15 @@ func TestApplyMeshHoldsWhatItDisturbs(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantHeld(t, run, spy, tc.held)
+			// a failing step keeps the hold for the same envs
+			s, _, spy = applied(t, tc.from)
+			s.cfg.Runner = failOn{failOn{spy, "ip rule"}, "ip link add"} // one case changes only a link
+			if err := s.ApplyMesh(context.Background(), tc.to); err == nil {
+				t.Fatal("apply did not fail")
+			}
+			if spy.held() != tc.held {
+				t.Errorf("failed apply held %q, want %q", spy.held(), tc.held)
+			}
 		})
 	}
 }
@@ -409,10 +430,13 @@ func TestApplyMeshNoNeedlessHold(t *testing.T) {
 	own := meshSpec()
 	own.Links = nil
 	own.Ladders[0].Rungs = own.Ladders[0].Rungs[1:]
+	cleared := forcedSpec("nx")
+	cleared.Links, cleared.Ladders = nil, nil
 	for name, tc := range map[string]struct{ from, to MeshSpec }{
 		"nothing changed":  {forcedSpec("nx"), forcedSpec("nx")},
 		"own line allowed": {meshSpec(), own},
 		"own line added":   {forcedSpec("nx"), withOwn(forcedSpec("nx"))},
+		"exit cleared":     {forcedSpec("nx"), cleared},
 	} {
 		s, run, spy := applied(t, tc.from)
 		if err := s.ApplyMesh(context.Background(), tc.to); err != nil {
@@ -430,7 +454,7 @@ func TestApplyMeshFailedKeepsHold(t *testing.T) {
 	ctx := context.Background()
 	s, run, spy := applied(t, forcedSpec("nx"))
 	to := forcedSpec("ny")
-	s.cfg.Runner = failOn{spy, "ip rule add"}
+	s.cfg.Runner = failOn{spy, "ip rule"}
 	for range 2 {
 		spy.scripts = nil
 		if err := s.ApplyMesh(ctx, to); err == nil {
@@ -597,7 +621,12 @@ func TestFreshApplyHoldsNewEnv(t *testing.T) {
 	wantHeld(t, run, spy, "10.213.1.0/24 10.213.2.0/24")
 }
 
-// An apply that cannot put its hold in changes nothing, and leaves nothing to
+// ruleChange says c changes a rule that is not the block's.
+func ruleChange(c string) bool {
+	return strings.HasPrefix(c, "iptables -w 5 -t") && !strings.Contains(c, exits.FenceChain)
+}
+
+// An apply that cannot put its hold in changes nothing but the block, and leaves nothing to
 // clean up.
 func TestApplyMeshStopsWithoutHold(t *testing.T) {
 	ctx := context.Background()
@@ -608,9 +637,12 @@ func TestApplyMeshStopsWithoutHold(t *testing.T) {
 			t.Fatalf("%s: apply did not fail", broken)
 		}
 		for _, c := range run.calls {
-			if strings.HasPrefix(c, "ip ") || strings.HasPrefix(c, "wg ") || strings.HasPrefix(c, "iptables -t") {
+			if strings.HasPrefix(c, "ip ") && !strings.HasPrefix(c, "ip -o route get") || strings.HasPrefix(c, "wg ") || ruleChange(c) {
 				t.Errorf("%s: changed without a hold: %s", broken, c)
 			}
+		}
+		if broken == "iptables-restore" {
+			s.cfg.Runner = spy // the block has to be written again
 		}
 		// nothing touched, so no hold is needed and none can fail it
 		if err := s.ApplyMesh(ctx, forcedSpec("nx")); err != nil {

@@ -36,6 +36,9 @@ func (r *recRunner) Run(_ context.Context, stdin []byte, name string, args ...st
 		r.restores = append(r.restores, string(stdin))
 		return nil, nil
 	}
+	if name == "iptables" && len(args) > 2 && args[0] == "-w" {
+		args = args[2:] // the lock wait
+	}
 	if name != "iptables" || len(args) < 2 {
 		return nil, nil
 	}

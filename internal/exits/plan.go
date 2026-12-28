@@ -62,7 +62,7 @@ func ServeIface(clientNodeID string) string { return Iface("serve:" + clientNode
 func cmd(a ...string) Step   { return Step{Argv: a} }
 func quiet(a ...string) Step { return Step{Argv: a, IgnoreErr: true} }
 func ipt(table string, rule ...string) []string {
-	return append([]string{"iptables", "-t", table}, rule...)
+	return append([]string{"iptables", "-w", "5", "-t", table}, rule...)
 }
 
 // once is "add rule if -C says it is missing". pos "" appends, "1" inserts first.

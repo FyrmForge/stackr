@@ -52,7 +52,7 @@ func (s *Server) allowTCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) allowRules(ctx context.Context, a AllowTCP) error {
 	ports := fmt.Sprintf("%d:%d", a.Lo, a.Hi)
 	fwd := "FORWARD"
-	if _, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-S", "DOCKER-USER"); err == nil {
+	if _, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-w", "5", "-S", "DOCKER-USER"); err == nil {
 		fwd = "DOCKER-USER"
 	}
 	rules := [][]string{
@@ -61,7 +61,7 @@ func (s *Server) allowRules(ctx context.Context, a AllowTCP) error {
 			"-m", "comment", "--comment", moveComment, "-j", "ACCEPT"},
 	}
 	ipt := func(op string, rest ...string) error {
-		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", append([]string{op}, rest...)...)
+		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", append([]string{"-w", "5", op}, rest...)...)
 		if err != nil {
 			return fmt.Errorf("iptables %s %v: %w: %s", op, rest, err, out)
 		}

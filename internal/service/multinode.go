@@ -241,6 +241,9 @@ var errNotEmulated = errors.New("not emulated")
 // iptArgs splits an iptables argv into its table and the rest after it.
 func iptArgs(argv []string) (tbl string, rest []string) {
 	rest = argv[1:]
+	if len(rest) >= 2 && rest[0] == "-w" { // the lock wait
+		rest = rest[2:]
+	}
 	tbl = "filter"
 	if len(rest) > 2 && rest[0] == "-t" {
 		tbl, rest = rest[1], rest[2:]

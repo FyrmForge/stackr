@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/exits"
 	"github.com/FyrmForge/stackr/internal/wgapply"
 )
 
@@ -82,7 +83,7 @@ func (f *fakeRunner) Run(_ context.Context, stdin []byte, name string, args ...s
 	if name == "iptables" && slices.Contains(args, "-S") {
 		f.calls = append(f.calls, call)
 		if f.haveJumps {
-			return []byte("-N " + args[3] + "\n-A " + args[3] + " -j STACKR\n"), nil
+			return []byte("-N " + args[5] + "\n-A " + args[5] + " -j STACKR\n"), nil
 		}
 		return nil, nil
 	}
@@ -262,10 +263,10 @@ func TestStateReplayOrder(t *testing.T) {
 	want := []string{
 		"wg",
 		"ip route replace 10.209.0.0/16 dev wg0",
-		"iptables-restore --noflush",
-		"iptables -n -L DOCKER-USER", // two earlier failures were not recorded
-		"iptables -t filter -S DOCKER-USER",
-		"iptables -t filter -I DOCKER-USER 1 -j STACKR",
+		"iptables-restore -w 5 --noflush",
+		"iptables -w 5 -n -L DOCKER-USER", // two earlier failures were not recorded
+		"iptables -w 5 -t filter -S DOCKER-USER",
+		"iptables -w 5 -t filter -I DOCKER-USER 1 -j STACKR",
 	}
 	if strings.Join(r.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("order:\n%v", r.calls)
@@ -295,7 +296,7 @@ func TestIPTablesAndWG501(t *testing.T) {
 	ts, _ := newTestServer(t, r, nil)
 	c := ts.Client()
 	resp, _ := c.Post(ts.URL+"/v1/iptables", "text/plain", strings.NewReader("*nat\nCOMMIT\n"))
-	if resp.StatusCode != 204 || r.calls[0] != "iptables-restore --noflush" || r.stdin[0] != "*nat\nCOMMIT\n" {
+	if resp.StatusCode != 204 || r.calls[0] != "iptables-restore -w 5 --noflush" || r.stdin[0] != "*nat\nCOMMIT\n" {
 		t.Fatalf("%d %v", resp.StatusCode, r.calls)
 	}
 	resp, _ = c.Post(ts.URL+"/v1/wg", "application/json", strings.NewReader("{}"))
@@ -361,5 +362,39 @@ func TestOnlyFirst(t *testing.T) {
 		if got := onlyFirst(in, j); got != want {
 			t.Errorf("onlyFirst(%q) = %v", in, got)
 		}
+	}
+}
+
+// restoreFail lets the first iptables-restore through and fails every one after it.
+type restoreFail struct {
+	*fakeRunner
+	restores int
+}
+
+func (r *restoreFail) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	if name == "iptables-restore" {
+		r.restores++
+		if r.restores > 1 {
+			return []byte("refused"), errors.New("exit 1")
+		}
+	}
+	return r.fakeRunner.Run(ctx, stdin, name, args...)
+}
+
+func TestIPTablesRefillFailureAnswers204(t *testing.T) {
+	r := &restoreFail{fakeRunner: &fakeRunner{}}
+	s := New(Config{DockerSock: fakeDocker(t), StateDir: t.TempDir(), Runner: r,
+		DockerUserPoll: time.Millisecond, DockerUserWait: time.Second})
+	s.mesh.applied = &MeshSpec{}
+	s.mesh.fenceSure = true
+	s.mesh.fence = exits.Fence{Sources: []string{"10.208.1.0/24"}, Uplink: "eth0"}
+	ts := httptest.NewTLSServer(s.Handler())
+	t.Cleanup(ts.Close)
+	resp, err := ts.Client().Post(ts.URL+"/v1/iptables", "text/plain", strings.NewReader("*nat\nCOMMIT\n"))
+	if err != nil || resp.StatusCode != 204 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if len(r.stdin) == 0 || r.stdin[0] != "*nat\nCOMMIT\n" {
+		t.Fatalf("payload not restored: %q", r.stdin)
 	}
 }

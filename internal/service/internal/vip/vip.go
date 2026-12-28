@@ -91,7 +91,7 @@ func (t *Table) AllowTCP(ctx context.Context, src string, lo, hi int, on bool) e
 	defer t.mu.Unlock()
 	ports := fmt.Sprintf("%d:%d", lo, hi)
 	fwd := "FORWARD"
-	if t.Exec(ctx, "iptables", "-S", "DOCKER-USER") == nil {
+	if t.Exec(ctx, "iptables", "-w", "5", "-S", "DOCKER-USER") == nil {
 		fwd = "DOCKER-USER"
 	}
 	rules := [][]string{
@@ -99,7 +99,7 @@ func (t *Table) AllowTCP(ctx context.Context, src string, lo, hi int, on bool) e
 		{fwd, "-s", src, "-p", "tcp", "-m", "conntrack", "--ctorigdstport", ports,
 			"-m", "comment", "--comment", "stackr-move", "-j", "ACCEPT"},
 	}
-	ipt := func(op string, rest ...string) []string { return append([]string{"iptables", op}, rest...) }
+	ipt := func(op string, rest ...string) []string { return append([]string{"iptables", "-w", "5", op}, rest...) }
 	for _, rule := range rules {
 		if !on {
 			for t.Exec(ctx, ipt("-D", rule...)...) == nil {
@@ -192,7 +192,7 @@ func (t *Table) EarlyKeys() []string {
 // the legacy backend. The drops still hold; the hairpin ACCEPT cannot skip
 // Docker's isolation chains there.
 func (t *Table) Legacy(ctx context.Context) bool {
-	return t.Exec(ctx, "iptables", "-S", "DOCKER-USER") != nil
+	return t.Exec(ctx, "iptables", "-w", "5", "-S", "DOCKER-USER") != nil
 }
 
 // Remove drops one VIP's rules.
@@ -292,8 +292,8 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	}()
 	for _, hook := range []string{"PREROUTING", "OUTPUT"} {
 		// -C fails when the jump is missing; only then insert it.
-		if t.Exec(ctx, "iptables", "-t", "nat", "-C", hook, "-j", Chain) != nil {
-			if err := t.Exec(ctx, "iptables", "-t", "nat", "-I", hook, "-j", Chain); err != nil {
+		if t.Exec(ctx, "iptables", "-w", "5", "-t", "nat", "-C", hook, "-j", Chain) != nil {
+			if err := t.Exec(ctx, "iptables", "-w", "5", "-t", "nat", "-I", hook, "-j", Chain); err != nil {
 				return err
 			}
 		}
@@ -304,10 +304,10 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	// FWD hangs off DOCKER-USER, which Docker leaves alone on a restart; a
 	// host without it falls back to FORWARD.
 	fwd := "FORWARD"
-	if t.Exec(ctx, "iptables", "-S", "DOCKER-USER") == nil {
+	if t.Exec(ctx, "iptables", "-w", "5", "-S", "DOCKER-USER") == nil {
 		fwd = "DOCKER-USER"
 		// Delete until -D fails: the jump an older build left in FORWARD goes.
-		for t.Exec(ctx, "iptables", "-D", "FORWARD", "-j", FwdChain) == nil {
+		for t.Exec(ctx, "iptables", "-w", "5", "-D", "FORWARD", "-j", FwdChain) == nil {
 		}
 	}
 	// Docker 28+ drops traffic to containers in raw PREROUTING, so the raw
@@ -336,7 +336,7 @@ func (t *Table) first(ctx context.Context, h hook) error {
 	if h.table != "" {
 		tbl = []string{"-t", h.table}
 	}
-	ipt := func(args ...string) []string { return append(append([]string{"iptables"}, tbl...), args...) }
+	ipt := func(args ...string) []string { return append(append([]string{"iptables", "-w", "5"}, tbl...), args...) }
 	out, err := t.Read(ctx, ipt("-S", h.name, "1")...)
 	if err == nil && strings.TrimSpace(out) == "-A "+h.name+" -j "+h.chain {
 		return nil
@@ -472,7 +472,7 @@ func tightened(old, base Base) []worker.Cut {
 }
 
 func restore(ctx context.Context, script string) error {
-	cmd := exec.CommandContext(ctx, "iptables-restore", "--noflush")
+	cmd := exec.CommandContext(ctx, "iptables-restore", "-w", "5", "--noflush")
 	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("iptables-restore: %w: %s", err, strings.TrimSpace(string(out)))
