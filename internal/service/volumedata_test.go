@@ -603,11 +603,6 @@ func TestWipeVolumeFailureKeepsAppStopped(t *testing.T) {
 	if calls := w.callsFrom(0, "Stop", "Start"); !slices.Equal(calls, []string{"Stop c-api"}) {
 		t.Errorf("tiles = %v, want stopped and not started", calls)
 	}
-	_, l, err := w.orch.PollJob(ctx, j.ID, 0)
-	must(t, err)
-	if !strings.Contains(string(l.Chunk), "Not started again: api. The wipe of data failed part way.") {
-		t.Errorf("job log = %q, want the same line", l.Chunk)
-	}
 }
 
 // A replica a backup holds paused is not stopped under it: the wipe refuses.

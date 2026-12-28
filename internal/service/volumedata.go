@@ -246,9 +246,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 		}
 		defer func() {
 			if halfWiped {
-				msg := fmt.Sprintf("Not started again: %s. The wipe of %s failed part way. Wipe it again or restore a backup first.", tileSlugs(running), v.Slug)
-				_, _ = fmt.Fprintln(r.Log, msg)
-				runErr = errors.Join(runErr, errors.New(msg))
+				runErr = fmt.Errorf("Not started again: %s. The wipe of %s failed part way. Wipe it again or restore a backup first. (%w)", tileSlugs(running), v.Slug, runErr) //nolint:staticcheck // a sentence the user reads
 				return
 			}
 			if rerr := resume(); rerr != nil {
