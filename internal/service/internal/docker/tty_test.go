@@ -290,3 +290,27 @@ func TestExecTTYCloseRetriesHangUp(t *testing.T) {
 		}
 	}
 }
+
+// WithoutHangUp: Close looks at nothing and signals nothing.
+func TestExecTTYWithoutHangUp(t *testing.T) {
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) }) // before the daemon closes
+	kills := make(chan string, 4)
+	var inspects atomic.Int32
+	d := fakeShell(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("4242\n"))
+		<-stop
+	}, func(int32) (int, bool) {
+		inspects.Add(1)
+		return http.StatusOK, true
+	}, kills)
+	conn, _, _, err := d.ExecTTY(WithoutHangUp(context.Background()), "c", []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	time.Sleep(200 * time.Millisecond)
+	if k, i := len(kills), inspects.Load(); k != 0 || i != 0 {
+		t.Errorf("kills = %d, inspects = %d after Close, want none", k, i)
+	}
+}
