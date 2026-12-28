@@ -139,6 +139,9 @@ func (o *Orchestrator) pgChangeOf(ctx context.Context, by *Principal, tileID str
 	if err != nil {
 		return c, err
 	}
+	if err := o.refuseWhileRecord(ctx, c.t); err != nil {
+		return c, err
+	}
 	c.to = to
 	if err := noCustomImageForChange(c.t, c.m, to); err != nil {
 		return c, err
@@ -331,6 +334,9 @@ func (o *Orchestrator) beginPGChange(ctx context.Context, by *Principal, tileID 
 		lock, err = o.pgupLocks(ctx, c, st.Cand)
 		return
 	}
+	if err = o.refuseWhileRecord(ctx, c.t); err != nil {
+		return
+	}
 	c.to = to
 	if err = mflow.PGChangeCheck(c.from, to, time.Now()); err != nil {
 		return
@@ -416,6 +422,11 @@ func (o *Orchestrator) runPGUpgrade(ctx context.Context, r *jobs.Run, p pgUpgrad
 	st, ok := o.pgupOf(ctx, m.ID)
 	if !ok || st.Done || st.To != p.To {
 		return errs.Conflictf("there is no change to postgres %d to run; start one again", p.To)
+	}
+	if !st.Swapped { // before the stop and the swap
+		if err := o.refuseWhileRecord(ctx, t); err != nil {
+			return err
+		}
 	}
 	u.st = st
 	ctx = jobCtx(ctx, r.Job)

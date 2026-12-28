@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/passwordreset"
@@ -60,11 +61,31 @@ func (o *Orchestrator) pruneOld(ctx context.Context) {
 		}
 	}
 	o.pruneSecurityEvents(ctx, now.Add(-securityKeep))
+	o.pruneVerdicts(ctx)
 	if err := o.store.JoinTokens.DeleteDeadBefore(ctx, cut); err != nil {
 		slog.Warn("prune: join tokens not pruned", "err", err)
 	}
 	if err := passwordreset.New(o.store.PasswordResets).PruneBefore(ctx, now.Add(-24*time.Hour)); err != nil {
 		slog.Warn("prune: password resets not pruned", "err", err)
+	}
+}
+
+// pruneVerdicts drops the records of volumes and the marks of backup runs that
+// are gone. Any other read error keeps the row.
+func (o *Orchestrator) pruneVerdicts(ctx context.Context) {
+	for prefix, get := range map[string]func(string) error{
+		volVerdictKey: func(id string) error { _, err := o.store.Volumes.Get(ctx, id); return err },
+		badBackupKey:  func(id string) error { _, err := o.store.BackupRuns.Get(ctx, id); return err },
+	} {
+		rows, err := o.store.Settings.ListPrefix(ctx, prefix)
+		for key := range rows {
+			if errors.Is(get(strings.TrimPrefix(key, prefix)), errs.ErrNotFound) {
+				err = errors.Join(err, o.store.Settings.Delete(ctx, key))
+			}
+		}
+		if err != nil {
+			slog.Warn("prune: volume records not pruned", "err", err)
+		}
 	}
 }
 

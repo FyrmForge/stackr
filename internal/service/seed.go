@@ -197,6 +197,29 @@ func (o *Orchestrator) runSeed(ctx context.Context, r *jobs.Run, p seedJob) (err
 	return o.engines.Seed(ctx, s, p.Format, dump, r.Log)
 }
 
+// refuseWhileRecord refuses a change to the data of postgres instance inst
+// while its data volume has a record: the data is not whole, or a restore or
+// wipe is changing it now. No volume or no record refuses nothing.
+func (o *Orchestrator) refuseWhileRecord(ctx context.Context, inst Tile) error {
+	v, err := o.dataVolume(ctx, inst)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r, ok, err := getVolVerdict(ctx, o.store.Settings, v.ID)
+	switch {
+	case err != nil || !ok:
+		return err
+	case r.State == volWaiting:
+		return errs.Refusedf("%s still waits for its backup. Restore it first.", inst.Slug)
+	case r.State == volIncomplete:
+		return errs.Refusedf("The data of %s is incomplete. Restore it first.", inst.Slug)
+	}
+	return errs.Refusedf("The data of %s is being changed. Wait for it to end.", inst.Slug)
+}
+
 // seedFromSlice pipes pg_dump of the source slice, run on its instance,
 // into the load of s: no file. A failure on either side fails the job.
 func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s Tile, p seedJob) error {
@@ -206,6 +229,9 @@ func (o *Orchestrator) seedFromSlice(ctx context.Context, r *jobs.Run, s Tile, p
 	}
 	srcInst, err := o.postgresOf(ctx, src)
 	if err != nil {
+		return err
+	}
+	if err := o.refuseWhileRecord(ctx, srcInst); err != nil {
 		return err
 	}
 	dctx, err := o.withTileNode(ctx, srcInst.ID) // the dump runs where the source does, the load where s does
