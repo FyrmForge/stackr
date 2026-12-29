@@ -133,6 +133,54 @@ func TestInstanceDrawer(t *testing.T) {
 	}
 }
 
+// The point-in-time panel, its poll and the Database tab go by what the
+// engine offers: postgres has them, s3 has neither.
+func TestInstanceDrawerByEngine(t *testing.T) {
+	s := webtest.New(t)
+	operated(t, s)
+	if _, err := s.Orch.CreateOperatedTile(context.Background(), service.Tile{EnvironmentID: s.Tile.Env, Name: "files"}, "s3", 0); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) string {
+		return s.Do(t, "GET", "/acme/shop/dev/-/instances/"+path, nil).Body.String()
+	}
+	for tile, has := range map[string]bool{"pg": true, "files": false} {
+		body := get(tile + "?tab=backups")
+		if !strings.Contains(body, `id="tab-backups"`) {
+			t.Fatalf("%s: no backups tab\n%s", tile, body)
+		}
+		for _, w := range []string{`id="pitr"`, `hx-select="#pitr"`} {
+			if strings.Contains(body, w) != has {
+				t.Errorf("%s: %s drawn = %v, want %v", tile, w, !has, has)
+			}
+		}
+		if got := strings.Contains(get(tile+"?tab=database"), "tab=database"); got != has {
+			t.Errorf("%s: database tab = %v, want %v", tile, got, has)
+		}
+	}
+}
+
+// The new-tile dialog lists the engines, the version pick and the dump only
+// for an engine that takes them.
+func TestNewTileEngines(t *testing.T) {
+	s := webtest.New(t)
+	get := func(q string) string {
+		return s.Do(t, "GET", "/acme/shop/dev/-/new-tile?what=database&"+q, nil).Body.String()
+	}
+	body := get("step=2")
+	for _, w := range []string{`value="postgres" selected`, `value="s3"`, `name="major"`} {
+		if !strings.Contains(body, w) {
+			t.Errorf("default dialog lacks %q\n%s", w, body)
+		}
+	}
+	if body = get("step=2&engine=s3"); !strings.Contains(body, `value="s3" selected`) || strings.Contains(body, `<select id="major"`) {
+		t.Errorf("s3 source step\n%s", body)
+	}
+	if !strings.Contains(get("step=3"), `name="dump"`) || strings.Contains(get("step=3&engine=s3"), `name="dump"`) {
+		t.Error("the dump field goes with postgres only")
+	}
+}
+
 // A bucket slice's drawer: the versions and limits row posts as one group,
 // a bad value comes back in the row (422), a restore needs a past time.
 func TestSliceBucketDrawer(t *testing.T) {

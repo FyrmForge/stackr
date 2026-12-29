@@ -54,7 +54,7 @@ type View struct {
 	Location, EnvColor string
 	Error, Note        string
 	ReadOnly           bool // the viewer may not write: no forms, no delete
-	CanBranch          bool // a provisioned postgres slice: the Branch row
+	CanBranch          bool // a provisioned slice whose engine branches: the Branch row
 
 	ProvisionFrom string // as written
 	Target        string // "stack/env/tile" it resolves to; "" = Blocker says why
@@ -63,14 +63,14 @@ type View struct {
 	DefaultAccess string // "" = unset, which grants write
 	FileOwned     bool   // config-managed: default access is the stack file's
 	OnRemove      string
-	IsPostgres    bool   // the url row applies: a postgres slice
+	HasPooler     bool   // the url row applies: the engine has a pooled url
 	URL           string // direct | pooled: what url, host and port point at
 	Consumers     []Consumer
 	Provisioned   bool
 	DBName        string // the database or bucket, once provisioned
 	// A bucket slice's protection: days old versions are kept (0 = off),
 	// the size cap in GB (0 = none) and the CORS origins, comma-joined.
-	IsBucket    bool
+	Bucket      bool
 	VersionDays int
 	QuotaGB     int
 	CORS        string
@@ -348,7 +348,7 @@ func Overview(v View) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		if v.IsBucket && v.Provisioned {
+		if v.Bucket && v.Provisioned {
 			templ_7745c5c3_Var12 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
@@ -658,7 +658,7 @@ func settingsRows(v View) []c.AccRow {
 		{Key: "general", Title: "Name", Summary: v.Name, Body: nameRow(v)},
 		{Key: "access", Title: "Default access", Summary: access(v.DefaultAccess), Changed: v.DefaultAccess == "read", Body: accessRow(v)},
 	}
-	if v.IsPostgres {
+	if v.HasPooler {
 		rows = append(rows, c.AccRow{Key: "url", Title: "Connection", Summary: urlWord(v.URL), Changed: v.URL == "pooled", Body: urlRow(v)})
 	}
 	if len(v.Consumers) > 0 {
@@ -670,7 +670,7 @@ func settingsRows(v View) []c.AccRow {
 	if v.CanBranch && !v.ReadOnly {
 		rows = append(rows, c.AccRow{Key: "branch", Title: "Branch", Summary: "copy now or as of a time", Body: branchRow(v)})
 	}
-	if v.IsBucket {
+	if v.Bucket {
 		rows = append(rows, c.AccRow{Key: "bucket", Title: "Versions and limits", Summary: bucketSummary(v), Body: bucketRow(v)})
 		if v.Provisioned && !v.ReadOnly {
 			rows = append(rows, c.AccRow{Key: "restore", Title: "Restore", Summary: "to an earlier time", Body: restoreRow(v)})

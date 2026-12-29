@@ -28,8 +28,8 @@ var Tabs = []string{"slices", "logs", "backups", "settings"}
 const DatabaseTab = "database"
 
 // tabsFor is the tabs an engine's drawer shows.
-func tabsFor(engine string) []string {
-	if engine != "postgres" {
+func tabsFor(monitoring bool) []string {
+	if !monitoring {
 		return Tabs
 	}
 	return append([]string{Tabs[0], DatabaseTab}, Tabs[1:]...)
@@ -48,6 +48,8 @@ func Tab(tab string) string {
 // View is the drawer around one tab.
 type View struct {
 	Node, Name, Engine string
+	Monitoring         bool // the engine has the Database tab
+	PITR               bool // the engine has point-in-time recovery
 	Base               string // the drawer URL: tabs add ?tab=, actions add /<verb>
 	Tab                string
 	Status             string // a TileBadge word
@@ -70,7 +72,7 @@ func Drawer(v View, body templ.Component) templ.Component {
 		Title:    v.Name,
 		Kind:     v.Engine,
 		Base:     v.Base,
-		Tabs:     tabsFor(v.Engine),
+		Tabs:     tabsFor(v.Monitoring),
 		Labels:   labels,
 		Tab:      v.Tab,
 		Error:    v.Error,
@@ -816,9 +818,11 @@ templ pitr(v View, p PITRView) {
 // actions answer that volume's drawer.
 templ Backups(v View, p PITRView, vols []volume.BackupsView) {
 	<div id="tab-backups" class="space-y-6">
-		// the window and the base backup move on their own: look again, keep the panel
-		<span hidden data-poll-guard="fields" hx-get={ v.Base + "?tab=backups" } hx-trigger="every 5s" hx-select="#pitr" hx-target="#pitr" hx-swap="outerHTML"></span>
-		@pitr(v, p)
+		if v.PITR {
+			// the window and the base backup move on their own: look again, keep the panel
+			<span hidden data-poll-guard="fields" hx-get={ v.Base + "?tab=backups" } hx-trigger="every 5s" hx-select="#pitr" hx-target="#pitr" hx-swap="outerHTML"></span>
+			@pitr(v, p)
+		}
 		if len(vols) == 0 {
 			<p class="text-rw-muted text-sm">This instance has no volume yet. The first deploy makes one.</p>
 		}

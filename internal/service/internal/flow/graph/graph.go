@@ -66,6 +66,8 @@ type Flow struct {
 	// ExtUpdates is how many extension packages of an operated instance have
 	// an update (the daily check); nil = none asked.
 	ExtUpdates func(ctx context.Context, m store.OperatedInstance) int
+	// Noun is what a slice is on an engine's instance, as the card says it.
+	Noun func(engine string) string
 	// Held is how many of a tile's addresses the proxy holds closed; nil = none.
 	Held func(tileID string) int
 	// RestartPending says a saved change waits for the tile's next restart;
@@ -1367,14 +1369,6 @@ func (f *Flow) stopped(v *View, st Stopped) {
 	}
 }
 
-// nouns are what a slice is on each engine's instance, as the card says it.
-// ponytail: flow/operated's engines hold a SliceNoun too; one table when a
-// third engine lands.
-var nouns = map[string]string{
-	"postgres": "database",
-	"s3":       "bucket",
-}
-
 // sliceCard fills slice card v.Nodes[i] (slice tile s): what it is and what
 // it is cut from, its consumers (the ref edges into it), and a shared edge
 // to its instance, that instance's own card in this env or a ghost of it.
@@ -1395,7 +1389,11 @@ func (f *Flow) sliceCard(ctx context.Context, v *View, i int, s store.Tile) erro
 	if err != nil {
 		return err
 	}
-	n.Detail = nouns[m.Engine] + " on " + it.Name
+	noun := ""
+	if f.Noun != nil {
+		noun = f.Noun(m.Engine)
+	}
+	n.Detail = noun + " on " + it.Name
 	to := it.ID
 	if it.EnvironmentID != s.EnvironmentID {
 		e, err := f.Envs.Get(ctx, it.EnvironmentID)

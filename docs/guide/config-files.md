@@ -232,7 +232,7 @@ Under a tile in `base.tiles` or an environment. `engine:` alone makes a tile ope
 
 | Key | Holds |
 |---|---|
-| `engine` | `postgres` or `s3`. Required. |
+| `engine` | The engine, for example `postgres` or `s3`. Required. |
 | `major` | Postgres major, 14 to 18. 0 or left out = the newest on create. An existing instance keeps its image: a minor moves with `stkr operated update`, a major with `operated upgrade`. A `major` equal to its own is a no-op. |
 | `settings` | Postgres settings, name to value. Left out = the file leaves them as they are. An empty map clears them. |
 | `pitr_days` | Days of WAL kept for point-in-time recovery, 0 (off) to 365. Left out = the window is left as it is. Postgres only. |

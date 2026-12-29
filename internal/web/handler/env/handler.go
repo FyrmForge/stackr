@@ -204,8 +204,10 @@ func createView(c *echo.Context) dialog.CreateTileView {
 		v.What = "app"
 	}
 	if v.Engine == "" {
-		v.Engine = "postgres"
+		v.Engine = service.DefaultEngine
 	}
+	e, _ := service.DescribeEngine(v.Engine)
+	v.Engines, v.Versioned, v.Seed = service.EngineNames(), e.Versioned, e.Seed
 	for _, m := range slices.Backward(service.PGMajors()) { // newest first
 		v.Majors = append(v.Majors, dialog.Option{Value: strconv.Itoa(m), Label: strconv.Itoa(m)})
 	}
@@ -575,23 +577,28 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	eng, _ := service.DescribeEngine(m.Engine)
 	v := instance.View{
-		Node:     t.ID,
-		Name:     t.Name,
-		Engine:   m.Engine,
-		Base:     render.EnvURL(c) + "/-/instances/" + t.Slug,
-		Tab:      instance.Tab(tab),
-		Status:   st.Word,
-		Was:      st.Word,
-		Running:  st.Word == "running",
-		ReadOnly: !can(c, s, "tile.write"),
-		Location: s.Stack.Name + " / " + s.Env.Name,
-		EnvColor: s.Env.Color,
-		Error:    msg,
+		Node:       t.ID,
+		Name:       t.Name,
+		Engine:     m.Engine,
+		Monitoring: eng.Monitoring,
+		PITR:       eng.PITR,
+		Base:       render.EnvURL(c) + "/-/instances/" + t.Slug,
+		Tab:        instance.Tab(tab),
+		Status:     st.Word,
+		Was:        st.Word,
+		Running:    st.Word == "running",
+		ReadOnly:   !can(c, s, "tile.write"),
+		Location:   s.Stack.Name + " / " + s.Env.Name,
+		EnvColor:   s.Env.Color,
+		Error:      msg,
 	}
 	v.Live = v.Base + "/live"
-	if u := h.orch.PGExtUpdatesOf(ctx, m); u != nil {
-		v.ExtUpdates = len(u.Changes)
+	if eng.Extensions {
+		if u := h.orch.PGExtUpdatesOf(ctx, m); u != nil {
+			v.ExtUpdates = len(u.Changes)
+		}
 	}
 	if msg == "" && len(form.Errors) == 0 {
 		v.Note = note
@@ -614,13 +621,15 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 			}
 			bs = append(bs, b)
 		}
-		pv, err := h.pitr(c, t.ID)
-		if err != nil {
-			return middleware.HTTPError(err)
+		var pv instance.PITRView
+		if eng.PITR {
+			if pv, err = h.pitr(c, t.ID); err != nil {
+				return middleware.HTTPError(err)
+			}
 		}
 		body = instance.Backups(v, pv, bs)
 	case instance.DatabaseTab:
-		if m.Engine != "postgres" {
+		if !eng.Monitoring {
 			v.Tab = instance.Tabs[0]
 			return h.instance(c, v.Tab, note, actErr, form)
 		}
@@ -638,12 +647,14 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		body = instance.Database(v, databaseView(mon, render.MetricsLive(h.orch, ser, r, v.Base+"?tab="+instance.DatabaseTab, v.Base+"/metrics/events")))
 	case "settings":
 		sv := settingsView(c, m, form)
-		if m.Engine == "postgres" {
+		if eng.Settings {
 			pv, err := h.orch.PGSettings(ctx, t.ID)
 			if err != nil {
 				return middleware.HTTPError(err)
 			}
 			sv.PG = pgView(pv, form.PG)
+		}
+		if eng.Extensions {
 			sv.Ext = h.extForm(ctx, t.ID, form.Ext)
 		}
 		body = instance.Settings(v, sv)
@@ -652,18 +663,23 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 			Endpoint:  m.Endpoint,
 			AdminUser: m.AdminUser,
 		}
-		if m.Engine == "postgres" {
+		// The postgres Overview bundle (pooler, members, sync, failover,
+		// version, protection) goes on Replicas. An engine wanting only part
+		// of it must split the bundle first.
+		if eng.Replicas {
 			o = h.pgLive(ctx, middleware.Principal(c), can(c, s, "placement.write"), t.ID, o)
 		}
 		if st.LastJob != nil {
 			j := render.JobView(render.EnvURL(c), *st.LastJob)
 			o.Job, o.JobWhen = &j, st.LastJob.CreatedAt
 		}
-		if m.Engine == "postgres" {
+		if eng.Replicas {
 			o = h.pgStatic(ctx, s, t.ID, o)
-			o = h.extsOf(ctx, t.ID, o)
 		} else {
 			o.Slices = sliceRows(s, ps)
+		}
+		if eng.Extensions {
+			o = h.extsOf(ctx, t.ID, o)
 		}
 		body = instance.Overview(v, o)
 	}
@@ -1356,6 +1372,7 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 	if sv.Provisioned {
 		word = "provisioned"
 	}
+	eng, _ := service.DescribeEngine(sv.Engine)
 	v := slice.View{
 		Node:          t.ID,
 		Name:          t.Name,
@@ -1366,19 +1383,19 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 		Location:      s.Stack.Name + " / " + s.Env.Name,
 		EnvColor:      s.Env.Color,
 		ReadOnly:      !can(c, s, "tile.write"),
-		CanBranch:     sv.Provisioned && sv.Engine == "postgres",
+		CanBranch:     sv.Provisioned && eng.Branch,
 		Error:         msg,
 		ProvisionFrom: sv.ProvisionFrom,
 		Blocker:       sv.Blocker,
 		DefaultAccess: sv.DefaultAccess,
 		FileOwned:     s.Stack.ConfigRepo != "",
 		OnRemove:      sv.OnRemove,
-		IsPostgres:    sv.Engine == "postgres",
+		HasPooler:     eng.Pooler,
 		URL:           sv.URL,
 		Provisioned:   sv.Provisioned,
 		DBName:        sv.Name,
 		Note:          note,
-		IsBucket:      sv.Engine == "s3",
+		Bucket:        eng.Buckets,
 		VersionDays:   sv.VersionDays,
 		QuotaGB:       sv.QuotaGB,
 		CORS:          strings.Join(sv.CORSOrigins, ", "),
@@ -1387,7 +1404,7 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 		j := render.JobView(render.EnvURL(c), js[0])
 		v.Job, v.JobWhen = &j, js[0].CreatedAt
 	}
-	if sv.Engine == "postgres" {
+	if eng.Extensions {
 		ev, err := h.orch.SliceExtensions(ctx, t.ID)
 		v.Ext = sliceExtView(ev, err)
 		if v.Tab == slice.Tabs[0] { // only Overview has the live region
