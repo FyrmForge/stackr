@@ -188,12 +188,18 @@ func (pg) Definition() Definition {
 				"STACKR_PG_OWNED=" + pgOwnedConf(i),
 			}
 		},
-		PrimaryOutput: "url",
-		SliceNoun:     "logical db",
-		Backups:       []string{"dump", "base"},
-		AdminDB:       "postgres",
-		SliceName:     sqlIdent,
-		SliceSep:      "_",
+		Features: Features{
+			Replicas:   true,
+			Pooler:     true,
+			Settings:   true,
+			Extensions: true,
+			Monitoring: true,
+		},
+		SliceNoun: "database",
+		Backups:   []string{"dump", "base"},
+		AdminDB:   "postgres",
+		SliceName: sqlIdent,
+		SliceSep:  "_",
 	}
 }
 

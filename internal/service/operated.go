@@ -22,7 +22,17 @@ type (
 	OperatedInstance = store.OperatedInstance
 	Provision        = store.Provision
 	PoolerStatus     = mflow.PoolerStatus
+	EngineInfo       = deploy.EngineInfo
 )
+
+// DefaultEngine is the engine a create dialog starts on.
+const DefaultEngine = deploy.DefaultEngine
+
+// EngineNames are the operated engines stackr runs, sorted.
+func EngineNames() []string { return deploy.EngineNames() }
+
+// DescribeEngine is the named engine's facts, false for an unknown one.
+func DescribeEngine(name string) (EngineInfo, bool) { return deploy.DescribeEngine(name) }
 
 // CreateOperatedTile makes an operated tile (postgres | s3) and its env-scoped
 // instance row. Nothing runs until Deploy. major picks a postgres major, 0 =

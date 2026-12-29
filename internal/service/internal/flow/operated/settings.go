@@ -182,7 +182,7 @@ func SettingsPlanError(engine string, s map[string]string) error {
 	if len(s) == 0 {
 		return nil
 	}
-	if engine != "postgres" {
+	if !features(engine).Settings {
 		return fmt.Errorf("%s has no settings; only postgres does", engine)
 	}
 	return CheckSettings(s)

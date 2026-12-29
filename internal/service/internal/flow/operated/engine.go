@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -75,13 +76,67 @@ type OperatedTile interface {
 	Restore(method, target string, i Instance) []string
 }
 
+// Features are the extras an engine offers beyond the basic contract.
+// Screens, stack file checks and shared validation read them; the code
+// behind each is still postgres or bucket code and keeps its own guard.
+type Features struct {
+	Replicas   bool // standbys, failover, sync
+	Pooler     bool // pooled url
+	Settings   bool // editable engine settings
+	Extensions bool // extensions and startup modules
+	Monitoring bool // query stats in the drawer
+	Buckets    bool // slices are buckets: versions, quota, CORS, public
+}
+
+// Info is what screens and CLIs may know about an engine.
+type Info struct {
+	Name, Noun string
+	Features
+	// Versioned, PITR, Seed (loads a dump) and Branch (dumps one slice) are
+	// read off the engine itself, so they cannot drift from the code.
+	Versioned, PITR, Seed, Branch bool
+}
+
+// Default is the engine a create dialog starts on.
+const Default = "postgres"
+
+// Names are the registered engines, sorted.
+func Names() []string { return slices.Sorted(maps.Keys(Engines)) }
+
+// Describe is the named engine's Info, false for one that is not registered.
+func Describe(name string) (Info, bool) {
+	e, ok := Engines[name]
+	if !ok {
+		return Info{}, false
+	}
+	d := e.Definition()
+	_, seed := e.(seeder)
+	_, branch := e.(sliceDumper)
+	return Info{
+		Name:      name,
+		Noun:      d.SliceNoun,
+		Features:  d.Features,
+		Versioned: d.Versioned,
+		PITR:      d.ArchiveDir != "",
+		Seed:      seed,
+		Branch:    branch,
+	}, true
+}
+
+// features are the named engine's, none for one that is not registered.
+func features(name string) Features {
+	i, _ := Describe(name)
+	return i.Features
+}
+
 // Definition is what flow/deploy needs to run the instance as a tile.
 type Definition struct {
 	Image   string
 	Command []string                  // nil = the image's entrypoint
 	Start   func(i Instance) []string // the command when the engine builds it per instance; wins over Command
 	// Versioned: the data layout follows the image's major, which the instance
-	// row records (Instance.Major) and an image may not change.
+	// row records (Instance.Major) and an image may not change. Today it means
+	// postgres majors (PGPick); a second versioned engine needs its own pick.
 	Versioned bool
 	Config    func(i Instance) []string // first-boot env, credentials included
 	Port      int
@@ -95,12 +150,10 @@ type Definition struct {
 	// recovery is on (Start archives into it); "" = the engine has no PITR.
 	ArchiveDir string
 
-	PrimaryOutput string   // the binding a consumer gets when it names none
-	InjectAll     bool     // the consumer needs the whole set
-	PublicSlices  bool     // slices can be published read-only
-	SliceNoun     string   // what the UI calls a slice
-	Backups       []string // methods this engine offers
-	AdminDB       string   // the engine's own namespace
+	Features  Features
+	SliceNoun string   // what the UI calls a slice
+	Backups   []string // methods this engine offers
+	AdminDB   string   // the engine's own namespace
 	// SliceName normalises a base name; SliceSep joins a slice name's parts
 	// and a binding user's uniquifier.
 	SliceName func(string) string

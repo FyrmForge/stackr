@@ -168,7 +168,7 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 		return c, err
 	}
 	aliases := []string{alias(t, m)}
-	if m.Engine == "postgres" {
+	if features(m.Engine).Replicas {
 		// a consumer on the primary's node reading through the read alias
 		// reaches the primary (a standby is never on its node)
 		aliases = append(aliases, ReadAlias(alias(t, m)))
@@ -255,13 +255,13 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 	if cur, err := f.Tiles.Get(ctx, s.ID); err == nil {
 		s = cur
 	}
-	if tile.URLOf(s) != tile.Direct && m.Engine != "postgres" {
+	if tile.URLOf(s) != tile.Direct && !features(m.Engine).Pooler {
 		return store.Provision{}, errs.Invalidf("url", "slice %s: url %s applies to postgres slices only", s.Slug, tile.URLOf(s))
 	}
 	// A row-only check, no server read: extensions are a postgres slice's, and
 	// a slice may only list what its instance lists (messages 31 and 3).
 	if len(s.Extensions) > 0 {
-		if m.Engine != "postgres" {
+		if !features(m.Engine).Extensions {
 			return store.Provision{}, errs.Invalidf("extensions", "slice %s: extensions apply to postgres slices only", s.Slug)
 		}
 		if miss := ExtMissing(m.Extensions, s.Extensions); len(miss) > 0 {
@@ -860,7 +860,7 @@ func (f *Flow) withNodeMem(ctx context.Context, t store.Tile, i Instance) Instan
 	if f.NodeDiskTotalMB != nil {
 		i.DiskTotalMB = f.NodeDiskTotalMB(ctx, t)
 	}
-	if i.Engine == "postgres" {
+	if features(i.Engine).Replicas {
 		i.SlotKeepMB = slotKeepMB(i.DiskFreeMB, i.DiskTotalMB)
 	}
 	return i
@@ -951,7 +951,7 @@ func (f *Flow) bucket(ctx context.Context, p store.Provision) (S3Admin, error) {
 	if err != nil {
 		return nil, err
 	}
-	if x := f.tools(ctx, it, m); m.Engine == "s3" && x.S3 != nil {
+	if x := f.tools(ctx, it, m); features(m.Engine).Buckets && x.S3 != nil {
 		return x.S3, nil
 	}
 	return nil, errNotBucket

@@ -1176,7 +1176,16 @@ func EngineImage(engine string) string {
 func OutputNames(engine string) []string { return mflow.OutputNames(engine) }
 
 // EngineNames are the registered operated engines, sorted.
-func EngineNames() []string { return slices.Sorted(maps.Keys(mflow.Engines)) }
+func EngineNames() []string { return mflow.Names() }
+
+// EngineInfo is what layers above may know about an operated engine.
+type EngineInfo = mflow.Info
+
+// DefaultEngine is the engine a create dialog starts on.
+const DefaultEngine = mflow.Default
+
+// DescribeEngine is the named engine's facts, false for an unknown one.
+func DescribeEngine(name string) (EngineInfo, bool) { return mflow.Describe(name) }
 
 // ImageMajor is the postgres major an image tag names, 0 = none.
 func ImageMajor(image string) int { return mflow.ImageMajor(image) }

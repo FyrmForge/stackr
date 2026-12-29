@@ -27,13 +27,11 @@ func (s3e) Definition() Definition {
 		Config: func(i Instance) []string {
 			return []string{"RUSTFS_ACCESS_KEY=" + i.AdminUser, "RUSTFS_SECRET_KEY=" + i.AdminPassword}
 		},
-		PrimaryOutput: "endpoint",
-		InjectAll:     true,
-		PublicSlices:  true,
-		SliceNoun:     "bucket",
-		SliceName:     bucketName,
-		SliceSep:      "-",
-		RootCreds:     true,
+		Features:  Features{Buckets: true},
+		SliceNoun: "bucket",
+		SliceName: bucketName,
+		SliceSep:  "-",
+		RootCreds: true,
 	}
 }
 
