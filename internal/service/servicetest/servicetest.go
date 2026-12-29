@@ -152,6 +152,7 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = orch.Close() })
+	orch.WaitMail() // the boot chores: their replan must not land in the middle of a test
 
 	// A second pool on the same file: the orchestrator keeps its store to
 	// itself, the harness gets its own.
