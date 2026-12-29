@@ -391,7 +391,8 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 				b.put("sync_limit_ms", m.SyncLimitMS)
 			}
 		}
-		if f.StandbyNames != nil && m.Engine == "postgres" {
+		info, _ := deploy.DescribeEngine(m.Engine)
+		if f.StandbyNames != nil && info.Replicas {
 			if ns, err := f.StandbyNames(ctx, t); err == nil && len(ns) > 0 {
 				ents := make([]any, 0, len(ns))
 				for _, s := range ns {
@@ -404,10 +405,10 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 				b.put("standbys", ents)
 			}
 		}
-		if pgOperated = m.Engine == "postgres"; pgOperated {
+		if pgOperated = info.Versioned; pgOperated {
 			// the major, not the exact tag: a minor moves with `operated update`, and a file
 			// that pins it would roll it back
-			if t.ImageRef != "" && !deploy.RecipeBuilt(m.ExtBuild) && imageRepo(t.ImageRef) != imageRepo(deploy.EngineImage("postgres")) {
+			if t.ImageRef != "" && !deploy.RecipeBuilt(m.ExtBuild) && imageRepo(t.ImageRef) != imageRepo(deploy.EngineImage(m.Engine)) {
 				str("image", t.ImageRef) // a custom build (postgis) is not recreated from a major
 			} else if major := cmp.Or(m.Major, deploy.ImageMajor(t.ImageRef)); major > 0 {
 				b.put("major", major)

@@ -954,20 +954,21 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 				return fmt.Errorf("tile %s: pitr_days: the window is 0 (off) to 365 days", name)
 			}
 		}
-		if tc.Major != 0 && tc.Engine != "postgres" {
+		info, _ := deploy.DescribeEngine(tc.Engine)
+		if tc.Major != 0 && !info.Versioned {
 			return fmt.Errorf("tile %s: major: only postgres takes it", name)
 		}
 		if err := deploy.CheckSettings(tc.Engine, tc.Settings); err != nil {
 			return fmt.Errorf("tile %s: settings: %w", name, err)
 		}
-		if (tc.Sync != nil || tc.SyncLimitMS != nil || tc.SyncRequired != nil) && tc.Engine != "postgres" {
+		if (tc.Sync != nil || tc.SyncLimitMS != nil || tc.SyncRequired != nil) && !info.Replicas {
 			return fmt.Errorf("tile %s: sync: only postgres has synchronous replication", name)
 		}
 		if tc.SyncLimitMS != nil && (*tc.SyncLimitMS < 1 || *tc.SyncLimitMS > 10000) {
 			return fmt.Errorf("tile %s: sync_limit_ms: the limit is 1 to 10000 ms", name)
 		}
 		if tc.Standbys != nil {
-			if tc.Engine != "postgres" {
+			if !info.Replicas {
 				return fmt.Errorf("tile %s: standbys: only postgres has standbys", name)
 			}
 			if len(*tc.Standbys) > opmember.MaxReplicas {

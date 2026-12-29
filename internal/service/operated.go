@@ -68,10 +68,11 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 			days = DefaultPITRDays // the daily dump's rule: only with a copy off this box
 		}
 	}
+	info, _ := DescribeEngine(engine)
 	switch {
-	case engine != "postgres" && major > 0:
+	case !info.Versioned && major > 0:
 		return Tile{}, Tile{}, errs.Invalidf("major", "only postgres has a major version.")
-	case engine != "postgres":
+	case !info.Versioned:
 	case major < 0:
 		// the layout and flags follow the major: an image that does not name
 		// one is refused, never guessed at
@@ -95,8 +96,11 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 		if err != nil {
 			return err
 		}
-		if _, err = opmember.New(tx.OperatedMembers).CreatePrimary(ctx, m.ID); err != nil {
-			return err
+		// only an engine with standbys tracks its members
+		if info.Replicas {
+			if _, err = opmember.New(tx.OperatedMembers).CreatePrimary(ctx, m.ID); err != nil {
+				return err
+			}
 		}
 		if major > 0 {
 			if m, err = ml.SetMajor(ctx, m, major); err != nil {
@@ -424,7 +428,7 @@ func (o *Orchestrator) SetSliceURL(ctx context.Context, sliceTileID, url string)
 		if m, err = o.operated.Get(ctx, p.InstanceID); err != nil {
 			return s, err
 		}
-		if url != tile.Direct && m.Engine != "postgres" {
+		if info, _ := DescribeEngine(m.Engine); url != tile.Direct && !info.Pooler {
 			return s, errs.Invalidf("url", "url %s applies to postgres slices only", url)
 		}
 	}

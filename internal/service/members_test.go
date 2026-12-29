@@ -596,3 +596,26 @@ func TestRemoveStandbyWatchGivesUpThenTickFinishes(t *testing.T) {
 		t.Error("tick left the row after the network emptied")
 	}
 }
+
+// The panel path and the stack file path (flow/promote createInstance, see
+// TestCreateInstanceWithoutImageRecordsMajor) agree: postgres gets its primary
+// member row and a major, s3 gets neither.
+func TestNewInstanceMemberRowAndMajor(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	for engine, want := range map[string]struct{ members, major int }{
+		"postgres": {1, 17},
+		"s3":       {0, 0},
+	} {
+		tl, err := w.orch.CreateOperatedTile(ctx, Tile{EnvironmentID: w.env, Name: engine + "-one"}, engine, want.major)
+		must(t, err)
+		m, err := w.st.OperatedInstances.GetByTile(ctx, tl.ID)
+		must(t, err)
+		ms, err := w.orch.members.List(ctx, m.ID)
+		must(t, err)
+		if len(ms) != want.members || m.Major != want.major || (len(ms) == 1 && ms[0].Role != opmember.Primary) {
+			t.Errorf("%s: members %v, major %d; want %d and %d", engine, ms, m.Major, want.members, want.major)
+		}
+	}
+}

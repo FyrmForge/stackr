@@ -495,7 +495,7 @@ func thinConf(t store.Tile, m store.OperatedInstance) TileConf {
 		Sync:       &m.PreferSync, SyncRequired: &m.SyncRequired, SyncLimitMS: &lim,
 	}
 	maps.Copy(tc.Settings, m.Settings) // never nil: a plan reads nil as "untouched"
-	if m.Engine == "postgres" {
+	if info, _ := deploy.DescribeEngine(m.Engine); info.Extensions {
 		tc.Extensions = append([]string{}, m.Extensions...)
 		if !deploy.RecipeBuilt(m.ExtBuild) { // a built instance's startup modules come from its recipes
 			tc.Preload = append([]string{}, m.Preload...)

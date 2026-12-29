@@ -613,8 +613,9 @@ func (f *Flow) applyInstances(ctx context.Context, w *work, e store.Environment,
 	return nil
 }
 
-// createInstance is the instance row of a new operated tile; a postgres one
-// records the major its image names, which its data path and flags follow.
+// createInstance is the instance row of a new operated tile. An engine with
+// standbys gets its primary member row; a versioned one records the major its
+// image names, which its data path and flags follow.
 func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) error {
 	return f.Tx(ctx, func(tx store.Tx) error {
 		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings)
@@ -622,11 +623,14 @@ func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) 
 		if err != nil {
 			return err
 		}
-		if engine != "postgres" {
-			return nil
+		info, _ := deploy.DescribeEngine(engine)
+		if info.Replicas {
+			if _, err = opmember.New(tx.OperatedMembers).CreatePrimary(ctx, m.ID); err != nil {
+				return err
+			}
 		}
-		if _, err = opmember.New(tx.OperatedMembers).CreatePrimary(ctx, m.ID); err != nil {
-			return err
+		if !info.Versioned {
+			return nil
 		}
 		if major := deploy.ImageMajor(cmp.Or(t.ImageRef, deploy.EngineImage(engine))); major > 0 {
 			_, err = ml.SetMajor(ctx, m, major)

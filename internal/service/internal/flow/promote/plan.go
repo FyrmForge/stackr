@@ -628,10 +628,11 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 	for _, name := range slices.Sorted(maps.Keys(re.Tiles)) {
 		tc := re.Tiles[name]
 		if tc.Type == tile.Operated && !deploy.KnownEngine(tc.Engine) {
-			p.block("tile %s: engine %q is not supported (postgres or s3)", name, tc.Engine)
+			p.block("tile %s: engine %q is not supported (%s)", name, tc.Engine, strings.Join(deploy.EngineNames(), " or "))
 			continue
 		}
 		row := toRow(name, tc, w.st, e)
+		info, _ := deploy.DescribeEngine(tc.Engine)
 		old, exists := byslug[name]
 		if exists {
 			// paused is the panel's stored intent, never the file's.
@@ -642,7 +643,7 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 			if tc.Image == "" && tc.Type == tile.Operated {
 				row.ImageRef = old.ImageRef // the file leaves an instance's pinned image as it is
 			}
-			if tc.Type == tile.Operated && tc.Engine == "postgres" {
+			if tc.Type == tile.Operated && info.Versioned {
 				// the data is of the stored major: the file may not move it
 				m, err := f.D.Operated.GetByTile(ctx, old.ID)
 				if err != nil && !errors.Is(err, errs.ErrNotFound) {
@@ -672,7 +673,7 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 					row.ImageRef = old.ImageRef // a custom image moves through the extensions change, not the row
 				}
 			}
-		} else if tc.Type == tile.Operated && tc.Engine == "postgres" {
+		} else if tc.Type == tile.Operated && info.Versioned {
 			var err error
 			if row.ImageRef, _, err = deploy.PGPick(tc.Major, tc.Image); err != nil {
 				p.block("tile %s: %v", name, err)
@@ -1446,7 +1447,7 @@ func (f *Flow) planPGExt(
 	ctx context.Context, p *Plan, w *work, name string, tc TileConf, old store.Tile, have store.OperatedInstance, exists bool,
 ) (pgExtWork, error) {
 	var x pgExtWork
-	if tc.Engine != "postgres" {
+	if info, _ := deploy.DescribeEngine(tc.Engine); !info.Extensions {
 		return x, nil
 	}
 	if exists && deploy.RecipeBuilt(have.ExtBuild) {
@@ -1460,7 +1461,7 @@ func (f *Flow) planPGExt(
 	if !exists {
 		at = store.Tile{StackID: w.st.ID, EnvironmentID: w.e.ID, Slug: name, ImageRef: tc.Image}
 		official = tc.Image == "" || deploy.PGOfficial(tc.Image)
-		have = store.OperatedInstance{Engine: "postgres", Major: tc.Major}
+		have = store.OperatedInstance{Engine: tc.Engine, Major: tc.Major}
 	}
 	if f.PGExtPlan != nil && official && tc.Preload == nil && tc.Extensions != nil && signedDiff(have.Extensions, tc.Extensions) != "" {
 		lines, build, err := f.PGExtPlan(ctx, at, have, tc.Extensions, io.Discard)
@@ -1678,7 +1679,7 @@ func (f *Flow) checkSliceExt(ctx context.Context, p *Plan, w *work, row store.Ti
 	if len(row.Extensions) == 0 {
 		return nil
 	}
-	if engine != "" && engine != "postgres" {
+	if info, _ := deploy.DescribeEngine(engine); engine != "" && !info.Extensions {
 		p.block("slice %s: extensions apply to postgres slices only", row.Slug)
 		return nil
 	}
@@ -1853,7 +1854,7 @@ func (p *Plan) sliceRefs(w *work, row store.Tile, engine string) {
 	if engine == "" {
 		return
 	}
-	if tile.URLOf(row) != tile.Direct && engine != "postgres" {
+	if info, _ := deploy.DescribeEngine(engine); tile.URLOf(row) != tile.Direct && !info.Pooler {
 		p.block("slice %s: url %s applies to postgres slices only", row.Slug, tile.URLOf(row))
 	}
 	if w.re == nil {

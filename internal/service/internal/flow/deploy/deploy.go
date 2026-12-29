@@ -1151,7 +1151,7 @@ func ExtPlanError(engine string, preload, exts []string) error {
 	if len(preload) == 0 && len(exts) == 0 {
 		return nil
 	}
-	if engine != "postgres" {
+	if info, _ := DescribeEngine(engine); !info.Extensions {
 		return fmt.Errorf("%s has no extensions; only postgres does", engine)
 	}
 	return nil

@@ -127,4 +127,15 @@ func TestCreateInstanceWithoutImageRecordsMajor(t *testing.T) {
 	if ms, err := w.f.Members.List(ctx, m.ID); err != nil || len(ms) != 1 || ms[0].Role != opmember.Primary {
 		t.Errorf("a new postgres instance needs its primary member: %v %v", ms, err)
 	}
+
+	// s3 has no standbys and no majors: no member row, the same as the panel
+	// path (TestNewInstanceMemberRowAndMajor)
+	s3, err := w.f.D.Tiles.Create(ctx, store.Tile{StackID: staging.StackID, EnvironmentID: staging.ID, Name: "files", Slug: "files", Kind: "operated"})
+	must(t, err)
+	must(t, w.f.createInstance(ctx, s3, "s3"))
+	m, err = w.f.D.Operated.GetByTile(ctx, s3.ID)
+	must(t, err)
+	if ms, err := w.f.Members.List(ctx, m.ID); err != nil || len(ms) != 0 || m.Major != 0 {
+		t.Errorf("s3: members %v, major %d, %v", ms, m.Major, err)
+	}
 }

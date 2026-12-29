@@ -70,7 +70,7 @@ func (o *Orchestrator) CreateOperatedTileFromDump(
 	major int,
 	dump io.Reader,
 ) (Tile, Job, error) {
-	if engine != "postgres" {
+	if info, _ := DescribeEngine(engine); !info.Seed {
 		return Tile{}, Job{}, errs.Invalidf("engine", "only postgres starts from a dump")
 	}
 	if err := o.gateEnv(ctx, t.EnvironmentID, true); err != nil {
