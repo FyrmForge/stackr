@@ -32,6 +32,9 @@ func newOrgRig(t *testing.T, opts ...service.Option) orgRig {
 	t.Helper()
 	g := servicetest.NewGit(t)
 	env := servicetest.NewWith(t, append([]service.Option{g.Option()}, opts...))
+	if len(opts) == 0 { // same rule as NewWith, which sees the git option here
+		env.Orch.WaitMail()
+	}
 	org := env.Org(t, "acme")
 	return orgRig{
 		env:  env,
