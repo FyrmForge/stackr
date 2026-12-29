@@ -206,7 +206,12 @@ func createView(c *echo.Context) dialog.CreateTileView {
 	if v.Engine == "" {
 		v.Engine = service.DefaultEngine
 	}
-	e, _ := service.DescribeEngine(v.Engine)
+	v.Picked = v.Engine
+	e, ok := service.DescribeEngine(v.Picked)
+	if !ok { // draws as the default; Engine keeps what was sent, so the create refuses it
+		v.Picked = service.DefaultEngine
+		e, _ = service.DescribeEngine(v.Picked)
+	}
 	v.Engines, v.Versioned, v.Seed = service.EngineNames(), e.Versioned, e.Seed
 	for _, m := range slices.Backward(service.PGMajors()) { // newest first
 		v.Majors = append(v.Majors, dialog.Option{Value: strconv.Itoa(m), Label: strconv.Itoa(m)})

@@ -176,6 +176,24 @@ func TestNewTileEngines(t *testing.T) {
 	if body = get("step=2&engine=s3"); !strings.Contains(body, `value="s3" selected`) || strings.Contains(body, `<select id="major"`) {
 		t.Errorf("s3 source step\n%s", body)
 	}
+	if body = get("step=2&engine=bogus"); !strings.Contains(body, `value="postgres" selected`) || !strings.Contains(body, `<select id="major"`) {
+		t.Errorf("an unknown engine draws as the default\n%s", body)
+	}
+	post := func(f url.Values) (int, string) {
+		f.Set("what", "database")
+		f.Set("engine", "bogus")
+		rec := s.Do(t, "POST", "/acme/shop/dev/-/new-tile", f)
+		return rec.Code, rec.Body.String()
+	}
+	if _, body = post(url.Values{"to": {"2"}}); !strings.Contains(body, `value="postgres" selected`) || !strings.Contains(body, `<select id="major"`) {
+		t.Errorf("an unknown engine redraws as the default\n%s", body)
+	}
+	if !strings.Contains(get("step=3&engine=bogus"), `value="bogus"`) {
+		t.Error("the review must still send the submitted engine")
+	}
+	if code, _ := post(url.Values{"name": {"db"}}); code != 422 {
+		t.Errorf("create of an unknown engine = %d, want 422", code)
+	}
 	if !strings.Contains(get("step=3"), `name="dump"`) || strings.Contains(get("step=3&engine=s3"), `name="dump"`) {
 		t.Error("the dump field goes with postgres only")
 	}

@@ -32,6 +32,7 @@ type CreateTileView struct {
 	Command    string
 	Engine     string
 	Engines    []string // the engines the picker lists
+	Picked     string   // the option selected: Engine, or the default for an unknown one
 	Versioned  bool     // the engine takes a version pick
 	Seed       bool     // the engine can start from a dump
 	Major      string   // postgres: the picked major, "" = the newest
@@ -343,7 +344,7 @@ templ databaseSource(v CreateTileView) {
 		<label for="engine" class="label">Engine</label>
 		<select id="engine" name="engine" class="input" hx-post={ v.Action } hx-trigger="change" hx-vals={ `{"to":"2"}` } hx-target="#create-tile" hx-swap="outerHTML" { c.Invalid("engine", v.Errors["engine"])... }>
 			for _, e := range v.Engines {
-				<option value={ e } selected?={ e == v.Engine }>{ e }</option>
+				<option value={ e } selected?={ e == v.Picked }>{ e }</option>
 			}
 		</select>
 		@c.FieldError("engine", v.Errors["engine"])

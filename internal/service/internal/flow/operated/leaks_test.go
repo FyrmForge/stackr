@@ -18,7 +18,6 @@ const flowDir = "internal/service/internal/flow/operated/"
 // themselves, one engine's own feature files, and code whose "postgres" or
 // "s3" is not an operated engine.
 var leakFiles = map[string]string{
-	flowDir + "engine.go":      "the registry and the default engine",
 	flowDir + "postgres.go":    "the postgres engine",
 	flowDir + "pgext.go":       "the postgres engine: extensions",
 	flowDir + "pgversions.go":  "the postgres engine: image names",
@@ -27,7 +26,6 @@ var leakFiles = map[string]string{
 
 	"internal/service/branch.go":      "postgres only: branching",
 	"internal/service/bucket.go":      "s3 only: bucket restore",
-	"internal/service/imports.go":     "postgres only: dump imports",
 	"internal/service/members.go":     "postgres only: standbys",
 	"internal/service/pgext.go":       "postgres only: extensions",
 	"internal/service/pgextbuild.go":  "postgres only: extension images",
@@ -48,6 +46,14 @@ var leakFiles = map[string]string{
 
 // leakLines are the mixed files: only these lines, trimmed, may name one.
 var leakLines = map[string]map[string]string{
+	flowDir + "engine.go": {
+		`const Default = "postgres"`: "the default engine",
+		`"postgres": pg{},`:          "the registry",
+		`"s3":       s3e{},`:         "the registry",
+	},
+	"internal/service/imports.go": {
+		`ms, err := o.store.OperatedInstances.ListEngine(ctx, "postgres")`: "only postgres instances have extension image builds",
+	},
 	"cmd/stkr/stack.go": {
 		`Scheme: "postgres",`: "the postgres URL scheme",
 	},
@@ -94,8 +100,11 @@ func TestEngineNameLeaks(t *testing.T) {
 			}
 			if !isGo {
 				for i, l := range lines {
-					if strings.Contains(l, `"postgres"`) || strings.Contains(l, `"s3"`) {
-						leak(i + 1)
+					for _, lit := range []string{`"postgres"`, `"s3"`, "`postgres`", "`s3`"} {
+						if strings.Contains(l, lit) {
+							leak(i + 1)
+							break
+						}
 					}
 				}
 				return nil
