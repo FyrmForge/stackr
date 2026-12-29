@@ -422,6 +422,12 @@ func New() (*Client, error) {
 	return &Client{cli: cli}, nil
 }
 
+// negotiate settles the API version before a filtered list: the SDK reads it
+// for the filters ahead of its own locked negotiation.
+func (d *Client) negotiate(ctx context.Context) error {
+	return d.cli.NewVersionError(ctx, "1.24", "filtered list")
+}
+
 // NewRemote dials a worker node's proxied Docker API: host is "tcp://addr"
 // and hc carries the mTLS transport (workerclient.DockerOptions).
 func NewRemote(host string, hc *http.Client) (*Client, error) {

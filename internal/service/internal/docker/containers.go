@@ -321,6 +321,9 @@ func (d *Client) Unpause(ctx context.Context, id string) error {
 
 // List returns every container (running or not) carrying all of labels.
 func (d *Client) List(ctx context.Context, labels map[string]string) ([]Container, error) {
+	if err := d.negotiate(ctx); err != nil {
+		return nil, err
+	}
 	cs, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: labelFilter(labels)})
 	if err != nil {
 		return nil, err

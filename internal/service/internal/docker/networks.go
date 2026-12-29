@@ -345,6 +345,9 @@ func (d *Client) RemoveNetwork(ctx context.Context, name string) error {
 
 // ListNetworks returns the names of networks carrying all of labels.
 func (d *Client) ListNetworks(ctx context.Context, labels map[string]string) ([]string, error) {
+	if err := d.negotiate(ctx); err != nil {
+		return nil, err
+	}
 	nets, err := d.cli.NetworkList(ctx, network.ListOptions{Filters: labelFilter(labels)})
 	if err != nil {
 		return nil, err
@@ -358,6 +361,9 @@ func (d *Client) ListNetworks(ctx context.Context, labels map[string]string) ([]
 
 // Gateways returns the gateway IPs of the networks carrying all of labels.
 func (d *Client) Gateways(ctx context.Context, labels map[string]string) ([]string, error) {
+	if err := d.negotiate(ctx); err != nil {
+		return nil, err
+	}
 	nets, err := d.cli.NetworkList(ctx, network.ListOptions{Filters: labelFilter(labels)})
 	if err != nil {
 		return nil, err
