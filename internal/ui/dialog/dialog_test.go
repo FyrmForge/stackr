@@ -36,7 +36,7 @@ func TestCreateTileSteps(t *testing.T) {
 		"basics":       {CreateTileView{Step: 3}, []string{`id="port"`, `name="volumes"`, `name="env"`, `name="auto_domain"`}, nil},
 		"basics cron":  {CreateTileView{Step: 3, Runs: "cron"}, []string{`name="volumes"`}, []string{`id="port"`}},
 		"review":       {CreateTileView{Step: 4, Name: "web", Image: "nginx:1", Env: "A=1\nB=2"}, []string{"Deploy now", "nginx:1", "2 variables"}, nil},
-		"db review":    {CreateTileView{What: "database", Engine: "postgres", Step: 3}, []string{"Deploy now", `name="dump"`}, nil},
+		"db review":    {CreateTileView{What: "database", Engine: "postgres", Seed: true, Step: 3}, []string{"Deploy now", `name="dump"`}, nil},
 		"slice review": {CreateTileView{What: "slice", Step: 3}, nil, []string{"Deploy now"}},
 		"error step":   {CreateTileView{Runs: "cron", Errors: map[string]string{"schedule": "bad"}}, []string{`id="schedule"`, "bad"}, nil},
 	} {

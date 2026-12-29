@@ -49,6 +49,7 @@ func TestEveryTabRenders(t *testing.T) {
 		Node:    "t1",
 		Name:    "pg",
 		Engine:  "postgres",
+		PITR:    true,
 		Base:    "/o/s/e/-/instances/pg",
 		Running: true,
 		Status:  "running",

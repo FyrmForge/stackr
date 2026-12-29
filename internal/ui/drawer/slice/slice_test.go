@@ -144,7 +144,7 @@ func TestConsumersSummary(t *testing.T) {
 // panel; any other slice has none of them.
 func TestBucketRows(t *testing.T) {
 	v := full()
-	v.IsBucket, v.VersionDays, v.QuotaGB, v.CORS = true, 7, 2, "https://a.example.com"
+	v.Bucket, v.VersionDays, v.QuotaGB, v.CORS = true, 7, 2, "https://a.example.com"
 	out := render(t, v, Settings(v)) + render(t, v, Overview(v))
 	for _, w := range []string{`data-acc="bucket"`, `data-acc="restore"`, `name="version_days"`, `/o/s/e/-/slices/main/usage`, "old versions 7 d", "2 GB cap"} {
 		if !strings.Contains(out, w) {
@@ -171,7 +171,7 @@ func TestBucketRows(t *testing.T) {
 // the drawer has a stream.
 func TestExtensionsRowAndRegion(t *testing.T) {
 	v := full()
-	v.IsPostgres = true
+	v.HasPooler = true
 	v.Ext = &ExtView{
 		Allowed: []string{"vector", "postgis"},
 		Listed:  []string{"postgis", "old_one"},
@@ -228,7 +228,7 @@ func TestExtensionsRowAndRegion(t *testing.T) {
 // section.
 func TestExtensionsEmptyAndUnread(t *testing.T) {
 	v := full()
-	v.IsPostgres, v.Ext = true, &ExtView{}
+	v.HasPooler, v.Ext = true, &ExtView{}
 	if out := render(t, v, Settings(v)); !strings.Contains(out, "The instance allows none yet.") || strings.Contains(out, `name="extension"`) {
 		t.Errorf("empty allowed list:\n%s", out)
 	}

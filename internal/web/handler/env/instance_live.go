@@ -11,6 +11,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/instance"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/slice"
@@ -35,7 +36,9 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	pg := m.Engine == "postgres"
+	// the postgres Overview bundle goes on Replicas, as in instance: split it
+	// before an engine wants only part of it
+	eng, _ := service.DescribeEngine(m.Engine)
 	regions := []struct {
 		name string
 		part func(instance.View, instance.OverviewView) templ.Component
@@ -58,7 +61,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 		}
 		last = time.Now()
 		var o instance.OverviewView
-		if overview && pg {
+		if overview && eng.Replicas {
 			if o, err = h.overviewOf(ctx, s, by, canAdd, envURL); err != nil {
 				return nil, err // deleted, or the viewer left before a read began
 			}
@@ -79,7 +82,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 			}
 			return nil
 		}
-		if pg { // the header's chip rides the actions region
+		if eng.Extensions { // the header's chip rides the actions region
 			v.ExtUpdates = 0
 			if u := h.orch.PGExtUpdatesFor(ctx, s.Tile.ID); u != nil {
 				v.ExtUpdates = len(u.Changes)
@@ -98,7 +101,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 		// The Settings tab's Extensions row draws the drawer again when a
 		// change starts or ends (event extbusy; a body is needed, the
 		// browser drops an empty event).
-		if settings && pg {
+		if settings && eng.Extensions {
 			// the plan job's end changes the stored plan; the region
 			// follows it (sent once at connect, then on change)
 			if err := send("extplan", instance.LiveExtPlan(v, h.planView(ctx, s.Tile.ID))); err != nil {
@@ -117,7 +120,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 		if !overview {
 			return out, nil
 		}
-		if pg {
+		if eng.Extensions {
 			o = h.extsOf(ctx, s.Tile.ID, o)
 		}
 		for _, r := range regions {

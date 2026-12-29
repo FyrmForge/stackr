@@ -19,7 +19,7 @@ func TestStaticPartsAreLive(t *testing.T) {
 		}
 		return b.String()
 	}
-	v := View{Base: "/o/s/e/-/instances/pg", Live: "/live"}
+	v := View{Base: "/o/s/e/-/instances/pg", Live: "/live", PITR: true}
 	o := OverviewView{Endpoint: "db:5432", Slices: []SliceRow{{Slice: "main", Name: "app"}}}
 	page := render(Overview(v, o))
 	for _, r := range []string{"overview", "slices"} {

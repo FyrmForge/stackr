@@ -1147,6 +1147,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Target:         orch.deploy.Target,
 			Slice:          orch.engines.SliceWord,
 			ExtUpdates:     orch.pgExtUpdateCount,
+			Noun:           func(e string) string { i, _ := DescribeEngine(e); return i.Noun },
 			Held:           orch.HeldCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,

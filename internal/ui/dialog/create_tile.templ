@@ -31,6 +31,9 @@ type CreateTileView struct {
 	Trigger    string
 	Command    string
 	Engine     string
+	Engines    []string // the engines the picker lists
+	Versioned  bool     // the engine takes a version pick
+	Seed       bool     // the engine can start from a dump
 	Major      string   // postgres: the picked major, "" = the newest
 	Majors     []Option // the majors a new instance may take, newest first
 	Provision  string   // slice: provision_from
@@ -138,7 +141,7 @@ func (v CreateTileView) rows() []reviewRow {
 	switch v.What {
 	case "database":
 		rs = append(rs, reviewRow{"Database", v.Engine})
-		if v.Engine != "s3" {
+		if v.Versioned {
 			add("Version", v.Major)
 		}
 		return rs
@@ -339,12 +342,13 @@ templ databaseSource(v CreateTileView) {
 	<div>
 		<label for="engine" class="label">Engine</label>
 		<select id="engine" name="engine" class="input" hx-post={ v.Action } hx-trigger="change" hx-vals={ `{"to":"2"}` } hx-target="#create-tile" hx-swap="outerHTML" { c.Invalid("engine", v.Errors["engine"])... }>
-			<option value="postgres" selected?={ v.Engine != "s3" }>postgres</option>
-			<option value="s3" selected?={ v.Engine == "s3" }>s3</option>
+			for _, e := range v.Engines {
+				<option value={ e } selected?={ e == v.Engine }>{ e }</option>
+			}
 		</select>
 		@c.FieldError("engine", v.Errors["engine"])
 	</div>
-	if v.Engine != "s3" {
+	if v.Versioned {
 		<div>
 			<label for="major" class="label">Postgres version</label>
 			<select id="major" name="major" class="input" { c.Invalid("major", v.Errors["major"])... }>
@@ -387,7 +391,7 @@ templ review(v CreateTileView) {
 			</div>
 		}
 	</dl>
-	if v.What == "database" && v.Engine != "s3" {
+	if v.What == "database" && v.Seed {
 		<div>
 			<label for="dump" class="label">Start from a dump</label>
 			<input
