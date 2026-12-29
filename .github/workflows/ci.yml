@@ -85,9 +85,9 @@ jobs:
             git diff --stat -- 'generated/'
             exit 1
           fi
-      - name: Run tests
+      # the main test run is the test job below
+      - name: Tests too slow under -race
         run: |
-          go test -race -timeout 45m ./...
           # streams a GiB through the form parser: too slow under -race
           go test -timeout 5m -run TestCreateOperatedDumpOverLimit ./internal/web/handler/env/
 
@@ -129,6 +129,40 @@ jobs:
         run: |
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
           gitleaks git --redact --no-banner .
+
+  # The main test run, in shards: "Re-run failed jobs" repeats only the red one.
+  test:
+    name: test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: rest
+            args: $(go list ./... | grep -v '/internal/service$')
+          - shard: service A-D
+            args: -run '^Test[A-D]' ./internal/service/
+          - shard: service E-N
+            args: -run '^Test[E-N]' ./internal/service/
+          - shard: service O-R
+            args: -run '^Test[O-R]' ./internal/service/
+          # Takes whatever the others skip, so no test, example or fuzz seed is
+          # lost. Its -skip range must match the -run ranges above.
+          - shard: service other
+            args: -skip '^Test[A-R]' ./internal/service/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Run tests
+        run: go test -race -timeout 30m ${{ matrix.args }}
 
   # Packages that use a local Docker daemon. Left out: internal/service/internal/vip
   # (root and NET_ADMIN) and internal/service/internal/registry (live Docker Hub).
