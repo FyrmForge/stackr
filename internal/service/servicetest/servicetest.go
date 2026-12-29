@@ -152,6 +152,12 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = orch.Close() })
+	if len(opts) == 0 {
+		// The boot chores: their replan must not land in the middle of a test.
+		// Not with options: a test that passes an empty Docker router fills it
+		// after New, and the boot upgrade watch runs until it does.
+		orch.WaitMail()
+	}
 
 	// A second pool on the same file: the orchestrator keeps its store to
 	// itself, the harness gets its own.

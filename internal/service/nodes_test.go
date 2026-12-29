@@ -291,6 +291,7 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), WithHostInterfaces(func() []worker.Iface { return nil }), proxy, rig}, opts...)...)
 	must(t, err)
 	t.Cleanup(func() { _ = n.orch.Close() })
+	n.orch.trustAsync.Wait()                  // the boot chores: their domain sync must not land in the middle of a test
 	n.orch.envs.WithPlacement(n.orch.envPins) // service.New wires this; saying it twice is harmless
 	*n.ctlRS, *n.wRS = nil, nil               // New's own boot rebuild already applied an empty table
 	if !optionsOf(opts).holdPublished {
