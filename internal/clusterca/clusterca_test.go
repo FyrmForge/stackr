@@ -353,6 +353,7 @@ func TestVerifyTrustList(t *testing.T) {
 }
 
 func TestTLSTrustList(t *testing.T) {
+	now := time.Now() // a handshake checks the real clock
 	a, b := mustCA(t), mustCA(t)
 	ctlA, ctlB := issue(t, a, "", now), issue(t, b, "", now)
 	node := issue(t, b, "n1", now)
