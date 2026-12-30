@@ -22,6 +22,8 @@ type KeptSliceStore interface {
 	// Put writes k over the row holding its instance and name, if any.
 	Put(ctx context.Context, k KeptSlice) error
 	ListByInstance(ctx context.Context, instanceID string) ([]KeptSlice, error)
+	// Move renames a stack or env in the org's rows; env "" = every env.
+	Move(ctx context.Context, orgID, stack, env, toStack, toEnv string) error
 	// DeleteByName removes the row holding the name; none is not an error.
 	DeleteByName(ctx context.Context, instanceID, dbName string) error
 }
@@ -39,6 +41,12 @@ func (s keptSlices) Put(ctx context.Context, k KeptSlice) error {
 
 func (s keptSlices) ListByInstance(ctx context.Context, instanceID string) ([]KeptSlice, error) {
 	return s.many(ctx, "instance_id = ?", instanceID)
+}
+
+func (s keptSlices) Move(ctx context.Context, orgID, stack, env, toStack, toEnv string) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE kept_slices SET stack_slug = ?, env_slug = CASE ? WHEN '' THEN env_slug ELSE ? END
+		WHERE org_id = ? AND stack_slug = ? AND ? IN ('', env_slug)`, toStack, env, toEnv, orgID, stack, env)
+	return mapErr(err)
 }
 
 func (s keptSlices) DeleteByName(ctx context.Context, instanceID, dbName string) error {

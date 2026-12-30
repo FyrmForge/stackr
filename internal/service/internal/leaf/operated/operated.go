@@ -2,8 +2,9 @@
 // endpoint, allow list, env pairs), their provisions (one per slice tile:
 // the database or bucket and its owner cred) and the bindings on them (one
 // per consumer: its own cred at read or write, and the outputs minted for
-// it), plus the record of data kept after its slice went. The instance container is a plain tile (leaf/tile); engines and their
-// commands live in flow/operated.
+// it), plus the record of data kept after its slice went. The instance
+// container is a plain tile (leaf/tile); engines and their commands live in
+// flow/operated.
 package operated
 
 import (
@@ -286,6 +287,12 @@ func (l *Leaf) Kept(ctx context.Context, instanceID string, a Address) (string, 
 		}
 	}
 	return newest.DBName, newest.DBName != "", nil
+}
+
+// Move follows a renamed stack or env on every instance: from.Env "" = the
+// stack was renamed. Slice is not used.
+func (l *Leaf) Move(ctx context.Context, from, to Address) error {
+	return l.kept.Move(ctx, from.OrgID, from.Stack, from.Env, to.Stack, to.Env)
 }
 
 // Forget drops the kept record of dbName: a slice holds it again, or it is

@@ -294,6 +294,9 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		if err := e.Provision(ctx, inst, withTile(slice(p), s), f.tools(ctx, it, m)); err != nil {
 			return p, err
 		}
+		if err := f.forgetLeftover(ctx, p); err != nil {
+			return p, err
+		}
 		return p, f.SyncPooler(ctx, it) // a failed first try is made good here
 	}
 	// the name check, the budget check and the new row are one step per
@@ -368,6 +371,19 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 	}
 	// the pooler lists the new database, and is made if it is missing
 	return p, f.SyncPooler(ctx, it)
+}
+
+// forgetLeftover drops a kept record beside live slice p: a crash right after
+// the row was made leaves one.
+func (f *Flow) forgetLeftover(ctx context.Context, p store.Provision) error {
+	mu := f.poolerLock(p.InstanceID)
+	mu.Lock()
+	defer mu.Unlock()
+	// dropped while we worked: the record is the drop's, not a leftover
+	if _, live, err := f.Instances.ProvisionOf(ctx, p.TileID); err != nil || !live {
+		return err
+	}
+	return f.Instances.Forget(ctx, p.InstanceID, p.DBName)
 }
 
 // refreshPoolerAfter tells a pooler that runs about a slice that went. A

@@ -95,6 +95,15 @@ func (o *Orchestrator) carrySlug(
 		}
 	}
 	ms := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices)
+	if pos == 1 || pos == 2 { // kept data is found by its slice's address
+		from, to := operated.Address{OrgID: orgID, Stack: old}, operated.Address{Stack: nu}
+		if pos == 2 {
+			from.Stack, from.Env, to = above[1], old, operated.Address{Stack: above[1], Env: nu}
+		}
+		if err := ms.Move(ctx, from, to); err != nil {
+			return nil, err
+		}
+	}
 	orgSlug := nu
 	if pos > 0 {
 		orgSlug = above[0]

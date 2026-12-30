@@ -34,14 +34,17 @@ func (m *Migrator) RunSQL(n int) error {
 	if err != nil || int(v) >= n {
 		return err
 	}
-	if err := sqlite.MigrateSteps(m.db, cfg, n-int(v)); err != nil {
+	// before the step, so a crash after it cannot leave an old mark to skip Up
+	var marks bool // the table is made by migration goFrom
+	if err := m.db.Get(&marks, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'go_migrations'`); err != nil {
 		return err
 	}
-	if n < goFrom {
-		return nil
+	if marks {
+		if _, err := m.db.Exec(`DELETE FROM go_migrations WHERE version = ?`, n); err != nil {
+			return err
+		}
 	}
-	_, err = m.db.Exec(`DELETE FROM go_migrations WHERE version = ?`, n)
-	return err
+	return sqlite.MigrateSteps(m.db, cfg, n-int(v))
 }
 
 // done says migration n's SQL is in and its whole Up returned nil once. The

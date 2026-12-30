@@ -2,10 +2,12 @@ package service_test
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -85,4 +87,61 @@ func TestRenameCarriesSliceRefs(t *testing.T) {
 	if v.ProvisionFrom != "store:bad-name:main" {
 		t.Errorf("config-managed slice = %q, want it as written", v.ProvisionFrom)
 	}
+}
+
+// Kept data is found by its slice's address, so it follows a renamed stack or
+// env: of that org only, whatever instance holds it.
+func TestRenameCarriesKeptData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := servicetest.New(t)
+	org := env.Org(t, "acme")
+	tl := env.Tile(t, org)
+	o := env.Orch
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var insts []string
+	for _, name := range []string{"pg", "pg2"} {
+		pg, err := o.CreateOperatedTile(ctx, service.Tile{EnvironmentID: tl.Env, Name: name}, "postgres", 0)
+		must(err)
+		m, err := env.Store.OperatedInstances.GetByTile(ctx, pg.ID)
+		must(err)
+		insts = append(insts, m.ID)
+	}
+	keep := func(inst, orgID, stack, envSlug, name string) {
+		t.Helper()
+		must(env.Store.KeptSlices.Put(ctx, store.KeptSlice{
+			ID: name, InstanceID: inst, OrgID: orgID, StackSlug: stack, EnvSlug: envSlug, SliceSlug: "orders", DBName: name,
+		}))
+	}
+	keep(insts[0], org, "shop", "dev", "mine")
+	keep(insts[1], org, "shop", "dev", "elsewhere")
+	keep(insts[0], org, "shop", "live", "otherenv")
+	keep(insts[0], "another-org", "shop", "dev", "theirs")
+	at := func(step string, want map[string]string) {
+		t.Helper()
+		got := map[string]string{}
+		for _, inst := range insts {
+			ks, err := env.Store.KeptSlices.ListByInstance(ctx, inst)
+			must(err)
+			for _, k := range ks {
+				got[k.DBName] = k.StackSlug + "/" + k.EnvSlug
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: kept at %v, want %v", step, got, want)
+		}
+	}
+
+	_, _, err := o.RenameEnv(ctx, tl.Env, "qa")
+	must(err)
+	at("env", map[string]string{"mine": "shop/qa", "elsewhere": "shop/qa", "otherenv": "shop/live", "theirs": "shop/dev"})
+
+	_, _, err = o.RenameStack(ctx, tl.Stack, "Store")
+	must(err)
+	at("stack", map[string]string{"mine": "store/qa", "elsewhere": "store/qa", "otherenv": "store/live", "theirs": "shop/dev"})
 }

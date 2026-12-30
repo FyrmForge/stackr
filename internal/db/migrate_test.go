@@ -152,6 +152,27 @@ func TestFailedCheckRunsAgainUntilItPasses(t *testing.T) {
 	}
 }
 
+// The mark is gone before the SQL steps: a run that stops in between must not
+// leave it to skip Up.
+func TestRunSQLClearsTheMarkBeforeStepping(t *testing.T) {
+	t.Parallel()
+	db := emptyDB(t)
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlite.MigrateForce(db, MigrateConfig(), 46); err != nil {
+		t.Fatal(err)
+	}
+	// 047's second statement cannot pass, so the step never returns cleanly
+	db.MustExec(`DROP TABLE kept_slices; CREATE INDEX kept_slices ON go_migrations (done_at)`)
+	if err := Migrate(t.Context(), db); err == nil {
+		t.Fatal("the step passed")
+	}
+	if _, m := state(t, db); len(m) != 0 {
+		t.Errorf("marks %v", m)
+	}
+}
+
 // Every SQL file from goFrom on has its struct and the other way round, with
 // no gap and no down file.
 func TestGoMigrationsMatchFiles(t *testing.T) {

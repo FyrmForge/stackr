@@ -551,6 +551,46 @@ func TestDroppedDataLeavesNoRecord(t *testing.T) {
 	}
 }
 
+// A crash between the new provision row and forgetting the kept record leaves
+// both; the next deploy heals it.
+func TestRedeployForgetsALeftoverRecord(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	must(t, w.f.Instances.Keep(ctx, w.instance.ID, operated.Address{}, p.DBName))
+	_, err = w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	if n := w.keptRows(t); n != 0 {
+		t.Errorf("%d kept rows beside a live slice", n)
+	}
+}
+
+// A redeploy of a slice that is being dropped with keep must not take the
+// record the drop writes.
+func TestRedeployDuringADropKeepsTheRecord(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+
+	seen := &signal{ch: make(chan struct{})}
+	errA, errB := atOnce(t, w, "datname = 's__dev__orders'", seen,
+		func() error {
+			_, err := w.f.Provision(ctx, w.db, w.orders)
+			return err
+		},
+		func() error {
+			defer seen.fire()
+			return w.f.Drop(ctx, p, false, io.Discard)
+		})
+	must(t, errA)
+	must(t, errB)
+	if n := w.keptRows(t); n != 1 {
+		t.Errorf("%d kept rows, want 1", n)
+	}
+}
+
 type failCreate struct{ store.ProvisionStore }
 
 func (failCreate) Create(context.Context, store.Provision) error { return errors.New("disk full") }
