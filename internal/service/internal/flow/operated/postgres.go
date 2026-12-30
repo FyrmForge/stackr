@@ -454,6 +454,10 @@ func (pg) psql(i Instance, db string, stmts []string) []string {
 		"-c",
 		"SET log_min_duration_statement = -1",
 		"-c",
+		"SET log_min_duration_sample = -1",
+		"-c",
+		"SET log_transaction_sample_rate = 0",
+		"-c",
 		"SET pg_stat_statements.track_utility = off",
 		// the panel's own statements never wait for a standby: with
 		// synchronous replication required and no standby, a removal's own
@@ -656,7 +660,7 @@ func (pg) Restore(method, target string, i Instance) []string {
 	if method != "dump" {
 		return nil
 	}
-	script := `export PGOPTIONS='-c pg_stat_statements.track_utility=off'
+	script := `export PGOPTIONS='-c pg_stat_statements.track_utility=off -c log_statement=none -c log_min_duration_statement=-1 -c log_min_duration_sample=-1 -c log_transaction_sample_rate=0 -c log_min_error_statement=panic'
 IFS= read -r first
 if [ "$first" = '` + pgClusterMarker + `' ]; then
 psql -h ` + pgSocketDir + ` -q -v ON_ERROR_STOP=1 -U "$0" -d "$1" >/dev/null <<'SQL' &&

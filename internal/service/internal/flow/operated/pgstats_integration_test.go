@@ -31,7 +31,10 @@ func topPasswordCheck(t *testing.T, major string, loaded bool) {
 	args := []string{"run", "-d", "--name", name,
 		"-e", "POSTGRES_USER=stackr", "-e", "POSTGRES_PASSWORD=admin", "postgres:" + major}
 	if loaded {
-		args = append(args, "-c", "shared_preload_libraries=pg_stat_statements")
+		args = append(args, "-c", "shared_preload_libraries=pg_stat_statements",
+			// a user's own log settings, at their most talkative
+			"-c", "log_statement=all", "-c", "log_min_duration_statement=0",
+			"-c", "log_min_duration_sample=0", "-c", "log_transaction_sample_rate=1")
 	}
 	if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
 		t.Skipf("no postgres:%s container: %v %s", major, err, out)
@@ -143,5 +146,17 @@ func topPasswordCheck(t *testing.T, major string, loaded bool) {
 	}
 	if got := raw("postgres", `CREATE EXTENSION IF NOT EXISTS pg_stat_statements; `+all); strings.Contains(got, "SCRAM-SHA-256") {
 		t.Errorf("the restore recorded a password hash:\n%s", got)
+	}
+	log, err := exec.Command("docker", "logs", name).CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "seeded-do-secret") {
+		t.Fatal("the server log is not talkative: this proves nothing")
+	}
+	for _, secret := range []string{"own-secret", "app-secret", "SCRAM-SHA-256"} {
+		if strings.Contains(string(log), secret) {
+			t.Errorf("the server log holds %s", secret)
+		}
 	}
 }
