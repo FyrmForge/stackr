@@ -392,6 +392,11 @@ func (f *Flow) Bind(ctx context.Context, p store.Provision, c store.Tile, access
 	mu := f.poolerLock(p.InstanceID)
 	mu.Lock()
 	defer mu.Unlock()
+	// the slice may have been dropped while we waited
+	p, err := f.Instances.GetProvision(ctx, p.ID)
+	if err != nil {
+		return store.Binding{}, err
+	}
 	bound, err := f.Instances.Bindings(ctx, p.ID)
 	if err != nil {
 		return store.Binding{}, err
@@ -559,9 +564,29 @@ func (f *Flow) Republish(ctx context.Context, it store.Tile) ([]string, error) {
 // the cred made in the database passes to the slice's owner.
 func (f *Flow) Unbind(ctx context.Context, b store.Binding) error {
 	p, err := f.Instances.GetProvision(ctx, b.ProvisionID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil // dropped, its bindings with it
+	}
 	if err != nil {
 		return err
 	}
+	mu := f.poolerLock(p.InstanceID)
+	mu.Lock()
+	defer mu.Unlock()
+	return f.unbind(ctx, p, b.ID)
+}
+
+// unbind is Unbind for a caller holding p's instance lock.
+func (f *Flow) unbind(ctx context.Context, p store.Provision, bindingID string) error {
+	bs, err := f.Instances.Bindings(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(bs, func(b store.Binding) bool { return b.ID == bindingID })
+	if i < 0 {
+		return nil // already gone
+	}
+	b := bs[i]
 	m, it, e, err := f.of(ctx, p)
 	if err != nil {
 		return err
@@ -579,12 +604,27 @@ func (f *Flow) Unbind(ctx context.Context, b store.Binding) error {
 // bucket on the instance, held by no row; the same slice added back in the
 // same env finds it (its name is its address, DECIDE 197).
 func (f *Flow) Drop(ctx context.Context, p store.Provision, drop bool, log io.Writer) error {
+	if err := f.drop(ctx, p, drop, log); err != nil {
+		return err
+	}
+	// after drop's lock is released: the pooler sync takes it too
+	if _, it, _, err := f.of(ctx, p); err == nil {
+		f.refreshPoolerAfter(ctx, it)
+	}
+	return nil
+}
+
+// drop is Drop under the instance lock, so no consumer binds halfway through.
+func (f *Flow) drop(ctx context.Context, p store.Provision, drop bool, log io.Writer) error {
+	mu := f.poolerLock(p.InstanceID)
+	mu.Lock()
+	defer mu.Unlock()
 	bs, err := f.Instances.Bindings(ctx, p.ID)
 	if err != nil {
 		return err
 	}
 	for _, b := range bs {
-		if err := f.Unbind(ctx, b); err != nil {
+		if err := f.unbind(ctx, p, b.ID); err != nil {
 			return err
 		}
 	}
@@ -600,13 +640,7 @@ func (f *Flow) Drop(ctx context.Context, p store.Provision, drop bool, log io.Wr
 	} else {
 		logf(log, "kept %s on the instance (on_remove: keep)\n", p.DBName)
 	}
-	if err := f.Instances.DeleteProvision(ctx, p.ID); err != nil {
-		return err
-	}
-	if _, it, _, err := f.of(ctx, p); err == nil {
-		f.refreshPoolerAfter(ctx, it)
-	}
-	return nil
+	return f.Instances.DeleteProvision(ctx, p.ID)
 }
 
 // Teardown removes the instance's row: refused while slices live on it

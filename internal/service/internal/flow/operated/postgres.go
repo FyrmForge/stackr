@@ -284,6 +284,10 @@ func (e pg) Bind(
 		stmts = append(stmts, pgRevokes(s, g, prev, others)...)
 	}
 	stmts = append(stmts, pgGrants(s, g, others)...)
+	// all or nothing, so a failure halfway leaves no role with grants; a table
+	// lock an app holds must not hold the instance lock for minutes
+	stmts = append([]string{`BEGIN`, `SET LOCAL lock_timeout = '30s'`}, stmts...)
+	stmts = append(stmts, `COMMIT`)
 	err := pgExecSQL(ctx, x, i, s.Name, stmts)
 	return err
 }

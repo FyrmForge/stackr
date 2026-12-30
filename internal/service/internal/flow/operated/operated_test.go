@@ -478,6 +478,21 @@ func (s tileSpy) GetByTile(ctx context.Context, id string) (store.Provision, err
 	return p, err
 }
 
+// bindingSpy says when the binding rows of one provision were read.
+type bindingSpy struct {
+	store.BindingStore
+	of   string
+	read func()
+}
+
+func (s bindingSpy) ListByProvision(ctx context.Context, id string) ([]store.Binding, error) {
+	bs, err := s.BindingStore.ListByProvision(ctx, id)
+	if id == s.of {
+		s.read()
+	}
+	return bs, err
+}
+
 // atOnce runs first and holds it inside the engine, at the exec naming hold,
 // then starts second and releases first once second fires seen. A second that
 // waits for the instance lock may never fire it, so a short wait ends that.
@@ -598,7 +613,6 @@ func TestBindSameLoginAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 	seen := &signal{ch: make(chan struct{})}
-	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
 
 	from := "s:dev:db"
 	mk := func(row store.Tile) store.Tile {
@@ -614,6 +628,9 @@ func TestBindSameLoginAtOnce(t *testing.T) {
 	must(t, err)
 	p2, err := w.f.Provision(ctx, w.db, ordersAPI)
 	must(t, err)
+
+	// only the second consumer's look at the taken logins reads p1's rows
+	w.f.Instances = operated.New(w.st.OperatedInstances, w.st.Provisions, bindingSpy{w.st.Bindings, p1.ID, seen.fire})
 
 	var b1, b2 store.Binding
 	errA, errB := atOnce(t, w, "rolname = 's_dev_orders_api_worker'", seen,
@@ -662,6 +679,50 @@ func TestProvisionSameSliceAtOnce(t *testing.T) {
 	}
 	if n := strings.Count(execs(w.fake, 0), `CREATE DATABASE "s_dev_orders"`); n != 1 {
 		t.Errorf("database created %d times, want 1", n)
+	}
+}
+
+// A slice dropped, data kept, while a consumer connects: the drop takes the
+// new login with it.
+func TestBindAndDropAtOnce(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+
+	seen := &signal{ch: make(chan struct{})}
+	n := len(w.fake.Calls())
+	errA, errB := atOnce(t, w, "rolname = 's_dev_orders_api'", seen,
+		func() error {
+			_, err := w.f.Bind(ctx, p, w.api, "write")
+			return err
+		},
+		func() error {
+			defer seen.fire()
+			return w.f.Drop(ctx, p, false, io.Discard)
+		})
+	must(t, errB)
+	ex := execs(w.fake, n)
+	if strings.Contains(ex, `CREATE ROLE "s_dev_orders_api"`) && !strings.Contains(ex, `DROP ROLE IF EXISTS "s_dev_orders_api"`) {
+		t.Errorf("login left without a row (bind: %v):\n%s", errA, ex)
+	}
+	must(t, errA)
+}
+
+// A consumer that waited out its slice's drop never reaches the engine.
+func TestBindDroppedProvision(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	must(t, w.f.Drop(ctx, p, false, io.Discard))
+
+	n := len(w.fake.Calls())
+	if _, err := w.f.Bind(ctx, p, w.api, "write"); !errors.Is(err, errs.ErrNotFound) {
+		t.Errorf("bind = %v, want not found", err)
+	}
+	if ex := execs(w.fake, n); ex != "" {
+		t.Errorf("engine was called:\n%s", ex)
 	}
 }
 
