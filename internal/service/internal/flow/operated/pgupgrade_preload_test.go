@@ -50,7 +50,7 @@ func TestUpgradeScriptPreloadShell(t *testing.T) {
 	}
 	line := strings.SplitN(strings.SplitN(pgUpgradeScript, "SPL=; PGU_PRE=()\n", 2)[1], "\n", 2)[0]
 	out, err := exec.Command("bash", "-c", "PRELOAD=pg_stat_statements,vchord; SPL=; PGU_PRE=()\n"+line+"\nprintf '%s|' \"${PGU_PRE[@]}\"").CombinedOutput()
-	if err != nil || string(out) != "-o|-c shared_preload_libraries=pg_stat_statements,vchord|-O|-c shared_preload_libraries=pg_stat_statements,vchord|" {
+	if err != nil || string(out) != "-o|-c shared_preload_libraries=pg_stat_statements,vchord -c pg_stat_statements.track_utility=off|-O|-c shared_preload_libraries=pg_stat_statements,vchord -c pg_stat_statements.track_utility=off|" {
 		t.Fatalf("%v %q", err, out)
 	}
 }

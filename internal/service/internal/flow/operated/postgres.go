@@ -241,7 +241,14 @@ func (e pg) Provision(ctx context.Context, i Instance, s Slice, x Tools) error {
 		return err
 	}
 	// pg_stat_statements is preloaded (pgFlags); each database needs the view
-	return pgExecSQL(ctx, x, i, s.Name, []string{`CREATE EXTENSION IF NOT EXISTS pg_stat_statements`})
+	if err = pgExecSQL(ctx, x, i, s.Name, []string{`CREATE EXTENSION IF NOT EXISTS pg_stat_statements`}); err != nil {
+		return err
+	}
+	// clears passwords recorded before track_utility was off. Best effort: the
+	// top statements hide them anyway, so it never fails a deploy
+	_ = pgExecSQL(ctx, x, i, s.Name, []string{`SET search_path = public`,
+		`SELECT pg_stat_statements_reset(userid, dbid, queryid) FROM pg_stat_statements WHERE ` + pgPasswordStmt})
+	return nil
 }
 
 func (e pg) Drop(ctx context.Context, i Instance, s Slice, x Tools) error {
@@ -440,6 +447,14 @@ func (pg) psql(i Instance, db string, stmts []string) []string {
 		"ON_ERROR_STOP=1",
 		"-c",
 		noStatementLogging,
+		// nor do a user's log settings write them there, and
+		// pg_stat_statements does not record them
+		"-c",
+		"SET log_statement = none",
+		"-c",
+		"SET log_min_duration_statement = -1",
+		"-c",
+		"SET pg_stat_statements.track_utility = off",
 		// the panel's own statements never wait for a standby: with
 		// synchronous replication required and no standby, a removal's own
 		// ALTER ROLE would wait for the standby it is removing
@@ -641,7 +656,8 @@ func (pg) Restore(method, target string, i Instance) []string {
 	if method != "dump" {
 		return nil
 	}
-	script := `IFS= read -r first
+	script := `export PGOPTIONS='-c pg_stat_statements.track_utility=off'
+IFS= read -r first
 if [ "$first" = '` + pgClusterMarker + `' ]; then
 psql -h ` + pgSocketDir + ` -q -v ON_ERROR_STOP=1 -U "$0" -d "$1" >/dev/null <<'SQL' &&
 ` + pgWipe + `

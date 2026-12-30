@@ -177,7 +177,7 @@ as() { setpriv --reuid=postgres --regid=postgres --init-groups "$@"; }
 tab=$(printf '\t')
 # the startup modules every server this script starts needs, when the instance has any
 SPL=; PGU_PRE=()
-if [ -n "$PRELOAD" ]; then SPL="-c shared_preload_libraries=$PRELOAD"; PGU_PRE=(-o "$SPL" -O "$SPL"); fi
+if [ -n "$PRELOAD" ]; then SPL="-c shared_preload_libraries=$PRELOAD -c pg_stat_statements.track_utility=off"; PGU_PRE=(-o "$SPL" -O "$SPL"); fi
 q() { db=$1; shift; as "$OLDBIN/psql" -X -A -t -h /tmp -U "$ADMIN" -d "$db" "$@"; }
 startold() { as "$OLDBIN/pg_ctl" -D "$OLDDIR" -w -s -l /tmp/old.log -o "-c listen_addresses= -c unix_socket_directories=/tmp -c archive_mode=off $SPL" start || { cat /tmp/old.log; exit 1; }; }
 stopold() { as "$OLDBIN/pg_ctl" -D "$OLDDIR" -m fast -w -s stop || true; }
