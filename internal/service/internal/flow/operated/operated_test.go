@@ -331,6 +331,11 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 		`CREATE DATABASE "s__dev__orders" OWNER "s__dev__orders"`,
 		"SET log_min_error_statement = PANIC",
 		"SET synchronous_commit = local",
+		"SET pg_stat_statements.track_utility = off",
+		"SET log_statement = none",
+		"SET log_min_duration_statement = -1",
+		"SET log_min_duration_sample = -1",
+		"SET log_transaction_sample_rate = 0",
 		"psql -h /var/run/postgresql -q ",
 	)
 	if p.DBName != "s__dev__orders" || p.DBUser != "s__dev__orders" {

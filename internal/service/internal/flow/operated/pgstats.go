@@ -32,12 +32,19 @@ SELECT json_build_object(
  'slots', (SELECT coalesce(json_agg(json_build_object('name', slot_name,
     'bytes', coalesce(pg_wal_lsn_diff((SELECT lsn FROM w), restart_lsn), 0)::bigint)), '[]'::json) FROM pg_replication_slots))`
 
+// pgPasswordStmt matches a pg_stat_statements row that holds a role's
+// password: a role statement (also inside a DO block) with a literal after
+// PASSWORD. It goes through Sprintf, so no percent sign.
+const pgPasswordStmt = `query ~* '(create|alter)[[:space:]]+(role|user|group)[[:space:]].*password[[:space:]]*(e|u&)?[''$]'`
+
 // PGStatsTopSQL is the ten statements that took the most time in the
-// databases named in %s (a SQL list). Text is cut; pg_stat_statements
-// already holds $1, not the literals.
+// databases named in %s (a SQL list). Text is cut. pg_stat_statements
+// replaces literals with $1 in queries only: utility statements keep them,
+// so those with a password are left out.
 const PGStatsTopSQL = `SELECT coalesce(json_agg(t), '[]'::json) FROM (
  SELECT calls, round(total_exec_time)::bigint AS total_ms, round(mean_exec_time * 1000)::bigint AS mean_us, rows, left(query, 300) AS text
  FROM pg_stat_statements WHERE dbid IN (SELECT oid FROM pg_database WHERE datname IN (%s))
+ AND NOT ` + pgPasswordStmt + `
  ORDER BY total_exec_time DESC LIMIT 10) t`
 
 // pgStatementTimeout bounds each sampling statement in the server, so a wedged

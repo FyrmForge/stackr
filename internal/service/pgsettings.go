@@ -103,8 +103,12 @@ func (o *Orchestrator) PGSettings(ctx context.Context, tileID string) (PGSetting
 			groups[n] = g
 		}
 	}
-	names = slices.Concat(mflow.PGMain, mflow.PGAdvanced, slices.Sorted(maps.Keys(m.Settings)))
-	names = slices.Compact(names)
+	names = slices.Concat(mflow.PGMain, mflow.PGAdvanced)
+	for _, n := range slices.Sorted(maps.Keys(m.Settings)) {
+		if groups[n] == "" { // the offered ones are in names already
+			names = append(names, n)
+		}
+	}
 	live, pending, err := o.engines.LiveSettings(ctx, t, names)
 	out := PGSettings{Running: err == nil, MemoryMB: t.MemLimitMB, Restart: pending}
 	for _, n := range names {
