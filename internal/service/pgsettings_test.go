@@ -52,10 +52,15 @@ func TestPGSettingsApply(t *testing.T) {
 		t.Fatalf("work_mem: job %v, err %v", j, err)
 	}
 	var got string
+	var listed int
 	for _, s := range v.Settings {
 		if s.Name == "work_mem" {
 			got = s.Value + "/" + s.Source
+			listed++
 		}
+	}
+	if listed != 1 {
+		t.Errorf("work_mem is listed %d times", listed)
 	}
 	if got != "8MB/yours" {
 		t.Errorf("work_mem = %s", got)
