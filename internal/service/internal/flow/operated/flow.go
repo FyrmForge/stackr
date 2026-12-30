@@ -276,14 +276,20 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 	if err != nil {
 		return p, err
 	}
+	elsewhere := func(p store.Provision) error {
+		if p.InstanceID == m.ID {
+			return nil
+		}
+		return errs.Conflictf(
+			"slice %s lives on another instance than %s; moving a slice is not supported, "+
+				"remove it in one release and add it back in the next",
+			s.Slug,
+			it.Slug,
+		)
+	}
 	if ok {
-		if p.InstanceID != m.ID {
-			return p, errs.Conflictf(
-				"slice %s lives on another instance than %s; moving a slice is not supported, "+
-					"remove it in one release and add it back in the next",
-				s.Slug,
-				it.Slug,
-			)
+		if err := elsewhere(p); err != nil {
+			return p, err
 		}
 		if err := e.Provision(ctx, inst, withTile(slice(p), s), f.tools(ctx, it, m)); err != nil {
 			return p, err
@@ -311,6 +317,14 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 	mu.Lock()
 	p, err = func() (store.Provision, error) {
 		defer mu.Unlock()
+		// another consumer of this slice may have made it while we waited
+		have, ok, err := f.Instances.ProvisionOf(ctx, s.ID)
+		if err != nil {
+			return have, err
+		}
+		if ok {
+			return have, elsewhere(have)
+		}
 		taken, err := f.Instances.Names(ctx, m.ID)
 		if err != nil {
 			return p, err
@@ -373,6 +387,11 @@ func (f *Flow) sliceName(ctx context.Context, def Definition, s store.Tile) (str
 // access is re-granted in place (user and password stay); at the same
 // access nothing happens.
 func (f *Flow) Bind(ctx context.Context, p store.Provision, c store.Tile, access string) (store.Binding, error) {
+	// picking a free login and storing it are one step per instance, so two
+	// consumers bound together cannot both take one
+	mu := f.poolerLock(p.InstanceID)
+	mu.Lock()
+	defer mu.Unlock()
 	bound, err := f.Instances.Bindings(ctx, p.ID)
 	if err != nil {
 		return store.Binding{}, err

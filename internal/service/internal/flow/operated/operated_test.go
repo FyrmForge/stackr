@@ -441,6 +441,19 @@ func TestNamesAreUniqueOnTheInstance(t *testing.T) {
 	}
 }
 
+// signal closes ch the first time fire is called once armed.
+type signal struct {
+	armed atomic.Bool
+	once  sync.Once
+	ch    chan struct{}
+}
+
+func (s *signal) fire() {
+	if s.armed.Load() {
+		s.once.Do(func() { close(s.ch) })
+	}
+}
+
 // readSpy says when the provision rows of an instance were read.
 type readSpy struct {
 	store.ProvisionStore
@@ -453,6 +466,52 @@ func (s readSpy) ListByInstance(ctx context.Context, id string) ([]store.Provisi
 	return ps, err
 }
 
+// tileSpy says when a slice tile's own provision row was read.
+type tileSpy struct {
+	store.ProvisionStore
+	read func()
+}
+
+func (s tileSpy) GetByTile(ctx context.Context, id string) (store.Provision, error) {
+	p, err := s.ProvisionStore.GetByTile(ctx, id)
+	s.read()
+	return p, err
+}
+
+// atOnce runs first and holds it inside the engine, at the exec naming hold,
+// then starts second and releases first once second fires seen. A second that
+// waits for the instance lock may never fire it, so a short wait ends that.
+func atOnce(t *testing.T, w *world, hold string, seen *signal, first, second func() error) (error, error) {
+	t.Helper()
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	base := w.fake.ExecFn
+	w.fake.ExecFn = func(cmd []string) string {
+		if strings.Contains(strings.Join(cmd, " "), hold) {
+			once.Do(func() {
+				close(held)
+				<-release
+			})
+		}
+		return base(cmd)
+	}
+	errA, errB := make(chan error, 1), make(chan error, 1)
+	go func() { errA <- first() }()
+	select {
+	case <-held:
+	case err := <-errA:
+		t.Fatalf("first ended early: %v", err)
+	}
+	seen.armed.Store(true)
+	go func() { errB <- second() }()
+	select {
+	case <-seen.ch:
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(release)
+	return <-errA, <-errB
+}
+
 // Stack my-shop env dev and stack my env shop-dev both spell
 // my_shop_dev_orders: deployed for the first time together, only one of the
 // two gets the database.
@@ -460,14 +519,8 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 
-	var armed atomic.Bool
-	read := make(chan struct{})
-	var readOnce sync.Once
-	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, func() {
-		if armed.Load() {
-			readOnce.Do(func() { close(read) })
-		}
-	}}, w.st.Bindings)
+	seen := &signal{ch: make(chan struct{})}
+	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
 
 	orgs, err := w.st.Orgs.List(ctx)
 	must(t, err)
@@ -507,45 +560,18 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 	}
 	a, b := mk("my-shop", "dev"), mk("my", "shop-dev")
 
-	// hold the first deploy inside the engine, before its row exists
-	held, release := make(chan struct{}), make(chan struct{})
-	var holdOnce sync.Once
-	base := w.fake.ExecFn
-	w.fake.ExecFn = func(cmd []string) string {
-		if strings.Contains(strings.Join(cmd, " "), "datname = 'my_shop_dev_orders'") {
-			holdOnce.Do(func() {
-				close(held)
-				<-release
-			})
+	deploy := func(s store.Tile) func() error {
+		return func() error {
+			_, err := w.f.Provision(ctx, w.db, s)
+			return err
 		}
-		return base(cmd)
 	}
-
-	errc := make(chan error, 2)
-	deploy := func(s store.Tile) {
-		_, err := w.f.Provision(ctx, w.db, s)
-		errc <- err
-	}
-	go deploy(a)
-	select {
-	case <-held:
-	case err := <-errc:
-		t.Fatalf("first deploy ended early: %v", err)
-	}
-	armed.Store(true)
-	go deploy(b)
-	// The second either reads the taken names now or waits for the lock; only
-	// the first of the two can be seen, so give up on it after a second.
-	select {
-	case <-read:
-	case <-time.After(time.Second):
-	}
-	close(release)
+	errA, errB := atOnce(t, w, "datname = 'my_shop_dev_orders'", seen, deploy(a), deploy(b))
 
 	var ok int
 	var refused []string
-	for range 2 {
-		switch err := <-errc; {
+	for _, err := range []error{errA, errB} {
+		switch {
 		case err == nil:
 			ok++
 		case isConflict(err):
@@ -562,6 +588,80 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 	must(t, err)
 	if len(ps) != 1 {
 		t.Errorf("%d provision rows, want 1", len(ps))
+	}
+}
+
+// Consumer api-worker of slice orders and consumer worker of slice orders-api
+// both spell s_dev_orders_api_worker: bound together, each still gets its own
+// login.
+func TestBindSameLoginAtOnce(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	seen := &signal{ch: make(chan struct{})}
+	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
+
+	from := "s:dev:db"
+	mk := func(row store.Tile) store.Tile {
+		row.StackID, row.EnvironmentID = w.api.StackID, w.api.EnvironmentID
+		out, err := w.f.Tiles.Create(ctx, row)
+		must(t, err)
+		return out
+	}
+	ordersAPI := mk(store.Tile{Name: "orders-api", Kind: tile.Slice, ProvisionFrom: &from})
+	apiWorker := mk(store.Tile{Name: "api-worker", Kind: tile.Image, ImageRef: "a:1"})
+	worker := mk(store.Tile{Name: "worker", Kind: tile.Image, ImageRef: "w:1"})
+	p1, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	p2, err := w.f.Provision(ctx, w.db, ordersAPI)
+	must(t, err)
+
+	var b1, b2 store.Binding
+	errA, errB := atOnce(t, w, "rolname = 's_dev_orders_api_worker'", seen,
+		func() (err error) {
+			b1, err = w.f.Bind(ctx, p1, apiWorker, "write")
+			return err
+		},
+		func() (err error) {
+			b2, err = w.f.Bind(ctx, p2, worker, "write")
+			return err
+		})
+	must(t, errA)
+	must(t, errB)
+	if b1.DBUser == b2.DBUser {
+		t.Errorf("both consumers got login %s", b1.DBUser)
+	}
+}
+
+// Two consumers of one slice not yet provisioned deploy together: one engine
+// Provision, and both get its row.
+func TestProvisionSameSliceAtOnce(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	seen := &signal{ch: make(chan struct{})}
+	w.f.Instances = operated.New(w.st.OperatedInstances, tileSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
+
+	var p1, p2 store.Provision
+	errA, errB := atOnce(t, w, "datname = 's_dev_orders'", seen,
+		func() (err error) {
+			p1, err = w.f.Provision(ctx, w.db, w.orders)
+			return err
+		},
+		func() (err error) {
+			p2, err = w.f.Provision(ctx, w.db, w.orders)
+			return err
+		})
+	must(t, errA)
+	must(t, errB)
+	if p1.ID != p2.ID || p1.DBUser != p2.DBUser || p1.DBPassword != p2.DBPassword {
+		t.Errorf("first got row %s user %s, second row %s user %s", p1.ID, p1.DBUser, p2.ID, p2.DBUser)
+	}
+	ps, err := w.f.Instances.ByInstance(ctx, w.instance.ID)
+	must(t, err)
+	if len(ps) != 1 {
+		t.Errorf("%d provision rows, want 1", len(ps))
+	}
+	if n := strings.Count(execs(w.fake, 0), `CREATE DATABASE "s_dev_orders"`); n != 1 {
+		t.Errorf("database created %d times, want 1", n)
 	}
 }
 
