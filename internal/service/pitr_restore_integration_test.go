@@ -45,6 +45,7 @@ type pitrWorld struct {
 	dest    store.BackupDest
 	names   []string // containers to remove
 	volumes []string // docker volumes to remove
+	nets    []string // instance networks to remove
 }
 
 func (w *pitrWorld) dk(args ...string) string {
@@ -91,6 +92,13 @@ func (w *pitrWorld) start(t store.Tile, data, archive string) string {
 	args := []string{"run", "-d", "--name", name, "--label", tile.LabelTile + "=" + t.ID, "--label", tile.LabelRole + "=replica",
 		"-v", data + ":" + def.Volumes(0)[0], "-e", "POSTGRES_USER=stackr", "-e", "POSTGRES_PASSWORD=admin", "-e", "POSTGRES_DB=postgres"}
 	cmd := []string{}
+	if m, err := w.eng.Instances.GetByTile(context.Background(), t.ID); err == nil {
+		// the alias the panel's deploy gives the instance: the pooler proof dials it
+		net := operated.Network(m.ID)
+		_ = exec.Command("docker", "network", "create", net).Run()
+		w.nets = append(w.nets, net)
+		args = append(args, "--network", net, "--network-alias", operated.Alias(t.Slug, m.ID))
+	}
 	if archive != "" {
 		args = append(args, "-v", archive+":"+def.ArchiveDir)
 		cmd = def.Start(mflow.Instance{PITRDays: 7})
@@ -189,6 +197,7 @@ func newPITRWorld(t *testing.T) *pitrWorld {
 		Envs:      environment.New(st.Environments, d),
 		Stacks:    stack.New(st.Stacks),
 		ReadyWait: time.Minute,
+		Pull:      func(_ context.Context, ref string) error { return exec.Command("docker", "pull", "-q", ref).Run() },
 	}
 	w.bak = &fbackup.Flow{
 		Backups: bk.New(st.BackupDests, st.BackupSchedules, st.BackupRuns),
@@ -208,6 +217,17 @@ func newPITRWorld(t *testing.T) *pitrWorld {
 		Network: "n", FromKind: "branch", FromBranch: "main", CreatedAt: now}
 	must(t, st.Environments.Create(ctx, w.env))
 	t.Cleanup(func() {
+		for _, n := range w.nets { // the poolers the flow made
+			ids, _ := exec.Command("docker", "ps", "-aq", "--filter", "network="+n).Output()
+			for _, id := range strings.Fields(string(ids)) {
+				_ = exec.Command("docker", "rm", "-f", "-v", id).Run()
+			}
+		}
+		defer func() {
+			for _, n := range w.nets {
+				_ = exec.Command("docker", "network", "rm", n).Run()
+			}
+		}()
 		for _, n := range w.names {
 			_ = exec.Command("docker", "rm", "-f", "-v", n).Run()
 		}
