@@ -8,6 +8,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +112,7 @@ func must(t *testing.T, err error) {
 }
 
 type world struct {
+	st       *store.Store
 	f        *mflow.Flow
 	fake     *dockerfake.Fake
 	s3       *s3Fake
@@ -190,6 +193,7 @@ func setup(t *testing.T, engine string) *world {
 		return out
 	}
 	w := &world{
+		st:     st,
 		f:      f,
 		fake:   fake,
 		s3:     s3,
@@ -434,6 +438,130 @@ func TestNamesAreUniqueOnTheInstance(t *testing.T) {
 	must(t, err)
 	if _, err := w.f.Provision(ctx, w.db, clash); !isConflict(err) {
 		t.Errorf("clashing slice s_dev_orders_api = %v, want a conflict", err)
+	}
+}
+
+// readSpy says when the provision rows of an instance were read.
+type readSpy struct {
+	store.ProvisionStore
+	read func()
+}
+
+func (s readSpy) ListByInstance(ctx context.Context, id string) ([]store.Provision, error) {
+	ps, err := s.ProvisionStore.ListByInstance(ctx, id)
+	s.read()
+	return ps, err
+}
+
+// Stack my-shop env dev and stack my env shop-dev both spell
+// my_shop_dev_orders: deployed for the first time together, only one of the
+// two gets the database.
+func TestProvisionSameNameAtOnce(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+
+	var armed atomic.Bool
+	read := make(chan struct{})
+	var readOnce sync.Once
+	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, func() {
+		if armed.Load() {
+			readOnce.Do(func() { close(read) })
+		}
+	}}, w.st.Bindings)
+
+	orgs, err := w.st.Orgs.List(ctx)
+	must(t, err)
+	from := "s:dev:db"
+	mk := func(stackSlug, envSlug string) store.Tile {
+		st := store.Stack{
+			ID:        uuid.NewString(),
+			OrgID:     orgs[0].ID,
+			Name:      stackSlug,
+			Slug:      stackSlug,
+			Settings:  "{}",
+			CreatedAt: time.Now(),
+		}
+		must(t, w.st.Stacks.Create(ctx, st))
+		env := store.Environment{
+			ID:         uuid.NewString(),
+			StackID:    st.ID,
+			Name:       envSlug,
+			Slug:       envSlug,
+			Type:       "static",
+			Settings:   "{}",
+			Network:    "n-" + stackSlug,
+			FromKind:   "branch",
+			FromBranch: "main",
+			CreatedAt:  time.Now(),
+		}
+		must(t, w.st.Environments.Create(ctx, env))
+		out, err := w.f.Tiles.Create(ctx, store.Tile{
+			StackID:       st.ID,
+			EnvironmentID: env.ID,
+			Name:          "orders",
+			Kind:          tile.Slice,
+			ProvisionFrom: &from,
+		})
+		must(t, err)
+		return out
+	}
+	a, b := mk("my-shop", "dev"), mk("my", "shop-dev")
+
+	// hold the first deploy inside the engine, before its row exists
+	held, release := make(chan struct{}), make(chan struct{})
+	var holdOnce sync.Once
+	base := w.fake.ExecFn
+	w.fake.ExecFn = func(cmd []string) string {
+		if strings.Contains(strings.Join(cmd, " "), "datname = 'my_shop_dev_orders'") {
+			holdOnce.Do(func() {
+				close(held)
+				<-release
+			})
+		}
+		return base(cmd)
+	}
+
+	errc := make(chan error, 2)
+	deploy := func(s store.Tile) {
+		_, err := w.f.Provision(ctx, w.db, s)
+		errc <- err
+	}
+	go deploy(a)
+	select {
+	case <-held:
+	case err := <-errc:
+		t.Fatalf("first deploy ended early: %v", err)
+	}
+	armed.Store(true)
+	go deploy(b)
+	// The second either reads the taken names now or waits for the lock; only
+	// the first of the two can be seen, so give up on it after a second.
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+	}
+	close(release)
+
+	var ok int
+	var refused []string
+	for range 2 {
+		switch err := <-errc; {
+		case err == nil:
+			ok++
+		case isConflict(err):
+			refused = append(refused, err.Error())
+		default:
+			t.Fatal(err)
+		}
+	}
+	want := "slice orders: my_shop_dev_orders on db is held by another slice or binding; rename the slice tile"
+	if ok != 1 || len(refused) != 1 || !strings.Contains(refused[0], want) {
+		t.Errorf("%d deploys succeeded, refused: %q", ok, refused)
+	}
+	ps, err := w.f.Instances.ByInstance(ctx, w.instance.ID)
+	must(t, err)
+	if len(ps) != 1 {
+		t.Errorf("%d provision rows, want 1", len(ps))
 	}
 }
 

@@ -294,18 +294,6 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 	if err != nil {
 		return p, err
 	}
-	taken, err := f.Instances.Names(ctx, m.ID)
-	if err != nil {
-		return p, err
-	}
-	if slices.Contains(taken, name) {
-		return p, errs.Conflictf(
-			"slice %s: %s on %s is held by another slice or binding; rename the slice tile",
-			s.Slug,
-			name,
-			it.Slug,
-		)
-	}
 	sl := Slice{
 		Name:     name,
 		Password: operated.Password(),
@@ -316,12 +304,25 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		sl.User = m.AdminUser
 		sl.Password = m.AdminPassword
 	}
-	// the budget check and the new row are one step per instance, so two
-	// slices added together cannot both fit the last connection
+	// the name check, the budget check and the new row are one step per
+	// instance, so two slices added together cannot both take one name or
+	// both fit the last connection
 	mu := f.poolerLock(m.ID)
 	mu.Lock()
 	p, err = func() (store.Provision, error) {
 		defer mu.Unlock()
+		taken, err := f.Instances.Names(ctx, m.ID)
+		if err != nil {
+			return p, err
+		}
+		if slices.Contains(taken, name) {
+			return p, errs.Conflictf(
+				"slice %s: %s on %s is held by another slice or binding; rename the slice tile",
+				s.Slug,
+				name,
+				it.Slug,
+			)
+		}
 		if err := f.CheckPoolBudget(ctx, it, nil, 1); err != nil {
 			return p, err
 		}
