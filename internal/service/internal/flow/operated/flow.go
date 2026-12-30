@@ -654,14 +654,16 @@ func (f *Flow) drop(ctx context.Context, p store.Provision, drop bool, log io.Wr
 	mu := f.poolerLock(p.InstanceID)
 	mu.Lock()
 	defer mu.Unlock()
-	// before anything goes: data kept without its address is never found again
-	var a operated.Address
-	if !drop {
+	addr := func() (operated.Address, error) {
 		t, err := f.Tiles.Get(ctx, p.TileID)
 		if err != nil {
-			return err
+			return operated.Address{}, err
 		}
-		if a, err = f.address(ctx, t); err != nil {
+		return f.address(ctx, t)
+	}
+	// before anything goes: data kept without its address is never found again
+	if !drop {
+		if _, err := addr(); err != nil {
 			return err
 		}
 	}
@@ -687,6 +689,10 @@ func (f *Flow) drop(ctx context.Context, p store.Provision, drop bool, log io.Wr
 		}
 		logf(log, "dropped %s\n", p.DBName)
 	} else {
+		a, err := addr() // again: a rename while the bindings went moved it
+		if err != nil {
+			return err
+		}
 		if err := f.Instances.Keep(ctx, p.InstanceID, a, p.DBName); err != nil {
 			return err
 		}
