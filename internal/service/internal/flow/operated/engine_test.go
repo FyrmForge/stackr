@@ -43,4 +43,14 @@ func TestDescribe(t *testing.T) {
 	if _, ok := Describe(Default); !ok {
 		t.Errorf("Default %q is not registered", Default)
 	}
+	// the code behind every extra is still postgres or s3 code, so no other
+	// engine may claim one
+	for _, n := range Names() {
+		if n == "postgres" || n == "s3" {
+			continue
+		}
+		if got, _ := Describe(n); got != (Info{Name: n, Noun: got.Noun}) {
+			t.Errorf("Describe(%q) claims an extra: %+v", n, got)
+		}
+	}
 }

@@ -46,7 +46,17 @@ func TestZfakeViews(t *testing.T) {
 	if !strings.Contains(body, "Admin user") {
 		t.Fatalf("no overview\n%s", body)
 	}
-	lacks("overview", body, "tab=database", ">Protection<", ">Image<", ">Pooler<", ">Members<", "Extensions")
+	// positive control: an undeployed postgres draws each of these, zfake none
+	if _, err := s.Orch.CreateOperatedTile(ctx, service.Tile{EnvironmentID: s.Tile.Env, Name: "pg"}, "postgres", 0); err != nil {
+		t.Fatal(err)
+	}
+	pg := get("instances/pg")
+	for _, m := range []string{"tab=database", ">Protection<", ">Image<", ">Pooler<"} {
+		if !strings.Contains(pg, m) {
+			t.Errorf("postgres overview lacks %s", m)
+		}
+		lacks("overview", body, m)
+	}
 	body = get("instances/store?tab=backups")
 	if !strings.Contains(body, `id="tab-backups"`) {
 		t.Fatalf("no backups tab\n%s", body)

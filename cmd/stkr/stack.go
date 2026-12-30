@@ -2007,13 +2007,13 @@ func (a *app) sliceForward() *cobra.Command {
 func (a *app) operated() *cobra.Command {
 	var engine, dump, slice string
 	var major int
-	create := waits(leaf("create <name>", "operated.create,operated.from-dump", "Make an operated tile (an engine, for example postgres) in --env", exact(1), nil))
+	create := waits(leaf("create <name>", "operated.create,operated.from-dump", "Make an operated tile (an engine, for example postgres or s3) in --env", exact(1), nil))
 	keys := tileFlags(create)
 	// ponytail: the flags stay accepted (changed() reads them); they are only hidden from help.
 	for _, n := range []string{"git", "branch", "dockerfile", "context", "watch-paths", "build-args", "schedule", "trigger", "timeout", "command", "entrypoint", "files", "protocol", "health-http-path", "health-http-status", "health-http-interval", "health-http-timeout", "health-http-retries", "health-exec-cmd", "health-exec-interval", "health-exec-timeout", "health-exec-retries", "health-exec-start-period", "published-ports", "published-allow", "depends-on", "update-policy", "tag-policy"} {
 		_ = create.Flags().MarkHidden(n)
 	}
-	create.Flags().StringVar(&engine, "engine", "", "the engine, for example postgres")
+	create.Flags().StringVar(&engine, "engine", "", "the engine, for example postgres or s3")
 	create.Flags().StringVar(&dump, "from-dump", "", "load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin")
 	create.Flags().StringVar(&slice, "slice", "", "the slice tile the dump loads into (default <name>-db)")
 	create.Flags().IntVar(&major, "major", 0, "postgres major, 14 to 18 (default: the newest still supported)")
@@ -2046,7 +2046,7 @@ func (a *app) operated() *cobra.Command {
 		a.fileHint(p)
 		return a.show(v)
 	})
-	opr := noun("operated", "Operated tiles: engines stackr runs, for example postgres",
+	opr := noun("operated", "Operated tiles: engines stackr runs, for example postgres or s3",
 		a.get("ls", "operated.list", "List the env's operated tiles", atEnv, "/operated", operatedCols...),
 		create,
 		a.allow(),

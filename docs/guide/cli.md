@@ -1873,7 +1873,7 @@ Example:
 
 ## `stkr operated`
 
-Operated tiles: engines stackr runs, for example postgres
+Operated tiles: engines stackr runs, for example postgres or s3
 
 ### `stkr operated accept-restore`
 
@@ -1907,7 +1907,7 @@ stkr operated allow <tile> [flags]
 
 ### `stkr operated create`
 
-Make an operated tile (an engine, for example postgres) in --env
+Make an operated tile (an engine, for example postgres or s3) in --env
 
 ```
 stkr operated create <name> [flags]
@@ -1917,7 +1917,7 @@ stkr operated create <name> [flags]
       --build-internet string       internet during the image build: open or none (empty is open)
       --cpus float                  CPU limit
       --devices string              devices, one per line: host[:container[:perms]] (needs admin approval)
-      --engine string               the engine, for example postgres
+      --engine string               the engine, for example postgres or s3
       --env string                  the environment (default: the linked one)
       --env-json string             environment, a JSON object of strings: '{"KEY":"value"}'
       --from-dump string            load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin

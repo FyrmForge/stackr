@@ -63,12 +63,12 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 	}
 	t.Kind, t.StackID = tile.Operated, st.ID
 	days := 0
-	if mflow.Engines[engine].Definition().ArchiveDir != "" {
+	info, _ := DescribeEngine(engine)
+	if info.PITR {
 		if _, ok := o.visibleOffBox(ctx, st.OrgID); ok {
 			days = DefaultPITRDays // the daily dump's rule: only with a copy off this box
 		}
 	}
-	info, _ := DescribeEngine(engine)
 	switch {
 	case !info.Versioned && major > 0:
 		return Tile{}, Tile{}, errs.Invalidf("major", "only postgres has a major version.")
