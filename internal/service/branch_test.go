@@ -121,7 +121,7 @@ func TestBranchSlice(t *testing.T) {
 		case c.Method == "ExecStream" && strings.Contains(args, "pg_dump"):
 			dumped = strings.Contains(args, "-d shop_dev_db") && !strings.Contains(args, "PGPASSWORD")
 		case c.Method == "ExecStream" && strings.Contains(args, "pg_restore"):
-			loaded = strings.Contains(args, "-d shop_dev_db_br_"+suffix)
+			loaded = strings.Contains(args, "-d shop__dev__db_br_"+suffix)
 		}
 	}
 	if !dumped || !loaded {

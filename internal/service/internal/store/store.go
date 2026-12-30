@@ -62,6 +62,7 @@ type Tables struct {
 	OperatedMembers           OperatedMemberStore
 	Provisions                ProvisionStore
 	Bindings                  BindingStore
+	KeptSlices                KeptSliceStore
 	Releases                  ReleaseStore
 	ReleaseTiles              ReleaseTileStore
 	Jobs                      JobStore
@@ -133,6 +134,7 @@ func bind(q querier, box *secrets.Box) Tables {
 		OperatedMembers:           operatedMembers{crud[OperatedMember]{q, box, operatedMembersT}},
 		Provisions:                provisions{crud[Provision]{q, box, provisionsT}},
 		Bindings:                  bindings{crud[Binding]{q, box, bindingsT}},
+		KeptSlices:                keptSlices{crud[KeptSlice]{q, box, keptSlicesT}},
 		Releases:                  releases{crud[Release]{q, box, releasesT}},
 		ReleaseTiles:              releaseTiles{crud[ReleaseTile]{q, box, releaseTilesT}},
 		Jobs:                      jobs{crud[Job]{q, box, jobsT}},

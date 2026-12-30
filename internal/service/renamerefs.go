@@ -94,7 +94,7 @@ func (o *Orchestrator) carrySlug(
 			}
 		}
 	}
-	ms := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings)
+	ms := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices)
 	orgSlug := nu
 	if pos > 0 {
 		orgSlug = above[0]

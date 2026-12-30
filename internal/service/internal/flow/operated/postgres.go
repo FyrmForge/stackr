@@ -199,7 +199,7 @@ func (pg) Definition() Definition {
 		Backups:   []string{"dump", "base"},
 		AdminDB:   "postgres",
 		SliceName: sqlIdent,
-		SliceSep:  "_",
+		SliceSep:  "__",
 	}
 }
 

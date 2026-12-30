@@ -577,7 +577,7 @@ func onNet(ns []docker.NetAttach, name string) bool {
 }
 
 // The grammar's two stacks deployed: api-db lands on infra/staging/pg-db
-// as shop_dev_api_db (DECIDE 197), api gets a write user and reporter a
+// as shop__dev__api_db (DECIDE 197), api gets a write user and reporter a
 // read user, both on the instance's network. Removing reporter drops its
 // user; the file then says on_remove: drop (DECIDE 199), and removing
 // api-db drops the database and its bindings.
@@ -592,8 +592,8 @@ func TestSliceDeploy(t *testing.T) {
 	must(t, err)
 	m, err := d.Operated.GetByTile(ctx, w.pg["staging"].ID)
 	must(t, err)
-	if !ok || pr.InstanceID != m.ID || pr.DBName != "shop_dev_api_db" {
-		t.Fatalf("provision = %+v %v, want shop_dev_api_db on staging's pg-db", pr, ok)
+	if !ok || pr.InstanceID != m.ID || pr.DBName != "shop__dev__api_db" {
+		t.Fatalf("provision = %+v %v, want shop__dev__api_db on staging's pg-db", pr, ok)
 	}
 	bs, err := d.Operated.Bindings(ctx, pr.ID)
 	must(t, err)
@@ -601,7 +601,7 @@ func TestSliceDeploy(t *testing.T) {
 	for _, b := range bs {
 		got[b.DBUser] = b.Access
 	}
-	if len(got) != 2 || got["shop_dev_api_db_api"] != "write" || got["shop_dev_api_db_reporter"] != "read" {
+	if len(got) != 2 || got["shop__dev__api_db__api"] != "write" || got["shop__dev__api_db__reporter"] != "read" {
 		t.Fatalf("bindings = %v, want api write and reporter read", got)
 	}
 
@@ -615,7 +615,7 @@ func TestSliceDeploy(t *testing.T) {
 		t.Fatalf("api spec not on %s: %+v", net, w.fake.Specs)
 	}
 	if !slices.ContainsFunc(w.fake.Specs[i].Env, func(e string) bool {
-		return strings.HasPrefix(e, "DATABASE_URL=postgres://shop_dev_api_db_api:") && strings.Contains(e, "@"+host+":5432/shop_dev_api_db")
+		return strings.HasPrefix(e, "DATABASE_URL=postgres://shop__dev__api_db__api:") && strings.Contains(e, "@"+host+":5432/shop__dev__api_db")
 	}) {
 		t.Errorf("api env = %v", w.fake.Specs[i].Env)
 	}
@@ -628,7 +628,7 @@ func TestSliceDeploy(t *testing.T) {
 	spec, err := d.Spec(ctx, rep, ref, io.Discard)
 	must(t, err)
 	if !onNet(spec.Networks, net) || !slices.ContainsFunc(spec.Env, func(e string) bool {
-		return strings.HasPrefix(e, "DATABASE_URL=postgres://shop_dev_api_db_reporter:")
+		return strings.HasPrefix(e, "DATABASE_URL=postgres://shop__dev__api_db__reporter:")
 	}) {
 		t.Errorf("reporter spec = %+v", spec)
 	}
@@ -649,10 +649,10 @@ func TestSliceDeploy(t *testing.T) {
 	}
 	_, err = w.f.Apply(ctx, w.dev.ID, r.ID, io.Discard, nil)
 	must(t, err)
-	if ex := execs(w, n); !strings.Contains(ex, `DROP ROLE IF EXISTS "shop_dev_api_db_reporter"`) {
+	if ex := execs(w, n); !strings.Contains(ex, `DROP ROLE IF EXISTS "shop__dev__api_db__reporter"`) {
 		t.Errorf("reporter removal execs:\n%s", ex)
 	}
-	if bs, _ := d.Operated.Bindings(ctx, pr.ID); len(bs) != 1 || bs[0].DBUser != "shop_dev_api_db_api" {
+	if bs, _ := d.Operated.Bindings(ctx, pr.ID); len(bs) != 1 || bs[0].DBUser != "shop__dev__api_db__api" {
 		t.Errorf("bindings after reporter = %+v", bs)
 	}
 
@@ -662,8 +662,8 @@ func TestSliceDeploy(t *testing.T) {
 	must(t, err)
 	ex := execs(w, n)
 	for _, want := range []string{
-		`DROP ROLE IF EXISTS "shop_dev_api_db_api"`,
-		`DROP DATABASE IF EXISTS "shop_dev_api_db" WITH (FORCE)`,
+		`DROP ROLE IF EXISTS "shop__dev__api_db__api"`,
+		`DROP DATABASE IF EXISTS "shop__dev__api_db" WITH (FORCE)`,
 	} {
 		if !strings.Contains(ex, want) {
 			t.Errorf("api-db removal: no %q in\n%s", want, ex)
@@ -725,7 +725,7 @@ func TestSliceKeep(t *testing.T) {
 	r := w.shopRelease(t, "c2", sliceFile(t, true, true))
 	_, err = w.f.Apply(ctx, w.dev.ID, r.ID, io.Discard, nil)
 	must(t, err)
-	if ex := execs(w, n); strings.Contains(ex, "DROP DATABASE") || !strings.Contains(ex, `DROP ROLE IF EXISTS "shop_dev_api_db_api"`) {
+	if ex := execs(w, n); strings.Contains(ex, "DROP DATABASE") || !strings.Contains(ex, `DROP ROLE IF EXISTS "shop__dev__api_db__api"`) {
 		t.Errorf("keep execs:\n%s", ex)
 	}
 	if _, err := d.Operated.GetProvision(ctx, pr.ID); err == nil {
@@ -866,7 +866,7 @@ func TestSliceUnbindAfterSwap(t *testing.T) {
 	w.fake.Err = nil
 	n := len(w.fake.Calls())
 	must(t, d.Redeploy(ctx, api.ID, io.Discard, nil))
-	if ex := execs(w, n); !strings.Contains(ex, `DROP ROLE IF EXISTS "shop_dev_api_db_api"`) {
+	if ex := execs(w, n); !strings.Contains(ex, `DROP ROLE IF EXISTS "shop__dev__api_db__api"`) {
 		t.Errorf("redeploy execs:\n%s", ex)
 	}
 	if bound, _ := d.Operated.Bound(ctx, api.ID); len(bound) != 0 {

@@ -131,7 +131,7 @@ func setup(t *testing.T, engine string) *world {
 	tiles := tile.New(st.Tiles, fake, vipStub{})
 	f := &mflow.Flow{
 		Tiles:     tiles,
-		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings),
+		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
 		Volumes:   volume.New(st.Volumes, fake),
 		Envs:      environment.New(st.Environments, fake),
 		Stacks:    stack.New(st.Stacks),
@@ -327,13 +327,13 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	p, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
 	contains(t, "provision", execs(w.fake, 0),
-		`CREATE ROLE "s_dev_orders"`,
-		`CREATE DATABASE "s_dev_orders" OWNER "s_dev_orders"`,
+		`CREATE ROLE "s__dev__orders"`,
+		`CREATE DATABASE "s__dev__orders" OWNER "s__dev__orders"`,
 		"SET log_min_error_statement = PANIC",
 		"SET synchronous_commit = local",
 		"psql -h /var/run/postgresql -q ",
 	)
-	if p.DBName != "s_dev_orders" || p.DBUser != "s_dev_orders" {
+	if p.DBName != "s__dev__orders" || p.DBUser != "s__dev__orders" {
 		t.Errorf("provision = %+v", p)
 	}
 
@@ -342,7 +342,7 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	n := len(w.fake.Calls())
 	again, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
-	if ex := execs(w.fake, n); again.ID != p.ID || !strings.Contains(ex, `ALTER ROLE "s_dev_orders"`) || strings.Contains(ex, "CREATE ROLE") || strings.Contains(ex, "CREATE DATABASE") {
+	if ex := execs(w.fake, n); again.ID != p.ID || !strings.Contains(ex, `ALTER ROLE "s__dev__orders"`) || strings.Contains(ex, "CREATE ROLE") || strings.Contains(ex, "CREATE DATABASE") {
 		t.Errorf("re-provision %s:\n%s", again.ID, ex)
 	}
 
@@ -352,24 +352,24 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	api, err := w.f.Bind(ctx, p, w.api, "write")
 	must(t, err)
 	contains(t, "bind api", execs(w.fake, n),
-		"-d s_dev_orders",
-		`CREATE ROLE "s_dev_orders_api" LOGIN PASSWORD`,
-		`GRANT ALL ON DATABASE "s_dev_orders" TO "s_dev_orders_api"`,
+		"-d s__dev__orders",
+		`CREATE ROLE "s__dev__orders__api" LOGIN PASSWORD`,
+		`GRANT ALL ON DATABASE "s__dev__orders" TO "s__dev__orders__api"`,
 	)
 	out, err := operated.Outputs(api)
 	must(t, err)
 	host := "db-" + w.instance.ID[:8]
-	if api.DBUser != "s_dev_orders_api" || out["host"] != host || out["user"] != "s_dev_orders_api" || out["database"] != "s_dev_orders" ||
-		out["url"] != "postgres://s_dev_orders_api:"+api.DBPassword+"@"+host+":5432/s_dev_orders" {
+	if api.DBUser != "s__dev__orders__api" || out["host"] != host || out["user"] != "s__dev__orders__api" || out["database"] != "s__dev__orders" ||
+		out["url"] != "postgres://s__dev__orders__api:"+api.DBPassword+"@"+host+":5432/s__dev__orders" {
 		t.Errorf("api binding %+v, outputs %v", api, out)
 	}
 	n = len(w.fake.Calls())
 	rep, err := w.f.Bind(ctx, p, w.rep, "read")
 	must(t, err)
 	contains(t, "bind reporter", execs(w.fake, n),
-		`CREATE ROLE "s_dev_orders_reporter"`,
-		`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "s_dev_orders_reporter"`,
-		`ALTER DEFAULT PRIVILEGES FOR ROLE "s_dev_orders_api" IN SCHEMA public GRANT SELECT ON TABLES TO "s_dev_orders_reporter"`,
+		`CREATE ROLE "s__dev__orders__reporter"`,
+		`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "s__dev__orders__reporter"`,
+		`ALTER DEFAULT PRIVILEGES FOR ROLE "s__dev__orders__api" IN SCHEMA public GRANT SELECT ON TABLES TO "s__dev__orders__reporter"`,
 	)
 
 	// The same access again is nothing.
@@ -386,10 +386,10 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	must(t, err)
 	ex := execs(w.fake, n)
 	contains(t, "re-grant", ex,
-		`REVOKE ALL ON DATABASE "s_dev_orders" FROM "s_dev_orders_reporter"`,
-		`GRANT ALL ON DATABASE "s_dev_orders" TO "s_dev_orders_reporter"`,
+		`REVOKE ALL ON DATABASE "s__dev__orders" FROM "s__dev__orders__reporter"`,
+		`GRANT ALL ON DATABASE "s__dev__orders" TO "s__dev__orders__reporter"`,
 	)
-	if strings.Contains(ex, "ROLE \"s_dev_orders_reporter\" LOGIN") || moved.DBUser != rep.DBUser ||
+	if strings.Contains(ex, "ROLE \"s__dev__orders__reporter\" LOGIN") || moved.DBUser != rep.DBUser ||
 		moved.DBPassword != rep.DBPassword || moved.Access != "write" {
 		t.Errorf("re-grant %+v:\n%s", moved, ex)
 	}
@@ -398,9 +398,9 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	n = len(w.fake.Calls())
 	must(t, w.f.Unbind(ctx, moved))
 	contains(t, "unbind", execs(w.fake, n),
-		`REASSIGN OWNED BY "s_dev_orders_reporter" TO "s_dev_orders"`,
-		`DROP OWNED BY "s_dev_orders_reporter"`,
-		`DROP ROLE IF EXISTS "s_dev_orders_reporter"`,
+		`REASSIGN OWNED BY "s__dev__orders__reporter" TO "s__dev__orders"`,
+		`DROP OWNED BY "s__dev__orders__reporter"`,
+		`DROP ROLE IF EXISTS "s__dev__orders__reporter"`,
 	)
 	if bs, err := w.f.Instances.Bindings(ctx, p.ID); err != nil || len(bs) != 1 {
 		t.Errorf("bindings after unbind = %v, %v", bs, err)
@@ -410,34 +410,225 @@ func TestPostgresSliceAndBindings(t *testing.T) {
 	n = len(w.fake.Calls())
 	must(t, w.f.Drop(ctx, p, true, io.Discard))
 	contains(t, "drop", execs(w.fake, n),
-		`DROP ROLE IF EXISTS "s_dev_orders_api"`,
-		`DROP DATABASE IF EXISTS "s_dev_orders" WITH (FORCE)`,
+		`DROP ROLE IF EXISTS "s__dev__orders__api"`,
+		`DROP DATABASE IF EXISTS "s__dev__orders" WITH (FORCE)`,
 	)
 	if _, ok, err := w.f.Instances.ProvisionOf(ctx, w.orders.ID); err != nil || ok {
 		t.Errorf("provision after drop: %v %v", ok, err)
 	}
 }
 
-// A slice's name is its address (DECIDE 197); one another row on the
-// instance already holds, a binding's user included, is refused.
-func TestNamesAreUniqueOnTheInstance(t *testing.T) {
+// slice makes slice tile name in a new env of stack stackSlug, in org orgID
+// ("" = a new org).
+func (w *world) slice(t *testing.T, orgID, stackSlug, envSlug, name string) store.Tile {
+	t.Helper()
+	now := time.Now()
+	if orgID == "" {
+		orgID = uuid.NewString()
+		must(t, w.st.Orgs.Create(ctx, store.Org{ID: orgID, Name: orgID, Slug: orgID[:8], EnvColors: "{}", Settings: "{}", CreatedAt: now}))
+	}
+	sts, err := w.st.Stacks.ListByOrg(ctx, orgID)
+	must(t, err)
+	st := store.Stack{ID: uuid.NewString(), OrgID: orgID, Name: stackSlug, Slug: stackSlug, Settings: "{}", CreatedAt: now}
+	if i := slices.IndexFunc(sts, func(s store.Stack) bool { return s.Slug == stackSlug }); i >= 0 {
+		st = sts[i]
+	} else {
+		must(t, w.st.Stacks.Create(ctx, st))
+	}
+	env := store.Environment{
+		ID: uuid.NewString(), StackID: st.ID, Name: envSlug, Slug: envSlug, Type: "static",
+		Settings: "{}", Network: uuid.NewString(), FromKind: "branch", FromBranch: "main", CreatedAt: now,
+	}
+	must(t, w.st.Environments.Create(ctx, env))
+	from := "s:dev:db"
+	out, err := w.f.Tiles.Create(ctx, store.Tile{
+		StackID: st.ID, EnvironmentID: env.ID, Name: name, Kind: tile.Slice, ProvisionFrom: &from,
+	})
+	must(t, err)
+	return out
+}
+
+func (w *world) orgID(t *testing.T) string {
+	t.Helper()
+	st, err := w.st.Stacks.Get(ctx, w.orders.StackID)
+	must(t, err)
+	return st.OrgID
+}
+
+// keptOldStyle gives orders a provision under the name the last release made, and
+// drops it keeping the data.
+func (w *world) keptOldStyle(t *testing.T) {
+	t.Helper()
+	p, err := w.f.Instances.CreateProvision(ctx, w.instance, w.orders.ID, operated.Slice{
+		DBName: "s_dev_orders", DBUser: "s_dev_orders", DBPassword: "pw",
+	})
+	must(t, err)
+	must(t, w.f.Drop(ctx, p, false, io.Discard))
+}
+
+func (w *world) keptRows(t *testing.T) int {
+	t.Helper()
+	ks, err := w.st.KeptSlices.ListByInstance(ctx, w.instance.ID)
+	must(t, err)
+	return len(ks)
+}
+
+func TestKeptDataComesBackUnderItsName(t *testing.T) {
 	w := setup(t, "postgres")
-	w.fake.ExecOut = "0,0"
+	pgFake(w, "")
+	w.keptOldStyle(t)
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	if p.DBName != "s_dev_orders" || w.keptRows(t) != 0 {
+		t.Errorf("name %s, %d kept rows", p.DBName, w.keptRows(t))
+	}
+	// its login is new-style and does not trip over the owner role
+	b, err := w.f.Bind(ctx, p, w.api, "write")
+	must(t, err)
+	if b.DBUser != "s_dev_orders__api" {
+		t.Errorf("login %s", b.DBUser)
+	}
+}
+
+func TestKeptDataSurvivesARecreatedEnv(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	w.keptOldStyle(t)
+	must(t, w.st.Tiles.Delete(ctx, w.orders.ID))
+	for _, id := range []string{w.api.ID, w.rep.ID} {
+		must(t, w.st.Tiles.Delete(ctx, id))
+	}
+	// the env goes (the instance tile's own env here, so a second one stands in)
+	first := w.slice(t, w.orgID(t), "shop", "dev", "orders")
+	p, err := w.f.Provision(ctx, w.db, first)
+	must(t, err)
+	must(t, w.f.Drop(ctx, p, false, io.Discard))
+	must(t, w.st.Tiles.Delete(ctx, first.ID))
+	must(t, w.st.Environments.Delete(ctx, first.EnvironmentID))
+	again := w.slice(t, w.orgID(t), "shop", "dev", "orders")
+	back, err := w.f.Provision(ctx, w.db, again)
+	must(t, err)
+	if again.EnvironmentID == first.EnvironmentID || back.DBName != p.DBName {
+		t.Errorf("recreated env got %s, want %s", back.DBName, p.DBName)
+	}
+}
+
+func TestKeptDataIsNeverAnotherOrgs(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	// old-style kept name: another org with the same slugs gets its own
+	w.keptOldStyle(t)
+	other := w.slice(t, "", "s", "dev", "orders")
+	p, err := w.f.Provision(ctx, w.db, other)
+	must(t, err)
+	if p.DBName != "s__dev__orders" || w.keptRows(t) != 1 {
+		t.Errorf("other org got %s, %d kept rows", p.DBName, w.keptRows(t))
+	}
+	// new-style kept name: the same name is refused, not handed over
+	must(t, w.f.Drop(ctx, p, false, io.Discard))
+	third := w.slice(t, "", "s", "dev", "orders")
+	if _, err := w.f.Provision(ctx, w.db, third); !isConflict(err) {
+		t.Errorf("third org = %v, want a conflict", err)
+	}
+}
+
+func TestDroppedDataLeavesNoRecord(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	w.keptOldStyle(t)
+	p, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	// a record left over for the same name goes with the data
+	must(t, w.f.Instances.Keep(ctx, w.instance.ID, operated.Address{}, p.DBName))
+	must(t, w.f.Drop(ctx, p, true, io.Discard))
+	if n := w.keptRows(t); n != 0 {
+		t.Fatalf("%d kept rows after a drop", n)
+	}
+	p, err = w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	if p.DBName != "s__dev__orders" {
+		t.Errorf("name %s", p.DBName)
+	}
+}
+
+type failCreate struct{ store.ProvisionStore }
+
+func (failCreate) Create(context.Context, store.Provision) error { return errors.New("disk full") }
+
+func TestFailedReAddKeepsTheRecord(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	w.keptOldStyle(t)
+
+	ok := w.f.Instances
+	w.f.Instances = operated.New(w.st.OperatedInstances, failCreate{w.st.Provisions}, w.st.Bindings, w.st.KeptSlices)
+	if _, err := w.f.Provision(ctx, w.db, w.orders); err == nil || w.keptRows(t) != 1 {
+		t.Errorf("failed CreateProvision: %v, %d kept rows", err, w.keptRows(t))
+	}
+	w.f.Instances = ok
+
+	w.fake.Err = map[string]error{"Exec": errors.New("server down"), "ExecStream": errors.New("server down")}
+	if _, err := w.f.Provision(ctx, w.db, w.orders); err == nil || w.keptRows(t) != 1 {
+		t.Errorf("failed engine provision: %v, %d kept rows", err, w.keptRows(t))
+	}
+}
+
+type noEnv struct{ store.EnvironmentStore }
+
+func (noEnv) Get(context.Context, string) (store.Environment, error) {
+	return store.Environment{}, errors.New("read failed")
+}
+
+// Data kept without its address would never be found again.
+func TestKeepWithoutAnAddressDeletesNothing(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
 	p, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
 	_, err = w.f.Bind(ctx, p, w.api, "write")
 	must(t, err)
-	from := "s:dev:db"
-	clash, err := w.f.Tiles.Create(ctx, store.Tile{
-		StackID:       w.api.StackID,
-		EnvironmentID: w.api.EnvironmentID,
-		Name:          "orders-api",
-		Kind:          tile.Slice,
-		ProvisionFrom: &from,
-	})
+	w.f.Envs = environment.New(noEnv{w.st.Environments}, w.fake)
+	if err := w.f.Drop(ctx, p, false, io.Discard); err == nil {
+		t.Fatal("drop passed")
+	}
+	bs, err := w.f.Instances.Bindings(ctx, p.ID)
 	must(t, err)
-	if _, err := w.f.Provision(ctx, w.db, clash); !isConflict(err) {
-		t.Errorf("clashing slice s_dev_orders_api = %v, want a conflict", err)
+	if _, ok, _ := w.f.Instances.ProvisionOf(ctx, w.orders.ID); !ok || len(bs) != 1 {
+		t.Errorf("provision %t, %d bindings", ok, len(bs))
+	}
+}
+
+// Slugs hold no "__", so neither logins nor databases of different slices can
+// spell the same name.
+func TestNamesOfDifferentSlicesNeverMeet(t *testing.T) {
+	w := setup(t, "postgres")
+	pgFake(w, "")
+	from := "s:dev:db"
+	add := func(row store.Tile) store.Tile {
+		row.StackID, row.EnvironmentID = w.api.StackID, w.api.EnvironmentID
+		out, err := w.f.Tiles.Create(ctx, row)
+		must(t, err)
+		return out
+	}
+	mk := func(name string) store.Tile { return add(store.Tile{Name: name, Kind: tile.Image, ImageRef: "a:1"}) }
+	ordersAPI := add(store.Tile{Name: "orders-api", Kind: tile.Slice, ProvisionFrom: &from})
+	p1, err := w.f.Provision(ctx, w.db, w.orders)
+	must(t, err)
+	p2, err := w.f.Provision(ctx, w.db, ordersAPI)
+	must(t, err)
+	b1, err := w.f.Bind(ctx, p1, mk("api-worker"), "write")
+	must(t, err)
+	b2, err := w.f.Bind(ctx, p2, mk("worker"), "write")
+	must(t, err)
+	if b1.DBUser != "s__dev__orders__api_worker" || b2.DBUser != "s__dev__orders_api__worker" {
+		t.Errorf("logins %s and %s", b1.DBUser, b2.DBUser)
+	}
+	a, err := w.f.Provision(ctx, w.db, w.slice(t, w.orgID(t), "my-shop", "dev", "orders"))
+	must(t, err)
+	b, err := w.f.Provision(ctx, w.db, w.slice(t, w.orgID(t), "my", "shop-dev", "orders"))
+	must(t, err)
+	if a.DBName != "my_shop__dev__orders" || b.DBName != "my__shop_dev__orders" {
+		t.Errorf("databases %s and %s", a.DBName, b.DBName)
 	}
 }
 
@@ -527,53 +718,16 @@ func atOnce(t *testing.T, w *world, hold string, seen *signal, first, second fun
 	return <-errA, <-errB
 }
 
-// Stack my-shop env dev and stack my env shop-dev both spell
-// my_shop_dev_orders: deployed for the first time together, only one of the
-// two gets the database.
+// Two orgs' stack s env dev both spell s__dev__orders: deployed for the first
+// time together on one instance, only one of the two gets the database.
 func TestProvisionSameNameAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 
 	seen := &signal{ch: make(chan struct{})}
-	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
+	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices)
 
-	orgs, err := w.st.Orgs.List(ctx)
-	must(t, err)
-	from := "s:dev:db"
-	mk := func(stackSlug, envSlug string) store.Tile {
-		st := store.Stack{
-			ID:        uuid.NewString(),
-			OrgID:     orgs[0].ID,
-			Name:      stackSlug,
-			Slug:      stackSlug,
-			Settings:  "{}",
-			CreatedAt: time.Now(),
-		}
-		must(t, w.st.Stacks.Create(ctx, st))
-		env := store.Environment{
-			ID:         uuid.NewString(),
-			StackID:    st.ID,
-			Name:       envSlug,
-			Slug:       envSlug,
-			Type:       "static",
-			Settings:   "{}",
-			Network:    "n-" + stackSlug,
-			FromKind:   "branch",
-			FromBranch: "main",
-			CreatedAt:  time.Now(),
-		}
-		must(t, w.st.Environments.Create(ctx, env))
-		out, err := w.f.Tiles.Create(ctx, store.Tile{
-			StackID:       st.ID,
-			EnvironmentID: env.ID,
-			Name:          "orders",
-			Kind:          tile.Slice,
-			ProvisionFrom: &from,
-		})
-		must(t, err)
-		return out
-	}
-	a, b := mk("my-shop", "dev"), mk("my", "shop-dev")
+	a, b := w.orders, w.slice(t, "", "s", "dev", "orders")
 
 	deploy := func(s store.Tile) func() error {
 		return func() error {
@@ -581,7 +735,7 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 			return err
 		}
 	}
-	errA, errB := atOnce(t, w, "datname = 'my_shop_dev_orders'", seen, deploy(a), deploy(b))
+	errA, errB := atOnce(t, w, "datname = 's__dev__orders'", seen, deploy(a), deploy(b))
 
 	var ok int
 	var refused []string
@@ -595,7 +749,7 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := "slice orders: my_shop_dev_orders on db is held by another slice or binding; rename the slice tile"
+	want := "slice orders: s__dev__orders on db is held by another slice, binding or kept data; rename the slice tile"
 	if ok != 1 || len(refused) != 1 || !strings.Contains(refused[0], want) {
 		t.Errorf("%d deploys succeeded, refused: %q", ok, refused)
 	}
@@ -606,40 +760,32 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 	}
 }
 
-// Consumer api-worker of slice orders and consumer worker of slice orders-api
-// both spell s_dev_orders_api_worker: bound together, each still gets its own
-// login.
+// Two consumers called api, in different envs, bound to one slice together:
+// each still gets its own login.
 func TestBindSameLoginAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 	seen := &signal{ch: make(chan struct{})}
 
-	from := "s:dev:db"
-	mk := func(row store.Tile) store.Tile {
-		row.StackID, row.EnvironmentID = w.api.StackID, w.api.EnvironmentID
-		out, err := w.f.Tiles.Create(ctx, row)
-		must(t, err)
-		return out
-	}
-	ordersAPI := mk(store.Tile{Name: "orders-api", Kind: tile.Slice, ProvisionFrom: &from})
-	apiWorker := mk(store.Tile{Name: "api-worker", Kind: tile.Image, ImageRef: "a:1"})
-	worker := mk(store.Tile{Name: "worker", Kind: tile.Image, ImageRef: "w:1"})
-	p1, err := w.f.Provision(ctx, w.db, w.orders)
+	other := w.slice(t, w.orgID(t), "s", "other", "cache")
+	api2, err := w.f.Tiles.Create(ctx, store.Tile{
+		StackID: other.StackID, EnvironmentID: other.EnvironmentID, Name: "api", Kind: tile.Image, ImageRef: "a:1",
+	})
 	must(t, err)
-	p2, err := w.f.Provision(ctx, w.db, ordersAPI)
+	p, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
 
-	// only the second consumer's look at the taken logins reads p1's rows
-	w.f.Instances = operated.New(w.st.OperatedInstances, w.st.Provisions, bindingSpy{w.st.Bindings, p1.ID, seen.fire})
+	// armed once the first is inside the engine: only the second's look fires
+	w.f.Instances = operated.New(w.st.OperatedInstances, w.st.Provisions, bindingSpy{w.st.Bindings, p.ID, seen.fire}, w.st.KeptSlices)
 
 	var b1, b2 store.Binding
-	errA, errB := atOnce(t, w, "rolname = 's_dev_orders_api_worker'", seen,
+	errA, errB := atOnce(t, w, "rolname = 's__dev__orders__api'", seen,
 		func() (err error) {
-			b1, err = w.f.Bind(ctx, p1, apiWorker, "write")
+			b1, err = w.f.Bind(ctx, p, w.api, "write")
 			return err
 		},
 		func() (err error) {
-			b2, err = w.f.Bind(ctx, p2, worker, "write")
+			b2, err = w.f.Bind(ctx, p, api2, "write")
 			return err
 		})
 	must(t, errA)
@@ -655,10 +801,10 @@ func TestProvisionSameSliceAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 	seen := &signal{ch: make(chan struct{})}
-	w.f.Instances = operated.New(w.st.OperatedInstances, tileSpy{w.st.Provisions, seen.fire}, w.st.Bindings)
+	w.f.Instances = operated.New(w.st.OperatedInstances, tileSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices)
 
 	var p1, p2 store.Provision
-	errA, errB := atOnce(t, w, "datname = 's_dev_orders'", seen,
+	errA, errB := atOnce(t, w, "datname = 's__dev__orders'", seen,
 		func() (err error) {
 			p1, err = w.f.Provision(ctx, w.db, w.orders)
 			return err
@@ -677,7 +823,7 @@ func TestProvisionSameSliceAtOnce(t *testing.T) {
 	if len(ps) != 1 {
 		t.Errorf("%d provision rows, want 1", len(ps))
 	}
-	if n := strings.Count(execs(w.fake, 0), `CREATE DATABASE "s_dev_orders"`); n != 1 {
+	if n := strings.Count(execs(w.fake, 0), `CREATE DATABASE "s__dev__orders"`); n != 1 {
 		t.Errorf("database created %d times, want 1", n)
 	}
 }
@@ -692,7 +838,7 @@ func TestBindAndDropAtOnce(t *testing.T) {
 
 	seen := &signal{ch: make(chan struct{})}
 	n := len(w.fake.Calls())
-	errA, errB := atOnce(t, w, "rolname = 's_dev_orders_api'", seen,
+	errA, errB := atOnce(t, w, "rolname = 's__dev__orders__api'", seen,
 		func() error {
 			_, err := w.f.Bind(ctx, p, w.api, "write")
 			return err
@@ -703,7 +849,7 @@ func TestBindAndDropAtOnce(t *testing.T) {
 		})
 	must(t, errB)
 	ex := execs(w.fake, n)
-	if strings.Contains(ex, `CREATE ROLE "s_dev_orders_api"`) && !strings.Contains(ex, `DROP ROLE IF EXISTS "s_dev_orders_api"`) {
+	if strings.Contains(ex, `CREATE ROLE "s__dev__orders__api"`) && !strings.Contains(ex, `DROP ROLE IF EXISTS "s__dev__orders__api"`) {
 		t.Errorf("login left without a row (bind: %v):\n%s", errA, ex)
 	}
 	must(t, errA)
@@ -735,7 +881,7 @@ func TestKeepAndTeardownNeedsForce(t *testing.T) {
 	must(t, err)
 	n := len(w.fake.Calls())
 	must(t, w.f.Drop(ctx, p, false, io.Discard))
-	if ex := execs(w.fake, n); strings.Contains(ex, "DROP DATABASE") || !strings.Contains(ex, `DROP ROLE IF EXISTS "s_dev_orders_api"`) {
+	if ex := execs(w.fake, n); strings.Contains(ex, "DROP DATABASE") || !strings.Contains(ex, `DROP ROLE IF EXISTS "s__dev__orders__api"`) {
 		t.Errorf("keep:\n%s", ex)
 	}
 	if _, ok, _ := w.f.Instances.ProvisionOf(ctx, w.orders.ID); ok {
@@ -749,8 +895,8 @@ func TestKeepAndTeardownNeedsForce(t *testing.T) {
 	back, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
 	ex := execs(w.fake, n)
-	if back.DBName != "s_dev_orders" || back.ID == p.ID || strings.Contains(ex, "CREATE ROLE") || strings.Contains(ex, "CREATE DATABASE") ||
-		!strings.Contains(ex, `ALTER ROLE "s_dev_orders"`) {
+	if back.DBName != "s__dev__orders" || back.ID == p.ID || strings.Contains(ex, "CREATE ROLE") || strings.Contains(ex, "CREATE DATABASE") ||
+		!strings.Contains(ex, `ALTER ROLE "s__dev__orders"`) {
 		t.Errorf("re-added %+v:\n%s", back, ex)
 	}
 	if err := w.f.Teardown(ctx, w.db, false, io.Discard); !isConflict(err) {
@@ -758,7 +904,7 @@ func TestKeepAndTeardownNeedsForce(t *testing.T) {
 	}
 	n = len(w.fake.Calls())
 	must(t, w.f.Teardown(ctx, w.db, true, io.Discard))
-	contains(t, "forced teardown", execs(w.fake, n), `DROP DATABASE IF EXISTS "s_dev_orders"`)
+	contains(t, "forced teardown", execs(w.fake, n), `DROP DATABASE IF EXISTS "s__dev__orders"`)
 	if _, err := w.f.Instances.GetByTile(ctx, w.db.ID); !errors.Is(err, errs.ErrNotFound) {
 		t.Errorf("instance after teardown: %v", err)
 	}
@@ -776,29 +922,29 @@ func TestS3BucketPerSlice(t *testing.T) {
 	w := setup(t, "s3")
 	p, err := w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
-	if !slices.Equal(w.s3.made, []string{"s-dev-orders"}) || p.DBUser != "stackr" {
+	if !slices.Equal(w.s3.made, []string{"s--dev--orders"}) || p.DBUser != "stackr" {
 		t.Errorf("made %v, user %q", w.s3.made, p.DBUser)
 	}
 	b, err := w.f.Bind(ctx, p, w.rep, "read")
 	must(t, err)
 	out, err := operated.Outputs(b)
 	must(t, err)
-	user := "s-dev-orders-reporter"
-	if b.DBUser != user || b.Access != "read" || out["bucket"] != "s-dev-orders" ||
+	user := "s--dev--orders--reporter"
+	if b.DBUser != user || b.Access != "read" || out["bucket"] != "s--dev--orders" ||
 		out["access_key"] != user || out["secret_key"] != b.DBPassword ||
 		out["endpoint"] != "http://db-"+w.instance.ID[:8]+":9000" {
 		t.Errorf("binding %+v, outputs %v", b, out)
 	}
-	if !slices.Equal(w.s3.users, []string{user}) || w.s3.grants[user] != "s-dev-orders:read" {
+	if !slices.Equal(w.s3.users, []string{user}) || w.s3.grants[user] != "s--dev--orders:read" {
 		t.Errorf("users %v, grants %v", w.s3.users, w.s3.grants)
 	}
 	b, err = w.f.Bind(ctx, p, w.rep, "write")
 	must(t, err)
-	if b.DBUser != user || len(w.s3.users) != 1 || w.s3.grants[user] != "s-dev-orders:write" {
+	if b.DBUser != user || len(w.s3.users) != 1 || w.s3.grants[user] != "s--dev--orders:write" {
 		t.Errorf("re-grant: binding %+v, users %v, grants %v", b, w.s3.users, w.s3.grants)
 	}
 	must(t, w.f.Drop(ctx, p, true, io.Discard))
-	if !slices.Equal(w.s3.dropped, []string{"s-dev-orders"}) || !slices.Equal(w.s3.removed, []string{user}) {
+	if !slices.Equal(w.s3.dropped, []string{"s--dev--orders"}) || !slices.Equal(w.s3.removed, []string{user}) {
 		t.Errorf("dropped %v, removed %v", w.s3.dropped, w.s3.removed)
 	}
 }

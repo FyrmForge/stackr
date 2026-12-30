@@ -72,7 +72,7 @@ func setup(t *testing.T) (*run.Flow, *dockerfake.Fake, store.Tile) {
 		Releases: release.New(st.Releases, st.ReleaseTiles),
 		Params:   params.New(st.Params),
 		Tiers:    tier.New(st.Tiers),
-		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings),
+		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
 		Domains:  domain.New(st.Domains, fake, "proxy"),
 		Cred:     credential.New(st.Credentials).For,
 		Settings: settings.New(st.Settings, nil),

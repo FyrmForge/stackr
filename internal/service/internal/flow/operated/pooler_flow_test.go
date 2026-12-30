@@ -180,7 +180,7 @@ func TestProvisionMakesThePooler(t *testing.T) {
 			ini = e
 		}
 	}
-	if !strings.Contains(ini, "s_dev_orders = host=") {
+	if !strings.Contains(ini, "s__dev__orders = host=") {
 		t.Errorf("the new database is not in the pooler's config")
 	}
 }
@@ -250,7 +250,7 @@ func TestPoolerFollowsLiveMaxConnections(t *testing.T) {
 	})
 	_, err = w.f.Provision(ctx, w.db, w.orders)
 	must(t, err)
-	if r := poolerIniOf(w); !strings.Contains(r, "s_dev_orders = host=db-") || !strings.Contains(r, "max_db_connections=28") {
+	if r := poolerIniOf(w); !strings.Contains(r, "s__dev__orders = host=db-") || !strings.Contains(r, "max_db_connections=28") {
 		t.Errorf("reload: %s", r)
 	}
 }

@@ -240,12 +240,12 @@ func (f *Flow) Ready(ctx context.Context, t store.Tile) error {
 }
 
 // Provision is slice tile s's deploy: its database or bucket on instance
-// tile it, made once with an owner cred. The name is the slice's own
-// address, <stack>_<env>_<slice> (DECIDE 197; the engine's SliceName makes
-// it an identifier or a bucket name), so a kept slice added back in the
-// same env finds its data. With the row present it re-syncs through the
-// engine's idempotent Provision (a database dropped behind stackr's back
-// comes back, empty).
+// tile it, made once with an owner cred. Data kept for the slice's address
+// (org, stack, env, slug) is taken up again under the name it has; else the
+// name is that address, <stack>__<env>__<slice> for postgres and with "--"
+// for a bucket. With the row present it re-syncs through the engine's
+// idempotent Provision (a database dropped behind stackr's back comes back,
+// empty).
 func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (store.Provision, error) {
 	m, e, err := f.instance(ctx, it.ID)
 	if err != nil {
@@ -296,20 +296,6 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		}
 		return p, f.SyncPooler(ctx, it) // a failed first try is made good here
 	}
-	name, err := f.sliceName(ctx, def, s)
-	if err != nil {
-		return p, err
-	}
-	sl := Slice{
-		Name:     name,
-		Password: operated.Password(),
-	}
-	sl.User = sl.Name
-	sl = withTile(sl, s)
-	if def.RootCreds {
-		sl.User = m.AdminUser
-		sl.Password = m.AdminPassword
-	}
 	// the name check, the budget check and the new row are one step per
 	// instance, so two slices added together cannot both take one name or
 	// both fit the last connection
@@ -325,13 +311,27 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		if ok {
 			return have, elsewhere(have)
 		}
-		taken, err := f.Instances.Names(ctx, m.ID)
+		a, err := f.address(ctx, s)
+		if err != nil {
+			return p, err
+		}
+		name, kept, err := f.Instances.Kept(ctx, m.ID, a)
+		if err != nil {
+			return p, err
+		}
+		names := f.Instances.Names
+		if kept {
+			names = f.Instances.LiveNames // its own kept record must not refuse it
+		} else {
+			name = sliceName(def, a)
+		}
+		taken, err := names(ctx, m.ID)
 		if err != nil {
 			return p, err
 		}
 		if slices.Contains(taken, name) {
 			return p, errs.Conflictf(
-				"slice %s: %s on %s is held by another slice or binding; rename the slice tile",
+				"slice %s: %s on %s is held by another slice, binding or kept data; rename the slice tile",
 				s.Slug,
 				name,
 				it.Slug,
@@ -340,14 +340,28 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		if err := f.CheckPoolBudget(ctx, it, nil, 1); err != nil {
 			return p, err
 		}
+		sl := Slice{
+			Name:     name,
+			User:     name,
+			Password: operated.Password(),
+		}
+		sl = withTile(sl, s)
+		if def.RootCreds {
+			sl.User = m.AdminUser
+			sl.Password = m.AdminPassword
+		}
 		if err := e.Provision(ctx, inst, sl, f.tools(ctx, it, m)); err != nil {
 			return p, fmt.Errorf("provision %s on %s: %w", sl.Name, it.Slug, err)
 		}
-		return f.Instances.CreateProvision(ctx, m, s.ID, operated.Slice{
+		made, err := f.Instances.CreateProvision(ctx, m, s.ID, operated.Slice{
 			DBName:     sl.Name,
 			DBUser:     sl.User,
 			DBPassword: sl.Password,
 		})
+		if err != nil || !kept {
+			return made, err
+		}
+		return made, f.Instances.Forget(ctx, m.ID, name)
 	}()
 	if err != nil {
 		return p, err
@@ -365,21 +379,26 @@ func (f *Flow) refreshPoolerAfter(ctx context.Context, it store.Tile) {
 	}
 }
 
-// sliceName is slice tile s's name on its instance: its stack, env and
-// slug joined by the engine's separator, spelled as the engine spells names.
-// ponytail: hyphenated slugs can meet (stack my-shop env dev, stack my env
-// shop-dev) and a name past maxName is cut; Provision refuses the clash, a
-// hash suffix when one bites.
-func (f *Flow) sliceName(ctx context.Context, def Definition, s store.Tile) (string, error) {
+// address is where slice tile s sits.
+func (f *Flow) address(ctx context.Context, s store.Tile) (operated.Address, error) {
 	e, err := f.Envs.Get(ctx, s.EnvironmentID)
 	if err != nil {
-		return "", err
+		return operated.Address{}, err
 	}
 	st, err := f.Stacks.Get(ctx, s.StackID)
 	if err != nil {
-		return "", err
+		return operated.Address{}, err
 	}
-	return def.SliceName(st.Slug + def.SliceSep + e.Slug + def.SliceSep + s.Slug), nil
+	return operated.Address{OrgID: st.OrgID, Stack: st.Slug, Env: e.Slug, Slice: s.Slug}, nil
+}
+
+// sliceName is a new slice's name: its stack, env and slug joined by the
+// engine's separator, which no slug holds, spelled as the engine spells names.
+// ponytail: two orgs' equal slugs, or sqlIdent's db_ prefix (stacks pg and
+// db-pg), can still meet; Provision refuses the clash. A name past maxName is
+// cut and carries a hash of the whole.
+func sliceName(def Definition, a operated.Address) string {
+	return def.SliceName(a.Stack + def.SliceSep + a.Env + def.SliceSep + a.Slice)
 }
 
 // Bind gives consumer c its own cred on slice p at access (read | write)
@@ -442,7 +461,7 @@ func (f *Flow) Bind(ctx context.Context, p store.Provision, c store.Tile, access
 		return store.Binding{}, err
 	}
 	g := Grant{
-		User:     uniqueSliceName(def.SliceName(p.DBName+"_"+c.Slug), taken, def.SliceSep),
+		User:     uniqueSliceName(def.SliceName(p.DBName+def.SliceSep+c.Slug), taken, def.SliceSep),
 		Password: operated.Password(),
 		Access:   access,
 	}
@@ -601,8 +620,8 @@ func (f *Flow) unbind(ctx context.Context, p store.Provision, bindingID string) 
 // Drop is slice p's tile going: every binding goes, then the data when drop
 // (the caller's: the tile's on_remove, or an ephemeral env, which nothing
 // else would ever reclaim), then the row. keep leaves the database or
-// bucket on the instance, held by no row; the same slice added back in the
-// same env finds it (its name is its address, DECIDE 197).
+// bucket on the instance and records it under the slice's address; the same
+// slice added back there takes it up again.
 func (f *Flow) Drop(ctx context.Context, p store.Provision, drop bool, log io.Writer) error {
 	if err := f.drop(ctx, p, drop, log); err != nil {
 		return err
@@ -619,6 +638,17 @@ func (f *Flow) drop(ctx context.Context, p store.Provision, drop bool, log io.Wr
 	mu := f.poolerLock(p.InstanceID)
 	mu.Lock()
 	defer mu.Unlock()
+	// before anything goes: data kept without its address is never found again
+	var a operated.Address
+	if !drop {
+		t, err := f.Tiles.Get(ctx, p.TileID)
+		if err != nil {
+			return err
+		}
+		if a, err = f.address(ctx, t); err != nil {
+			return err
+		}
+	}
 	bs, err := f.Instances.Bindings(ctx, p.ID)
 	if err != nil {
 		return err
@@ -636,8 +666,14 @@ func (f *Flow) drop(ctx context.Context, p store.Provision, drop bool, log io.Wr
 		if err := e.Drop(ctx, f.facts(ctx, it, m, e.Definition()), slice(p), f.tools(ctx, it, m)); err != nil {
 			return fmt.Errorf("drop %s: %w", p.DBName, err)
 		}
+		if err := f.Instances.Forget(ctx, p.InstanceID, p.DBName); err != nil {
+			return err
+		}
 		logf(log, "dropped %s\n", p.DBName)
 	} else {
+		if err := f.Instances.Keep(ctx, p.InstanceID, a, p.DBName); err != nil {
+			return err
+		}
 		logf(log, "kept %s on the instance (on_remove: keep)\n", p.DBName)
 	}
 	return f.Instances.DeleteProvision(ctx, p.ID)

@@ -2,7 +2,7 @@
 // endpoint, allow list, env pairs), their provisions (one per slice tile:
 // the database or bucket and its owner cred) and the bindings on them (one
 // per consumer: its own cred at read or write, and the outputs minted for
-// it). The instance container is a plain tile (leaf/tile); engines and their
+// it), plus the record of data kept after its slice went. The instance container is a plain tile (leaf/tile); engines and their
 // commands live in flow/operated.
 package operated
 
@@ -27,17 +27,20 @@ type Leaf struct {
 	instances  store.OperatedInstanceStore
 	provisions store.ProvisionStore
 	bindings   store.BindingStore
+	kept       store.KeptSliceStore
 }
 
 func New(
 	instances store.OperatedInstanceStore,
 	provisions store.ProvisionStore,
 	bindings store.BindingStore,
+	kept store.KeptSliceStore,
 ) *Leaf {
 	return &Leaf{
 		instances:  instances,
 		provisions: provisions,
 		bindings:   bindings,
+		kept:       kept,
 	}
 }
 
@@ -249,9 +252,68 @@ func Password() string {
 	return secret()
 }
 
-// Names are every database, bucket and user name the instance's rows hold,
-// for uniquifying a new one.
+// Address is where a slice sits, which outlives its rows. OrgID because stack
+// slugs are unique per org only, and an instance can serve several.
+type Address struct {
+	OrgID, Stack, Env, Slice string
+}
+
+// Keep records that dbName stays on the instance with no slice holding it.
+func (l *Leaf) Keep(ctx context.Context, instanceID string, a Address, dbName string) error {
+	return l.kept.Put(ctx, store.KeptSlice{
+		ID:         uuid.NewString(),
+		InstanceID: instanceID,
+		OrgID:      a.OrgID,
+		StackSlug:  a.Stack,
+		EnvSlug:    a.Env,
+		SliceSlug:  a.Slice,
+		DBName:     dbName,
+		CreatedAt:  time.Now().UTC(),
+	})
+}
+
+// Kept is the name of the data kept for address a, the newest when there are
+// several; false when there is none.
+func (l *Leaf) Kept(ctx context.Context, instanceID string, a Address) (string, bool, error) {
+	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	if err != nil {
+		return "", false, err
+	}
+	var newest store.KeptSlice
+	for _, k := range ks {
+		if (Address{k.OrgID, k.StackSlug, k.EnvSlug, k.SliceSlug}) == a && k.CreatedAt.After(newest.CreatedAt) {
+			newest = k
+		}
+	}
+	return newest.DBName, newest.DBName != "", nil
+}
+
+// Forget drops the kept record of dbName: a slice holds it again, or it is
+// gone.
+func (l *Leaf) Forget(ctx context.Context, instanceID, dbName string) error {
+	return l.kept.DeleteByName(ctx, instanceID, dbName)
+}
+
+// Names are every name taken on the instance, for picking a new one: the live
+// ones and the kept data's (a kept database still has its owner role).
 func (l *Leaf) Names(ctx context.Context, instanceID string) ([]string, error) {
+	names, err := l.LiveNames(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range ks {
+		names = append(names, k.DBName)
+	}
+	return names, nil
+}
+
+// LiveNames are the database, bucket and user names the slices and bindings
+// hold.
+func (l *Leaf) LiveNames(ctx context.Context, instanceID string) ([]string, error) {
 	ps, err := l.provisions.ListByInstance(ctx, instanceID)
 	if err != nil {
 		return nil, err

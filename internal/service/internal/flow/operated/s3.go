@@ -30,7 +30,7 @@ func (s3e) Definition() Definition {
 		Features:  Features{Buckets: true},
 		SliceNoun: "bucket",
 		SliceName: bucketName,
-		SliceSep:  "-",
+		SliceSep:  "--",
 		RootCreds: true,
 	}
 }

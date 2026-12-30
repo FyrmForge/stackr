@@ -154,8 +154,8 @@ type Definition struct {
 	SliceNoun string   // what the UI calls a slice
 	Backups   []string // methods this engine offers
 	AdminDB   string   // the engine's own namespace
-	// SliceName normalises a base name; SliceSep joins a slice name's parts
-	// and a binding user's uniquifier.
+	// SliceName normalises a base name; SliceSep joins a slice name's parts,
+	// a binding user's and its uniquifier. A slug never holds it.
 	SliceName func(string) string
 	SliceSep  string
 	// RootCreds: the slice's own cred (Provision) is the instance's admin

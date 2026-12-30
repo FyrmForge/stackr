@@ -531,6 +531,19 @@ table join_tokens
   index (auto) unique=1 origin=u partial=0 (hash)
   index join_tokens_node unique=0 origin=c partial=0 (node_id)
   sql CREATE TABLE join_tokens ( id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, node_name TEXT NOT NULL, tags TEXT NOT NULL, created_by TEXT NOT NULL, created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME, node_id TEXT NOT NULL, csr TEXT NOT NULL, wg_public_key TEXT NOT NULL, facts TEXT NOT NULL, cert_pem TEXT NOT NULL, rejected_at DATETIME , node_address TEXT NOT NULL DEFAULT '')
+table kept_slices
+  col id TEXT notnull=0 default=- pk=1
+  col instance_id TEXT notnull=1 default=- pk=0
+  col org_id TEXT notnull=1 default=- pk=0
+  col stack_slug TEXT notnull=1 default=- pk=0
+  col env_slug TEXT notnull=1 default=- pk=0
+  col slice_slug TEXT notnull=1 default=- pk=0
+  col db_name TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  fk instance_id -> operated_instances(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (instance_id,db_name)
+  sql CREATE TABLE kept_slices ( id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES operated_instances (id) ON DELETE CASCADE, org_id TEXT NOT NULL, stack_slug TEXT NOT NULL, env_slug TEXT NOT NULL, slice_slug TEXT NOT NULL, db_name TEXT NOT NULL, created_at DATETIME NOT NULL, UNIQUE (instance_id, db_name) )
 table node_certs
   col serial TEXT notnull=0 default=- pk=1
   col node_id TEXT notnull=1 default=- pk=0

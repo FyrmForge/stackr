@@ -22,7 +22,7 @@ func (zfake) Definition() operated.Definition {
 		Config:    func(i operated.Instance) []string { return []string{"ZFAKE_PASSWORD=" + i.AdminPassword} },
 		SliceNoun: "thing",
 		SliceName: func(s string) string { return s },
-		SliceSep:  "-",
+		SliceSep:  "--",
 	}
 }
 
