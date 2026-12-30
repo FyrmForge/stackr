@@ -37,7 +37,7 @@ var migrated = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := sqlite.Migrate(db, appdb.MigrateConfig()); err != nil {
+	if err := appdb.Migrate(context.Background(), db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

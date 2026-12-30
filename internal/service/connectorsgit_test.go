@@ -41,7 +41,7 @@ func TestGitHubRowsMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sqlite.Migrate(db, appdb.MigrateConfig()); err != nil {
+	if err := appdb.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	box, err := secrets.New(servicetest.Key)

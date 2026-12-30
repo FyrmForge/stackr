@@ -39,4 +39,10 @@ func TestForceMigration(t *testing.T) {
 	if err := ForceMigration(ctx, cfg, -1, &out); err != nil || !strings.Contains(out.String(), fmt.Sprintf("version %d, dirty false", top-1)) {
 		t.Fatalf("after force = %q %v", out.String(), err)
 	}
+	// the next start runs the forced one again
+	db, err = openDB(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
 }

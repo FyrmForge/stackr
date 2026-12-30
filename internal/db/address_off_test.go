@@ -36,7 +36,7 @@ func TestNodeAddressOffMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sqlite.Migrate(db, cfg); err != nil {
+	if err := sqlite.MigrateSteps(db, cfg, 15); err != nil { // to 046
 		t.Fatal(err)
 	}
 	type row struct {
@@ -77,7 +77,7 @@ func TestNodeAddressOffMigration(t *testing.T) {
 	if _, err := db.Exec(`SELECT address_off FROM nodes`); err == nil {
 		t.Fatal("down kept address_off")
 	}
-	if err := sqlite.Migrate(db, cfg); err != nil {
+	if err := sqlite.MigrateSteps(db, cfg, 1); err != nil {
 		t.Fatal(err)
 	}
 	got = read()

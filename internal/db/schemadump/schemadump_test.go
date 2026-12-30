@@ -21,7 +21,7 @@ func migrated(t *testing.T) *sqlx.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := sqlite.Migrate(db, appdb.MigrateConfig()); err != nil {
+	if err := appdb.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	return db

@@ -1454,7 +1454,7 @@ func openDB(ctx context.Context, path string) (*sqlx.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
-	if err := sqlite.Migrate(db, appdb.MigrateConfig()); err != nil {
+	if err := appdb.Migrate(ctx, db); err != nil {
 		// A crash inside a migration leaves the version marked dirty and
 		// every boot after it refuses; say what to do instead of the bare
 		// driver error.

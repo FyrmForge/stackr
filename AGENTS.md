@@ -596,17 +596,19 @@ Custom components via `@apply` in `ui/css/input.css`:
 ## Database
 - Migrations in `internal/db/migrations/` (sequential numbering)
 - Use `sqlx` for queries in the store
-- Migrations run during server startup via `db.Migrate(...)`
+- Migrations run during server startup via `db.Migrate(ctx, sqlDB)`
+- **From 047 on a migration is a Go struct** (`internal/db/m047.go`, listed in
+  `goMigrations`) plus its `.up.sql`. `Up` runs the file with `m.RunSQL(n)`
+  and any checks or Go code, and must be safe to run twice: it runs again on
+  every boot until it returns nil. No down file.
 - **The store is split by table.** It lives in
   `internal/service/internal/store/`: one file and one small interface per
   table (`tiles.go` → `TileStore`), one shared `Tx` so a flow can write
   several tables in one transaction. There is no single store interface. A
   table file only writes SQL against its own table; a join lives in the
   query file of the flow that owns the question, with a one-line reason.
-- **Migrations stay editable until the first real install.** Until then,
-  edit `001_initial` in place instead of stacking fix-up migrations. After
-  the first real install the baseline is frozen and changes are additive
-  only (new numbered migrations).
+- **Released migrations are frozen.** Changes are new numbered migrations
+  only.
 
 ## Auth
 
@@ -694,8 +696,7 @@ and `serverconfig_apply.go`.
   ref; a literal is refused at parse. An export drops a stored literal
   instead of writing it, and the stack export swaps a secret-looking env or
   build arg value for a `params` ref and warns to create the param.
-- Migrations: everything through 031 is applied on dev boxes and frozen;
-  the next one is 032.
+- Migrations: released ones are frozen; a change is the next number.
 - Generated files stay generated: `go run ./cmd/stackrd --dump-openapi >
   docs/openapi.json` after a route change, `go tool templ generate` after a `.templ`.
 
