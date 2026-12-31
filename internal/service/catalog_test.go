@@ -157,8 +157,8 @@ func TestCatalogAddRefuses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	w.orch.cat.client = nil // the guarded client
-	if _, err := w.orch.AddCatalogList(ctx, adminP(), "https://127.0.0.1/c.yml"); !isInvalidOn(err, "url") || !strings.Contains(err.Error(), "private") {
+	guarded := newConnWorld(t) // the real client
+	if _, err := guarded.orch.AddCatalogList(ctx, adminP(), "https://127.0.0.1/c.yml"); !isInvalidOn(err, "url") || !strings.Contains(err.Error(), "private") {
 		t.Errorf("private address: %v", err)
 	}
 	ls, err := w.orch.CatalogLists(ctx, adminP())
@@ -509,8 +509,16 @@ func TestCatalogTailscaleStampedImage(t *testing.T) {
 	if ref := w.orch.TailscaleInstallRef(); ref != next {
 		t.Fatalf("ref = %q", ref)
 	}
-	// the dev override wins over the list, in the search too
-	w.orch.cfg.TailscaleImage = "reg/ts@" + dg("c")
+}
+
+// The dev override wins over the list, in the search and for an update.
+func TestCatalogDevOverride(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newTSWorld(t, tsImage("reg/ts@"+dg("c"))) // installed at dg("a")
+	b, _, err := w.orch.tsBindingOf(ctx)
+	must(t, err)
+	id := b.InstallID
 	s, err := w.orch.SearchCatalog(ctx, adminP(), nil, "")
 	must(t, err)
 	if len(s.Results) != 1 || s.Results[0].Image != "reg/ts@"+dg("c") || s.Results[0].Version != "" || !s.Results[0].Installed {
