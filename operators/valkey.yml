@@ -1,0 +1,209 @@
+contract: 1
+name: valkey
+label: Valkey
+description: In-memory store, one database per slice, login per app.
+version: "9.2.2"
+image: docker.io/valkey/valkey:9.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+port: 6379
+start:
+  script: |
+    set -eu
+    umask 077
+    install -d -m 700 /run/stackr
+    chown valkey:valkey /run/stackr
+    pw=$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
+    printf '%s\n' "port 6379" "dir /data" "appendonly yes" "databases 64" "user default off" "user admin on >$pw ~* &* +@all" > /run/stackr/valkey.conf
+    chown valkey:valkey /run/stackr/valkey.conf
+    chmod 600 /run/stackr/valkey.conf
+    exec setpriv --reuid=valkey --regid=valkey --clear-groups -- valkey-server /run/stackr/valkey.conf
+volumes:
+  - /data
+restart: unless-stopped
+slices:
+  noun: database
+  first: 1
+  max: 63
+actions:
+  ready:
+    script: |
+      set -eu
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf 2>/dev/null) || pw=
+      [ -n "$pw" ] || exit 10
+      if ! out=$(VALKEYCLI_AUTH=$pw valkey-cli --user admin -e INFO persistence 2>&1); then
+        case "$out" in
+          *LOADING*|*"Could not connect"*|*"Connection refused"*) exit 10 ;;
+        esac
+        echo "the server did not accept the admin login" >&2
+        exit 1
+      fi
+      case "$out" in
+        *loading:1*) exit 10 ;;
+        *loading:0*) exit 0 ;;
+      esac
+      exit 10
+  slice_ensure:
+    script: |
+      set -eu
+      case "${STACKR_SLOT:-}" in
+        [1-9]|[1-5][0-9]|6[0-3]) ;;
+        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
+      esac
+      case "${STACKR_SLICE_ID:-}" in
+        ''|*[!A-Za-z0-9_-]*) echo "the slice id is not valid" >&2; exit 1 ;;
+      esac
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
+      [ -n "$pw" ] || { echo "the server has no admin login" >&2; exit 1; }
+      adm() { VALKEYCLI_AUTH=$pw valkey-cli --user admin -e "$@"; }
+      key="stackr:owner:$STACKR_SLOT"
+      owner=$(adm -n 0 GET "$key")
+      if [ "$owner" = "$STACKR_SLICE_ID" ]; then exit 0; fi
+      if [ -n "$owner" ]; then echo "this slot belongs to another slice" >&2; exit 20; fi
+      n=$(adm -n "$STACKR_SLOT" DBSIZE)
+      if [ "$n" != 0 ]; then echo "this database holds data but has no owner" >&2; exit 20; fi
+      r=$(adm -n 0 SET "$key" "$STACKR_SLICE_ID" NX)
+      if [ "$r" != OK ]; then
+        owner=$(adm -n 0 GET "$key")
+        if [ "$owner" != "$STACKR_SLICE_ID" ]; then echo "this slot was just taken by another slice" >&2; exit 20; fi
+      fi
+  slice_drop:
+    script: |
+      set -eu
+      case "${STACKR_SLOT:-}" in
+        [1-9]|[1-5][0-9]|6[0-3]) ;;
+        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
+      esac
+      case "${STACKR_SLICE_ID:-}" in
+        ''|*[!A-Za-z0-9_-]*) echo "the slice id is not valid" >&2; exit 1 ;;
+      esac
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
+      [ -n "$pw" ] || { echo "the server has no admin login" >&2; exit 1; }
+      adm() { VALKEYCLI_AUTH=$pw valkey-cli --user admin -e "$@"; }
+      key="stackr:owner:$STACKR_SLOT"
+      owner=$(adm -n 0 GET "$key")
+      if [ -n "$owner" ] && [ "$owner" != "$STACKR_SLICE_ID" ]; then echo "this slot belongs to another slice" >&2; exit 20; fi
+      if [ -z "$owner" ]; then
+        n=$(adm -n "$STACKR_SLOT" DBSIZE)
+        if [ "$n" != 0 ]; then echo "this database holds data but has no owner, nothing dropped" >&2; exit 20; fi
+        # an earlier run may have removed the record without the disk confirming it:
+        # one write, then WAITAOF on the same connection covers everything before it
+        sync=$(printf 'SELECT 0\nSET stackr:fsync %s\nWAITAOF 1 0 10000\n' "$STACKR_SLOT" | VALKEYCLI_AUTH=$pw valkey-cli --user admin)
+        if [ "$sync" != "$(printf 'OK\nOK\n1\n0')" ]; then echo "the drop did not reach the disk, run it again" >&2; exit 1; fi
+        exit 0
+      fi
+      want=$(printf 'OK\nOK\nOK\n1\n1\n0')
+      out=$(printf 'SELECT %s\nFLUSHDB\nSELECT 0\nDEL %s\nWAITAOF 1 0 10000\n' "$STACKR_SLOT" "$key" | VALKEYCLI_AUTH=$pw valkey-cli --user admin)
+      if [ "$out" != "$want" ]; then echo "the drop did not finish, run it again" >&2; exit 1; fi
+    timeout: 60
+  grant_ensure:
+    script: |
+      set -eu
+      case "${STACKR_SLOT:-}" in
+        [1-9]|[1-5][0-9]|6[0-3]) ;;
+        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
+      esac
+      case "${STACKR_SLICE_ID:-}" in
+        ''|*[!A-Za-z0-9_-]*) echo "the slice id is not valid" >&2; exit 1 ;;
+      esac
+      case "${STACKR_USER:-}" in
+        admin|default) echo "this login name is reserved" >&2; exit 20 ;;
+        ''|*[!A-Za-z0-9_.-]*) echo "the login name is not valid" >&2; exit 1 ;;
+      esac
+      case "${STACKR_ACCESS:-}" in
+        read|write) ;;
+        *) echo "the access is not read or write" >&2; exit 1 ;;
+      esac
+      pass="${PASSWORD:-}"
+      [ -n "$pass" ] || { echo "no password was given" >&2; exit 1; }
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
+      [ -n "$pw" ] || { echo "the server has no admin login" >&2; exit 1; }
+      adm() { VALKEYCLI_AUTH=$pw valkey-cli --user admin -e "$@"; }
+      owner=$(adm -n 0 GET "stackr:owner:$STACKR_SLOT")
+      if [ "$owner" != "$STACKR_SLICE_ID" ]; then echo "this slot is not owned by this slice" >&2; exit 20; fi
+      hash=$(printf '%s' "$pass" | sha256sum | cut -d' ' -f1)
+      # Read login: only commands with the readonly flag (COMMAND INFO), checked by the test.
+      reads='+auth +hello +ping +echo +select +client|setname +client|setinfo +acl|whoami +multi +exec +discard
+        +watch +unwatch +bitcount +bitfield_ro +bitpos +dbsize +dump +exists +expiretime +geodist +geohash
+        +geopos +georadius_ro +georadiusbymember_ro +geosearch +get +getbit +getrange +hexists +hexpiretime
+        +hget +hgetall +hkeys +hlen +hmget +hpexpiretime +hpttl +hrandfield +hscan +hstrlen +httl +hvals +lcs
+        +lindex +llen +lpos +lrange +memory|usage +mget +object|encoding +object|freq +object|idletime
+        +object|refcount +pexpiretime +pfcount +phget +phgetall +phmget +phpathcount +phpathexists +phpathscan
+        +phprefixes +phscan +pttl +randomkey +scan +scard +sdiff +sinter +sintercard +sismember +smembers
+        +smismember +srandmember +sscan +strlen +substr +sunion +touch +ttl +type +xinfo|consumers +xinfo|groups
+        +xinfo|stream +xlen +xpending +xrange +xread +xrevrange +zcard +zcount +zdiff +zinter +zintercard
+        +zlexcount +zmscore +zrandmember +zrange +zrangebylex +zrangebyscore +zrank +zrevrange +zrevrangebylex
+        +zrevrangebyscore +zrevrank +zscan +zscore +zunion'
+      # left out: keys (spec: no KEYS, use SCAN)
+      # left out: sort, sort_ro (dangerous: BY and GET read other keys, STORE writes)
+      # left out: restore, restore-asking (dangerous: loads a raw payload into a key)
+      # left out: migrate (dangerous: talks to another server)
+      # left out: pfdebug (debug command)
+      # left out: flushall, flushdb, cluster|flushslot (flushes, spec)
+      # left out: function|delete, function|flush, function|load, function|restore (scripting)
+      # left out: swapdb (other database, spec)
+      # left out: move (other database, spec)
+      # left out: clusterscan (cluster mode only, no use here)
+      # left out: lolwut (prints version art, no data)
+      # Write login: reads plus these writes. COPY may name another database; the server
+      # refuses that for this login (tested). MOVE and SWAPDB are left out.
+      writes='+append +bitfield +bitop +blmove +blmpop +blpop +brpop +brpoplpush +bzmpop +bzpopmax +bzpopmin +copy
+        +decr +decrby +del +delex +delifeq +expire +expireat +geoadd +georadius +georadiusbymember
+        +geosearchstore +getdel +getex +getset +hdel +hexpire +hexpireat +hgetdel +hgetex +hincrby +hincrbyfloat
+        +hmset +hpersist +hpexpire +hpexpireat +hset +hsetex +hsetnx +incr +incrby +incrbyfloat +increx +linsert
+        +lmove +lmpop +lpop +lpush +lpushx +lrem +lset +ltrim +mset +msetex +msetnx +persist +pexpire +pexpireat
+        +pfadd +pfmerge +phdel +phmset +phpathdel +phset +psetex +rename +renamenx +rpop +rpoplpush +rpush
+        +rpushx +sadd +sdiffstore +set +setbit +setex +setnx +setrange +sinterstore +smove +spop +srem
+        +sunionstore +unlink +xack +xackdel +xadd +xautoclaim +xclaim +xdel +xdelex +xgroup|create
+        +xgroup|createconsumer +xgroup|delconsumer +xgroup|destroy +xgroup|setid +xreadgroup +xsetid +xtrim
+        +zadd +zdiffstore +zincrby +zinterstore +zmpop +zpopmax +zpopmin +zrangestore +zrem +zremrangebylex
+        +zremrangebyrank +zremrangebyscore +zunionstore'
+      cmds=$reads
+      if [ "$STACKR_ACCESS" = write ]; then cmds="$reads $writes"; fi
+      r=$(adm ACL SETUSER "$STACKR_USER" reset on resetchannels "db=$STACKR_SLOT" '~*' -@all $cmds "#$hash")
+      [ "$r" = OK ] || { echo "the login was not set" >&2; exit 1; }
+    secrets: env
+  grant_drop:
+    script: |
+      set -eu
+      case "${STACKR_SLOT:-}" in
+        [1-9]|[1-5][0-9]|6[0-3]) ;;
+        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
+      esac
+      case "${STACKR_USER:-}" in
+        admin|default) echo "this login name is reserved" >&2; exit 20 ;;
+        ''|*[!A-Za-z0-9_.-]*) echo "the login name is not valid" >&2; exit 1 ;;
+      esac
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
+      [ -n "$pw" ] || { echo "the server has no admin login" >&2; exit 1; }
+      VALKEYCLI_AUTH=$pw valkey-cli --user admin -e ACL DELUSER "$STACKR_USER" >/dev/null
+  observe:
+    script: |
+      set -eu
+      case "${STACKR_SLOT:-}" in
+        [1-9]|[1-5][0-9]|6[0-3]) ;;
+        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
+      esac
+      pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
+      [ -n "$pw" ] || exit 1
+      adm() { VALKEYCLI_AUTH=$pw valkey-cli --user admin -e "$@"; }
+      mem=$(adm INFO memory | sed -n 's/^used_memory://p' | tr -d '\r')
+      clients=$(adm INFO clients | sed -n 's/^connected_clients://p' | tr -d '\r')
+      keys=$(adm -n "$STACKR_SLOT" DBSIZE)
+      for v in "$mem" "$clients" "$keys"; do
+        case "$v" in
+          ''|*[!0-9]*) exit 1 ;;
+        esac
+      done
+      printf 'memory_used_bytes=%s\nconnected_clients=%s\nkeys=%s\n' "$mem" "$clients" "$keys"
+outputs:
+  url:
+    value: redis://{user}:{password}@{host}:{port}/{slot}
+  host:
+    value: "{host}"
+  port:
+    value: "{port}"
+  database:
+    value: "{slot}"
+  username:
+    value: "{user}"
+  password:
+    value: "{password}"
