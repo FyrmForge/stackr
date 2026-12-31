@@ -192,6 +192,7 @@ var flip = Contract{
 	Kind: Flip,
 	Events: []Event{
 		{Name: "connectors", Body: Trigger},
+		{Name: "catalogs", Body: Trigger},
 		{Name: "tsheld", Body: Trigger},
 		{Name: "tsmodal", Body: Trigger},
 	},
