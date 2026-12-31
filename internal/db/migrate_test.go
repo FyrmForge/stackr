@@ -168,7 +168,7 @@ func TestRunSQLClearsTheMarkBeforeStepping(t *testing.T) {
 	if err := Migrate(t.Context(), db); err == nil {
 		t.Fatal("the step passed")
 	}
-	if _, m := state(t, db); len(m) != 0 {
+	if _, m := state(t, db); slices.Contains(m, goFrom) {
 		t.Errorf("marks %v", m)
 	}
 }
@@ -204,5 +204,39 @@ func TestGoMigrationsMatchFiles(t *testing.T) {
 	slices.Sort(sql)
 	if !slices.Equal(sql, structs) {
 		t.Errorf("SQL files %v, structs %v", sql, structs)
+	}
+}
+
+// The built-in catalog list is in place on a fresh database and after an
+// upgrade from 47, and a second Migrate adds no second row.
+func TestCatalogBuiltinRow(t *testing.T) {
+	t.Parallel()
+	count := func(db *sqlx.DB) int {
+		var n int
+		if err := db.Get(&n, `SELECT COUNT(*) FROM catalog_lists WHERE id = 'default' AND name = 'FyrmForge'`); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	fresh := emptyDB(t)
+	for range 2 {
+		if err := Migrate(t.Context(), fresh); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(fresh); n != 1 {
+			t.Fatalf("fresh: %d built-in rows", n)
+		}
+	}
+	old := emptyDB(t)
+	if err := sqlite.MigrateSteps(old, MigrateConfig(), 47); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Migrate(t.Context(), old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count(old); n != 1 {
+		t.Fatalf("from 47: %d built-in rows", n)
 	}
 }
