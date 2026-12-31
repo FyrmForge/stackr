@@ -50,7 +50,7 @@ func TestDeployShareMountDenied(t *testing.T) {
 		Tiers:      tier.New(st.Tiers),
 		Orgs:       org.New(st.Orgs, st.OrgMembers, st.Invites),
 		Releases:   release.New(st.Releases, st.ReleaseTiles),
-		Operated:   operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
+		Operated:   operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots),
 		Domains:    domain.New(st.Domains, fake, "proxy"),
 		Cred:       credential.New(st.Credentials).For,
 		Settings:   settings.New(st.Settings, nil),

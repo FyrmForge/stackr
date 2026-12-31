@@ -618,7 +618,7 @@ func (f *Flow) applyInstances(ctx context.Context, w *work, e store.Environment,
 // image names, which its data path and flags follow.
 func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) error {
 	return f.Tx(ctx, func(tx store.Tx) error {
-		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices)
+		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
 		m, err := ml.Create(ctx, t.ID, engine, "stackr", "")
 		if err != nil {
 			return err

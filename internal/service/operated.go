@@ -91,7 +91,7 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 		if out, err = tl.Create(ctx, t); err != nil {
 			return err
 		}
-		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices)
+		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
 		m, err := ml.Create(ctx, out.ID, engine, "stackr", "")
 		if err != nil {
 			return err

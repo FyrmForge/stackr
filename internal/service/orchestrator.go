@@ -912,7 +912,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(connectorDNSWrites{st.DNSDomains, st.Tx}, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
-		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices) })
+		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots) })
 	orch.members = build("leaf/opmember", func() *opmember.Leaf { return opmember.New(st.OperatedMembers) })
 	orch.releases = build("leaf/release", func() *release.Leaf { return release.New(st.Releases, st.ReleaseTiles) })
 	orch.jobRows = build("leaf/job", func() *job.Leaf { return job.New(st.Jobs) })

@@ -202,10 +202,10 @@ func sliceWorld(t *testing.T) *sqlx.DB {
 		tileRow("api-db", "slice", "infra:${{ env.name }}:pg", "write", now),
 		tileRow("api", "image", nil, nil, now),
 		tileRow("reporter", "cron", nil, nil, now),
-		{`INSERT INTO operated_instances VALUES ('mi1','pg','postgres','["acme:shop:*"]','{"dev":"dev"}','stackr','x','',?,0,'{}',0,'','',0,10,0,0,'[]','[]','{}')`, []any{now}},
-		{`INSERT INTO provisions VALUES ('pr1','api-db','mi1','api_db','api_db','x',0,?)`, []any{now}},
-		{`INSERT INTO bindings VALUES ('b1','pr1','api','write','api_db_api','x','{}',?)`, []any{now}},
-		{`INSERT INTO bindings VALUES ('b2','pr1','reporter','read','api_db_reporter','x','{}',?)`, []any{now}},
+		{`INSERT INTO operated_instances (id, tile_id, engine, allow, env_pairs, admin_user, admin_password, endpoint, created_at, pitr_days, settings, major, pooler_password, repl_password, prefer_sync, sync_limit_ms, sync_required, archive_epoch, preload, extensions, ext_build) VALUES ('mi1','pg','postgres','["acme:shop:*"]','{"dev":"dev"}','stackr','x','',?,0,'{}',0,'','',0,10,0,0,'[]','[]','{}')`, []any{now}},
+		{`INSERT INTO provisions (id, tile_id, instance_id, db_name, db_user, db_password, public, created_at) VALUES ('pr1','api-db','mi1','api_db','api_db','x',0,?)`, []any{now}},
+		{`INSERT INTO bindings (id, provision_id, consumer_tile_id, access, db_user, db_password, outputs, created_at) VALUES ('b1','pr1','api','write','api_db_api','x','{}',?)`, []any{now}},
+		{`INSERT INTO bindings (id, provision_id, consumer_tile_id, access, db_user, db_password, outputs, created_at) VALUES ('b2','pr1','reporter','read','api_db_reporter','x','{}',?)`, []any{now}},
 	})
 	return db
 }
@@ -258,9 +258,9 @@ func TestSliceGuards(t *testing.T) {
 	db := sliceWorld(t)
 	now := time.Now()
 	for _, bad := range []stmt{
-		{`INSERT INTO provisions VALUES ('pr2','api-db','mi1','x','x','x',0,?)`, []any{now}},
-		{`INSERT INTO bindings VALUES ('b3','pr1','api','read','u','x','{}',?)`, []any{now}},
-		{`INSERT INTO bindings VALUES ('b4','pr1','pg','admin','u','x','{}',?)`, []any{now}},
+		{`INSERT INTO provisions (id, tile_id, instance_id, db_name, db_user, db_password, public, created_at) VALUES ('pr2','api-db','mi1','x','x','x',0,?)`, []any{now}},
+		{`INSERT INTO bindings (id, provision_id, consumer_tile_id, access, db_user, db_password, outputs, created_at) VALUES ('b3','pr1','api','read','u','x','{}',?)`, []any{now}},
+		{`INSERT INTO bindings (id, provision_id, consumer_tile_id, access, db_user, db_password, outputs, created_at) VALUES ('b4','pr1','pg','admin','u','x','{}',?)`, []any{now}},
 		tileRow("bad", "slice", "infra:dev:pg", "admin", now),
 	} {
 		if _, err := db.Exec(bad.sql, bad.args...); err == nil {

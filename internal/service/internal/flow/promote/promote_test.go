@@ -83,7 +83,7 @@ func setup(t *testing.T) *world {
 		Images:   image.New(s.Images, fake),
 		Releases: release.New(s.Releases, s.ReleaseTiles),
 		Params:   params.New(s.Params),
-		Operated: operated.New(s.OperatedInstances, s.Provisions, s.Bindings, s.KeptSlices),
+		Operated: operated.New(s.OperatedInstances, s.Provisions, s.Bindings, s.KeptSlices, s.OperatedSlots),
 		Domains:  domain.New(s.Domains, fake, "proxy"),
 		Cred:     credential.New(s.Credentials).For,
 		Settings: settings.New(s.Settings, nil),

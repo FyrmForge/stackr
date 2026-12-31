@@ -131,7 +131,7 @@ func setup(t *testing.T, engine string) *world {
 	tiles := tile.New(st.Tiles, fake, vipStub{})
 	f := &mflow.Flow{
 		Tiles:     tiles,
-		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
+		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots),
 		Volumes:   volume.New(st.Volumes, fake),
 		Envs:      environment.New(st.Environments, fake),
 		Stacks:    stack.New(st.Stacks),
@@ -606,7 +606,7 @@ func TestFailedReAddKeepsTheRecord(t *testing.T) {
 	w.keptOldStyle(t)
 
 	ok := w.f.Instances
-	w.f.Instances = operated.New(w.st.OperatedInstances, failCreate{w.st.Provisions}, w.st.Bindings, w.st.KeptSlices)
+	w.f.Instances = operated.New(w.st.OperatedInstances, failCreate{w.st.Provisions}, w.st.Bindings, w.st.KeptSlices, w.st.OperatedSlots)
 	if _, err := w.f.Provision(ctx, w.db, w.orders); err == nil || w.keptRows(t) != 1 {
 		t.Errorf("failed CreateProvision: %v, %d kept rows", err, w.keptRows(t))
 	}
@@ -770,7 +770,7 @@ func TestProvisionSameNameAtOnce(t *testing.T) {
 	pgFake(w, "")
 
 	seen := &signal{ch: make(chan struct{})}
-	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices)
+	w.f.Instances = operated.New(w.st.OperatedInstances, readSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices, w.st.OperatedSlots)
 
 	a, b := w.orders, w.slice(t, "", "s", "dev", "orders")
 
@@ -821,7 +821,7 @@ func TestBindSameLoginAtOnce(t *testing.T) {
 	must(t, err)
 
 	// armed once the first is inside the engine: only the second's look fires
-	w.f.Instances = operated.New(w.st.OperatedInstances, w.st.Provisions, bindingSpy{w.st.Bindings, p.ID, seen.fire}, w.st.KeptSlices)
+	w.f.Instances = operated.New(w.st.OperatedInstances, w.st.Provisions, bindingSpy{w.st.Bindings, p.ID, seen.fire}, w.st.KeptSlices, w.st.OperatedSlots)
 
 	var b1, b2 store.Binding
 	errA, errB := atOnce(t, w, "rolname = 's__dev__orders__api'", seen,
@@ -846,7 +846,7 @@ func TestProvisionSameSliceAtOnce(t *testing.T) {
 	w := setup(t, "postgres")
 	pgFake(w, "")
 	seen := &signal{ch: make(chan struct{})}
-	w.f.Instances = operated.New(w.st.OperatedInstances, tileSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices)
+	w.f.Instances = operated.New(w.st.OperatedInstances, tileSpy{w.st.Provisions, seen.fire}, w.st.Bindings, w.st.KeptSlices, w.st.OperatedSlots)
 
 	var p1, p2 store.Provision
 	errA, errB := atOnce(t, w, "datname = 's__dev__orders'", seen,

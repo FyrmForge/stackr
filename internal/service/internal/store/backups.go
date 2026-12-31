@@ -126,6 +126,9 @@ type BackupRun struct {
 	MoveExpiryLocation string     `db:"move_expiry_location" json:"-"`
 	MoveDeleteAfter    *time.Time `db:"move_delete_after" json:"-"`
 	MoveDeletedAt      *time.Time `db:"move_deleted_at" json:"-"`
+	// SlotMap is the JSON of slice slot to operated_slots id, as the slices
+	// held them when the run was taken.
+	SlotMap string `db:"slot_map" json:"-"`
 	// Dest is the destination's name ("local" for the install's disk),
 	// filled by the leaf's run lists, never stored.
 	Dest string `db:"-" json:"dest"`

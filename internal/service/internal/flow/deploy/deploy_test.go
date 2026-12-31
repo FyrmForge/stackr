@@ -78,7 +78,7 @@ func setup(t *testing.T) *world {
 		Releases: release.New(st.Releases, st.ReleaseTiles),
 		Params:   params.New(st.Params),
 		Tiers:    tier.New(st.Tiers),
-		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
+		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots),
 		Domains:  domain.New(st.Domains, fake, "proxy"),
 		Cred:     credential.New(st.Credentials).For,
 		Settings: settings.New(st.Settings, nil),

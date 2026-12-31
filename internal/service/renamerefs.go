@@ -94,7 +94,7 @@ func (o *Orchestrator) carrySlug(
 			}
 		}
 	}
-	ms := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices)
+	ms := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
 	if pos == 1 || pos == 2 { // kept data is found by its slice's address
 		from, to := operated.Address{OrgID: orgID, Stack: old}, operated.Address{Stack: nu}
 		if pos == 2 {

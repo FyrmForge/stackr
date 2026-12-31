@@ -50,8 +50,16 @@ type OperatedInstance struct {
 	// ExtBuild is the recipe build record, JSON ("{}" = not recipe-built);
 	// flow/operated.ExtBuild parses it. Written with the lists in one column
 	// write (SetExt), never from a stale whole row.
-	ExtBuild  string    `db:"ext_build" json:"ext_build"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	ExtBuild string `db:"ext_build" json:"ext_build"`
+	// OperatorRevisionID is the revision the instance runs, nil for an engine
+	// built into stackr. Written by Update, never by UpdateCore.
+	OperatorRevisionID *string `db:"operator_revision_id" json:"operator_revision_id"`
+	// ReplayedStart is the container id and start time the logins were last
+	// replayed for; ActionExec is the outstanding action exec. Each has its
+	// own column write (SetReplayed, SetActionExec), so Update skips them.
+	ReplayedStart string    `db:"replayed_start" upd:"no" json:"-"`
+	ActionExec    string    `db:"action_exec" upd:"no" json:"-"`
+	CreatedAt     time.Time `db:"created_at" json:"created_at"`
 }
 
 type OperatedInstanceStore interface {
@@ -70,6 +78,9 @@ type OperatedInstanceStore interface {
 	// SetBuild writes preload, extensions and ext_build in one statement and
 	// no other column (a recipe apply and its put-back).
 	SetBuild(ctx context.Context, id string, preload, extensions []string, extBuild string) error
+	// SetReplayed and SetActionExec write their own column and no other.
+	SetReplayed(ctx context.Context, id, replayedStart string) error
+	SetActionExec(ctx context.Context, id, actionExec string) error
 	Delete(ctx context.Context, id string) error
 }
 
@@ -79,8 +90,10 @@ var operatedInstancesT = newTable("operated_instances", func(m *OperatedInstance
 
 type operatedInstances struct{ crud[OperatedInstance] }
 
-// operatedCoreSQL is the table's update without the extensions columns.
-var operatedCoreSQL = strings.NewReplacer(", preload = :preload", "", ", extensions = :extensions", "", ", ext_build = :ext_build", "").
+// operatedCoreSQL is the table's update without the extensions columns and
+// the operator revision: a stale row must not revert them.
+var operatedCoreSQL = strings.NewReplacer(", preload = :preload", "", ", extensions = :extensions", "", ", ext_build = :ext_build", "",
+	", operator_revision_id = :operator_revision_id", "").
 	Replace(operatedInstancesT.update)
 
 func (s operatedInstances) UpdateCore(ctx context.Context, row OperatedInstance) error {
@@ -107,6 +120,16 @@ func (s operatedInstances) SetBuild(ctx context.Context, id string, preload, ext
 	return affected(res, err)
 }
 
+func (s operatedInstances) SetReplayed(ctx context.Context, id, replayedStart string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE operated_instances SET replayed_start = ? WHERE id = ?", replayedStart, id)
+	return affected(res, err)
+}
+
+func (s operatedInstances) SetActionExec(ctx context.Context, id, actionExec string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE operated_instances SET action_exec = ? WHERE id = ?", actionExec, id)
+	return affected(res, err)
+}
+
 func (s operatedInstances) ListEngine(ctx context.Context, engine string) ([]OperatedInstance, error) {
 	return s.many(ctx, "engine = ?", engine)
 }
@@ -118,14 +141,18 @@ func (s operatedInstances) ListPITR(ctx context.Context) ([]OperatedInstance, er
 // Provision is a row of provisions: a slice tile's database or bucket on an
 // instance, held by its owner cred. One per slice tile.
 type Provision struct {
-	ID         string    `db:"id" json:"id"`
-	TileID     string    `db:"tile_id" json:"tile_id"`
-	InstanceID string    `db:"instance_id" json:"instance_id"`
-	DBName     string    `db:"db_name" json:"db_name"`
-	DBUser     string    `db:"db_user" json:"db_user"`
-	DBPassword string    `db:"db_password" json:"-"`
-	Public     bool      `db:"public" json:"public"`
-	CreatedAt  time.Time `db:"created_at" json:"created_at"`
+	ID         string `db:"id" json:"id"`
+	TileID     string `db:"tile_id" json:"tile_id"`
+	InstanceID string `db:"instance_id" json:"instance_id"`
+	DBName     string `db:"db_name" json:"db_name"`
+	DBUser     string `db:"db_user" json:"db_user"`
+	DBPassword string `db:"db_password" json:"-"`
+	Public     bool   `db:"public" json:"public"`
+	// State is '' (settled), 'pending' or 'deleting'; StateReason says why.
+	// Written by SetState only, so Update never reverts them.
+	State       string    `db:"state" upd:"no" json:"state"`
+	StateReason string    `db:"state_reason" upd:"no" json:"state_reason"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
 }
 
 type ProvisionStore interface {
@@ -134,6 +161,8 @@ type ProvisionStore interface {
 	GetByTile(ctx context.Context, sliceTileID string) (Provision, error)
 	ListByInstance(ctx context.Context, instanceID string) ([]Provision, error)
 	Update(ctx context.Context, p Provision) error
+	// SetState writes the provision's state and reason and no other column.
+	SetState(ctx context.Context, id, state, reason string) error
 	Delete(ctx context.Context, id string) error
 }
 
@@ -147,6 +176,11 @@ func (s provisions) GetByTile(ctx context.Context, sliceTileID string) (Provisio
 	return s.one(ctx, "tile_id = ?", sliceTileID)
 }
 
+func (s provisions) SetState(ctx context.Context, id, state, reason string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE provisions SET state = ?, state_reason = ? WHERE id = ?", state, reason, id)
+	return affected(res, err)
+}
+
 func (s provisions) ListByInstance(ctx context.Context, instanceID string) ([]Provision, error) {
 	return s.many(ctx, "instance_id = ?", instanceID)
 }
@@ -154,14 +188,19 @@ func (s provisions) ListByInstance(ctx context.Context, instanceID string) ([]Pr
 // Binding is a row of bindings: one consumer's own cred on a slice, at read
 // or write. Outputs is the JSON of the values minted for that cred.
 type Binding struct {
-	ID             string    `db:"id" json:"id"`
-	ProvisionID    string    `db:"provision_id" json:"provision_id"`
-	ConsumerTileID string    `db:"consumer_tile_id" json:"consumer_tile_id"`
-	Access         string    `db:"access" json:"access"`
-	DBUser         string    `db:"db_user" json:"db_user"`
-	DBPassword     string    `db:"db_password" json:"-"`
-	Outputs        string    `db:"outputs" json:"-"` // holds the password too
-	CreatedAt      time.Time `db:"created_at" json:"created_at"`
+	ID             string `db:"id" json:"id"`
+	ProvisionID    string `db:"provision_id" json:"provision_id"`
+	ConsumerTileID string `db:"consumer_tile_id" json:"consumer_tile_id"`
+	Access         string `db:"access" json:"access"`
+	DBUser         string `db:"db_user" json:"db_user"`
+	DBPassword     string `db:"db_password" json:"-"`
+	Outputs        string `db:"outputs" json:"-"` // holds the password too
+	// State and StateReason as on Provision; WantAccess is the access the
+	// consumer asks for while State is pending. Written by SetState only.
+	State       string    `db:"state" upd:"no" json:"state"`
+	StateReason string    `db:"state_reason" upd:"no" json:"state_reason"`
+	WantAccess  string    `db:"want_access" upd:"no" json:"want_access"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
 }
 
 type BindingStore interface {
@@ -170,6 +209,8 @@ type BindingStore interface {
 	ListByProvision(ctx context.Context, provisionID string) ([]Binding, error)
 	ListByConsumer(ctx context.Context, consumerTileID string) ([]Binding, error)
 	Update(ctx context.Context, b Binding) error
+	// SetState writes the binding's state, reason and wanted access only.
+	SetState(ctx context.Context, id, state, reason, wantAccess string) error
 	Delete(ctx context.Context, id string) error
 }
 
@@ -181,6 +222,12 @@ type bindings struct{ crud[Binding] }
 
 func (s bindings) ListByProvision(ctx context.Context, provisionID string) ([]Binding, error) {
 	return s.many(ctx, "provision_id = ?", provisionID)
+}
+
+func (s bindings) SetState(ctx context.Context, id, state, reason, wantAccess string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE bindings SET state = ?, state_reason = ?, want_access = ? WHERE id = ?",
+		state, reason, wantAccess, id)
+	return affected(res, err)
 }
 
 func (s bindings) ListByConsumer(ctx context.Context, consumerTileID string) ([]Binding, error) {

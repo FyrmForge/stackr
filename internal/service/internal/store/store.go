@@ -100,6 +100,10 @@ type Tables struct {
 	ConnectorKV               ConnectorKVStore
 	IngressCutovers           IngressCutoverStore
 	CatalogLists              CatalogListStore
+	Operators                 OperatorStore
+	OperatorRevisions         OperatorRevisionStore
+	OperatorOrgs              OperatorOrgStore
+	OperatedSlots             OperatedSlotStore
 }
 
 func bind(q querier, box *secrets.Box) Tables {
@@ -173,6 +177,10 @@ func bind(q querier, box *secrets.Box) Tables {
 		ConnectorKV:               connectorKV{q, box},
 		IngressCutovers:           ingressCutovers{q},
 		CatalogLists:              catalogLists{crud[CatalogList]{q, box, catalogListsT}},
+		Operators:                 operators{crud[Operator]{q, box, operatorsT}},
+		OperatorRevisions:         operatorRevisions{crud[OperatorRevision]{q, box, operatorRevisionsT}},
+		OperatorOrgs:              operatorOrgs{q},
+		OperatedSlots:             operatedSlots{crud[OperatedSlot]{q, box, operatedSlotsT}},
 	}
 }
 
