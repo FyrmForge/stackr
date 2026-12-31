@@ -499,7 +499,8 @@ func (c crud[T]) one(ctx context.Context, where string, args ...any) (T, error) 
 	var row T
 	err := c.q.GetContext(ctx, &row, "SELECT "+c.t.cols+" FROM "+c.t.name+" WHERE "+where, args...)
 	if err != nil {
-		return row, mapErr(err)
+		var none T // the driver fills pointer fields before it finds no row
+		return none, mapErr(err)
 	}
 	return row, c.open(&row)
 }
