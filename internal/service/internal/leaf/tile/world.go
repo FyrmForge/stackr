@@ -53,6 +53,8 @@ type Docker interface {
 	ExecStream(ctx context.Context, id string, cmd []string, stdin io.Reader) (io.Reader, func() error, error)
 	ExecTTY(ctx context.Context, id string, cmd []string) (
 		io.ReadWriteCloser, func(cols, rows uint) error, func() (int, error), error)
+	ExecAction(ctx context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error)
+	ExecRunning(ctx context.Context, execID string) (bool, error)
 	Start(ctx context.Context, id string) error
 	Pause(ctx context.Context, id string) error
 	Unpause(ctx context.Context, id string) error
@@ -1315,6 +1317,35 @@ func (l *Leaf) QuiesceChecked(ctx context.Context, ts []store.Tile) (resume func
 		done = append(done, c)
 	}
 	return resume, nil
+}
+
+// Action runs one bounded command (an operator action) in the tile's first
+// running replica and returns that container's id with the result.
+func (l *Leaf) Action(ctx context.Context, t store.Tile, s docker.ActionSpec) (
+	containerID string, r docker.ActionResult, err error,
+) {
+	ctx, err = l.atOf(ctx, t)
+	if err != nil {
+		return "", docker.ActionResult{}, err
+	}
+	ids, err := l.running(ctx, []store.Tile{t})
+	if err != nil {
+		return "", docker.ActionResult{}, err
+	}
+	if len(ids) == 0 {
+		return "", docker.ActionResult{}, errs.Conflictf("%s is not running", t.Slug)
+	}
+	r, err = l.docker.ExecAction(ctx, ids[0], s)
+	return ids[0], r, err
+}
+
+// ActionRunning reports whether an action's exec still runs on the tile's node.
+func (l *Leaf) ActionRunning(ctx context.Context, t store.Tile, execID string) (bool, error) {
+	ctx, err := l.atOf(ctx, t)
+	if err != nil {
+		return false, err
+	}
+	return l.docker.ExecRunning(ctx, execID)
 }
 
 // Stream execs cmd in the tile's first running replica with stdin, handing

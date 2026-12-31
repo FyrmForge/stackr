@@ -1377,6 +1377,17 @@ func (d *Docker) ExecStream(ctx context.Context, _ string, _ []string, _ io.Read
 	return nil, nil, ErrExec
 }
 
+func (d *Docker) ExecAction(ctx context.Context, _ string, _ docker.ActionSpec) (docker.ActionResult, error) {
+	if err := d.chaos.hit(ctx, "logs", "ExecAction"); err != nil {
+		return docker.ActionResult{}, err
+	}
+	return docker.ActionResult{}, ErrExec
+}
+
+func (d *Docker) ExecRunning(ctx context.Context, _ string) (bool, error) {
+	return false, d.chaos.hit(ctx, "logs", "ExecRunning")
+}
+
 // ExecTTY is an echo terminal: the panel's terminal page works, and says
 // where it is.
 func (d *Docker) ExecTTY(ctx context.Context, id string, _ []string) (

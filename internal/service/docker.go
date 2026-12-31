@@ -100,6 +100,10 @@ type Docker interface {
 	// the exit code once the stream has ended.
 	ExecTTY(ctx context.Context, id string, cmd []string) (
 		conn io.ReadWriteCloser, resize func(cols, rows uint) error, exit func() (int, error), err error)
+	// ExecAction runs one bounded command and waits for its exit; see
+	// docker.ActionSpec. ExecRunning asks whether an exec still runs.
+	ExecAction(ctx context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error)
+	ExecRunning(ctx context.Context, execID string) (bool, error)
 }
 
 var (

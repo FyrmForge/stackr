@@ -521,6 +521,16 @@ func (r *DockerRouter) ExecStream(
 	return c.ExecStream(ctx, id, cmd, stdin)
 }
 
+// ExecAction and ExecRunning take their node from ctx, as every call here does:
+// the exec id names no node, so the caller's ctx must carry it (the tile leaf does).
+func (r *DockerRouter) ExecAction(ctx context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error) {
+	return via(r, ctx, func(c Docker) (docker.ActionResult, error) { return c.ExecAction(ctx, id, s) })
+}
+
+func (r *DockerRouter) ExecRunning(ctx context.Context, execID string) (bool, error) {
+	return via(r, ctx, func(c Docker) (bool, error) { return c.ExecRunning(ctx, execID) })
+}
+
 func (r *DockerRouter) ExecTTY(ctx context.Context, id string, cmd []string) (
 	conn io.ReadWriteCloser, resize func(cols, rows uint) error, exit func() (int, error), err error) {
 	c, err := r.pick(ctx)
