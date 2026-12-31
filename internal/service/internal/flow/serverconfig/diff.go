@@ -66,6 +66,10 @@ type Live struct {
 	// orchestrator runs operated.CheckRecipe (a flow does not import a flow).
 	RecipeErrors map[string]string
 
+	// Catalogs are the connector lists the server holds, the built-in one
+	// included. URL is the address each is read from.
+	Catalogs []CatalogLive
+
 	Nodes       []NodeLive
 	Placements  []PlacementLive
 	Moves       map[string][]planfile.Check // "placement->node": checks for each repoint the file asks for
@@ -93,6 +97,12 @@ type RecipeLive struct {
 	Conf      RecipeConf
 	ShareAll  bool
 	ShareOrgs []string
+}
+
+// CatalogLive is one connector list row.
+type CatalogLive struct {
+	ID, URL          string
+	Builtin, Enabled bool
 }
 
 // NodeLive is one node row, pending ones included.
@@ -132,11 +142,12 @@ type ConnectorLive struct {
 
 // Diff is the plan for f against live, in the order apply walks it: params,
 // connector shares, settings and the cascade rung, backup dests, domains,
-// routes, orgs, Postgres recipes, nodes and placements, then the removal rows. The file never deletes on its own:
-// what a present block no longer names is an unticked removal row, and a
-// removal the verb would refuse (a dest a schedule uses, a resource tiles
-// sit under) gets a note instead of a row, so a blocker never makes the plan
-// unapprovable. Orgs and params are never removal rows.
+// routes, orgs, Postgres recipes, connector lists, nodes and placements, then
+// the removal rows. The file never deletes on its own: what a present block
+// no longer names is an unticked removal row, and a removal the verb would
+// refuse (a dest a schedule uses, a resource tiles sit under) gets a note
+// instead of a row, so a blocker never makes the plan unapprovable. Orgs and
+// params are never removal rows.
 func Diff(f *File, live Live) Plan {
 	d := &differ{f: f, live: live}
 	d.panelDomain = d.final("panel_domain")
@@ -151,6 +162,7 @@ func Diff(f *File, live Live) Plan {
 	d.routes()
 	d.orgs()
 	d.pgExtensions()
+	d.catalogs()
 	d.nodes()
 	d.placements()
 	d.p.Changes = append(d.p.Changes, d.removals...)
@@ -1376,6 +1388,64 @@ func (d *differ) pgExtensions() {
 	for _, lr := range d.live.PGRecipes {
 		if _, ok := d.f.PGExtensions[lr.Name]; !lr.Builtin && !ok {
 			d.remove(Change{Kind: "pg-extension-delete", Tile: lr.Name, Field: "recipe", Key: "pg-extension:" + lr.Name})
+		}
+	}
+}
+
+// switchNote says what turning a list on or off does, in the plan row.
+func switchNote(on bool) string {
+	if on {
+		return "its connectors and update offers show again"
+	}
+	return "its connectors and update offers stop showing"
+}
+
+// CatalogBuiltin is the Tile of the built-in list's rows; apply reads it.
+const CatalogBuiltin = "built-in"
+
+// catalogs diffs the file's connector lists. A list is matched by address.
+// Only a list the block no longer names is a removal row, and only when the
+// block lists its own (nil says nothing).
+func (d *differ) catalogs() {
+	c := d.f.Catalogs
+	if c == nil {
+		return
+	}
+	builtinOn := true
+	own := map[string]CatalogLive{}
+	for _, l := range d.live.Catalogs {
+		if l.Builtin {
+			builtinOn = l.Enabled
+		} else {
+			own[l.URL] = l
+		}
+	}
+	if c.Builtin != nil && *c.Builtin != builtinOn {
+		d.add(Change{Kind: "catalog-switch", Tile: CatalogBuiltin, Field: "enabled", Old: onOff(builtinOn), New: onOff(*c.Builtin),
+			Note: switchNote(*c.Builtin)})
+	}
+	named := map[string]bool{}
+	for _, l := range c.Lists {
+		named[l.URL] = true
+		lv, live := own[l.URL]
+		if !live {
+			d.add(Change{Kind: "catalog-add", Tile: l.URL})
+			if l.Enabled != nil && !*l.Enabled {
+				d.add(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: "on", New: "off"})
+			}
+			continue
+		}
+		if l.Enabled != nil && *l.Enabled != lv.Enabled {
+			d.add(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: onOff(lv.Enabled), New: onOff(*l.Enabled),
+				Note: switchNote(*l.Enabled)})
+		}
+	}
+	if c.Lists == nil {
+		return
+	}
+	for _, url := range slices.Sorted(maps.Keys(own)) {
+		if !named[url] {
+			d.remove(Change{Kind: "catalog-delete", Tile: url, Key: "catalog:" + url, Note: "installs made from it stay"})
 		}
 	}
 }

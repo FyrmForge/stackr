@@ -127,7 +127,24 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 	if err = o.recipesLive(ctx, f, &live); err != nil {
 		return live, err
 	}
+	if err = o.catalogsLive(ctx, &live); err != nil {
+		return live, err
+	}
 	return live, o.placementsLive(ctx, f, &live)
+}
+
+// catalogsLive reads the connector list rows from the store. It does not go
+// through CatalogLists, which needs a principal; nothing here fetches.
+func (o *Orchestrator) catalogsLive(ctx context.Context, live *serverconfig.Live) error {
+	rows, err := o.catalogs.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		v := o.catalogListView(row)
+		live.Catalogs = append(live.Catalogs, serverconfig.CatalogLive{ID: v.ID, URL: v.URL, Builtin: v.Builtin, Enabled: v.Enabled})
+	}
+	return nil
 }
 
 // recipesLive reads the Postgres recipes: the built-ins (on unless a bare row
@@ -400,7 +417,8 @@ func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 // verb, in the order the plan documents: server params, connector shares,
 // settings and the cascade rung, backup destinations (then the panel's
 // backup destination, which may name one just made), domains, routes, orgs,
-// nodes and placements, then the removals that were ticked.
+// Postgres recipes, connector lists, nodes and placements, then the removals
+// that were ticked.
 type serverWalk struct {
 	o           *Orchestrator
 	ctx         context.Context
@@ -429,6 +447,7 @@ func (w *serverWalk) run() error {
 		{"routes", w.routes},
 		{"orgs", w.orgs},
 		{"postgres recipes", w.pgRecipes},
+		{"connector lists", w.catalogs},
 		{"nodes and placements", w.placements},
 		{"removals", w.removals},
 	} {
@@ -898,6 +917,8 @@ func (w *serverWalk) removals() error {
 			err = w.unshare(c.Tile, c.Field, c.Old)
 		case "pg-extension-delete":
 			err = w.o.DeletePGRecipe(w.ctx, nil, c.Tile)
+		case "catalog-delete":
+			err = w.deleteCatalog(c.Tile)
 		case "placement-delete":
 			err = w.deletePlacement(c.Tile)
 		case "org-unbind":
@@ -1034,6 +1055,62 @@ func (w *serverWalk) recipeOrder(cs []serverconfig.Change) []serverconfig.Change
 		todo = rest
 	}
 	return out
+}
+
+// catalogs applies the connector lists the plan names: an address is read and
+// added (one that cannot be read fails its row with that reason), then the
+// switches go through EnableCatalogList. A list added here is found by its
+// address for the switch that follows it.
+func (w *serverWalk) catalogs() error {
+	cs := w.pick("catalog-add", "catalog-switch")
+	if len(cs) == 0 {
+		return nil
+	}
+	by, err := w.by()
+	if err != nil {
+		return err
+	}
+	ids := map[string]string{}
+	for _, l := range w.live.Catalogs {
+		if l.Builtin {
+			ids[serverconfig.CatalogBuiltin] = l.ID
+		} else {
+			ids[l.URL] = l.ID
+		}
+	}
+	for _, c := range cs {
+		w.say(c)
+		switch c.Kind {
+		case "catalog-add":
+			v, err := w.o.AddCatalogList(w.ctx, by, c.Tile)
+			if err != nil {
+				return fmt.Errorf("catalog-add: %w", err)
+			}
+			ids[c.Tile] = v.ID
+		case "catalog-switch":
+			id, ok := ids[c.Tile]
+			if !ok {
+				return fmt.Errorf("catalog-switch %s: no such list", c.Tile)
+			}
+			if _, err := w.o.EnableCatalogList(w.ctx, by, id, c.New == "on"); err != nil {
+				return fmt.Errorf("catalog-switch %s: %w", c.Tile, err)
+			}
+		}
+	}
+	return nil
+}
+
+// deleteCatalog drops the added list at address, when the file no longer names it.
+func (w *serverWalk) deleteCatalog(address string) error {
+	by, err := w.by()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(w.live.Catalogs, func(l serverconfig.CatalogLive) bool { return !l.Builtin && l.URL == address })
+	if i < 0 {
+		return errs.ErrNotFound
+	}
+	return w.o.RemoveCatalogList(w.ctx, by, w.live.Catalogs[i].ID)
 }
 
 func setRecipeDef(v *PGRecipeView, c serverconfig.RecipeConf) {

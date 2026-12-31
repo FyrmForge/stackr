@@ -1,0 +1,147 @@
+package service_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/servicetest"
+)
+
+const (
+	catAcme = "https://lists.example.com/acme.yml"
+	catBeta = "https://lists.example.com/beta.yml"
+)
+
+// catalogReader answers the lists it holds; any other address is a 404.
+type catalogReader map[string]string
+
+func (c catalogReader) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, ok := c[r.URL.String()]
+	code := http.StatusOK
+	if !ok {
+		code = http.StatusNotFound
+	}
+	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+}
+
+func catalogBody(name string) string {
+	return "catalog: 1\nname: " + name + "\nentries: []\n"
+}
+
+func newCatalogRig(t *testing.T) fileRig {
+	t.Helper()
+	g := servicetest.NewGit(t)
+	client := &http.Client{Transport: catalogReader{catAcme: catalogBody("Acme"), catBeta: catalogBody("Beta")}}
+	env := servicetest.NewWith(t, []service.Option{g.Option(), service.WithCatalogClient(client)})
+	return fileRig{env: env, g: g, conn: env.ServerConnector(t, "gh", "whsec")}
+}
+
+// The lists a file names are added and switched, and the file plans clean after.
+func TestServerFileCatalogsApply(t *testing.T) {
+	ctx := context.Background()
+	r := newCatalogRig(t)
+	file := "version: 1\ncatalogs:\n  builtin: false\n  lists:\n    - url: " + catAcme + "\n    - url: " + catBeta + "\n      enabled: false\n"
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+
+	out, err := r.env.Orch.ExportServerConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"builtin: false", "url: " + catAcme, "url: " + catBeta, "enabled: false"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("export lacks %q:\n%s", want, out)
+		}
+	}
+	pv, err := r.env.Orch.PreviewServerConfig(ctx, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pv.Changes) != 0 || len(pv.Blockers) != 0 {
+		t.Errorf("applied file plans again: %+v", pv)
+	}
+}
+
+// A list that cannot be read fails its row with the reason.
+func TestServerFileCatalogUnreadable(t *testing.T) {
+	ctx := context.Background()
+	r := newCatalogRig(t)
+	file := "version: 1\ncatalogs:\n  lists:\n    - url: https://lists.example.com/missing.yml\n"
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	var last service.ServerPlan
+	eventually(t, "server plan ended", func() bool {
+		p, err := r.env.Orch.ServerPlan(ctx, pl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = p
+		return p.Status == "applied" || p.Status == "error"
+	})
+	if last.Status != "error" || !strings.Contains(last.Error, "status 404") {
+		t.Errorf("status = %s, error = %q; want error with the 404 reason", last.Status, last.Error)
+	}
+}
+
+// An own list the file stops naming stays until its removal row is ticked.
+func TestServerFileCatalogRemovalIsTicked(t *testing.T) {
+	ctx := context.Background()
+	r := newCatalogRig(t)
+	add := "version: 1\ncatalogs:\n  lists:\n    - url: " + catAcme + "\n"
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte(add))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+
+	drop := "version: 1\ncatalogs:\n  lists: []\n"
+	key := "catalog:" + catAcme
+	pv, err := r.env.Orch.PreviewServerConfig(ctx, []byte(drop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pv.Changes) != 1 || !pv.Changes[0].Optional || pv.Changes[0].Key != key {
+		t.Fatalf("want one unticked removal keyed %s, got %+v", key, pv.Changes)
+	}
+	pl, err = r.env.Orch.PlanServerFile(ctx, []byte(drop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Keep: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+	if out, _ := r.env.Orch.ExportServerConfig(ctx); !strings.Contains(string(out), catAcme) {
+		t.Errorf("an unticked removal dropped the list:\n%s", out)
+	}
+
+	pl, err = r.env.Orch.PlanServerFile(ctx, []byte(drop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Ticked: []string{key}}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+	if out, _ := r.env.Orch.ExportServerConfig(ctx); strings.Contains(string(out), catAcme) {
+		t.Errorf("the ticked removal kept the list:\n%s", out)
+	}
+}
