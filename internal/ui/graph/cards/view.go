@@ -11,6 +11,7 @@ package cards
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,35 @@ type SubView struct {
 	Tab    string
 
 	NoBackup bool // a volume with no schedule
+}
+
+// maxDeck is how many places the CSS deals sub-tiles to (ui/css/input.css,
+// "Sub-tiles are the deck under a card").
+const maxDeck = 8
+
+// moreSuffix marks the "+N more" sub-tile's node id after its card's own.
+const moreSuffix = ":more"
+
+// dealt is the sub-tiles v draws: all that fit, else the last place says how
+// many more there are and opens the card's own drawer, on its mounts where
+// the kind lists them.
+func dealt(v CardView) []SubView {
+	if len(v.Subs) <= maxDeck {
+		return v.Subs
+	}
+	shown := v.Subs[:maxDeck-1]
+	more := SubView{
+		ID:     v.ID + moreSuffix,
+		Kind:   "volume",
+		Label:  "+" + itoa(len(v.Subs)-len(shown)) + " more",
+		Drawer: v.Drawer,
+		Tab:    v.Tab,
+	}
+	if url, _, ok := strings.Cut(v.Drawer, "?tab="); ok && slices.Contains([]string{"service", "image", "cron", "function"}, v.Kind) {
+		more.Tab = "settings&open=storage"
+		more.Drawer = url + "?tab=" + more.Tab
+	}
+	return append(slices.Clone(shown), more)
 }
 
 // Lane is one traffic direction at the last sample (the Traffic verb's

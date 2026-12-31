@@ -287,7 +287,7 @@ templ exposure(f FooterView) {
 // deck (CSS offsets each by its place). Each is a static <graph-node>
 // with its own drawer; the canvas measures them in place.
 templ Subs(v CardView) {
-	for _, s := range v.Subs {
+	for _, s := range dealt(v) {
 		<graph-node node-id={ s.ID } static>
 			<div
 				class="graph-node-sub relative h-full rounded-xl border cursor-pointer bg-rw-inset border-rw-border hover:border-rw-accent/60"
@@ -295,7 +295,7 @@ templ Subs(v CardView) {
 				if s.Drawer != "" {
 					hx-get={ s.Drawer }
 					hx-target="#drawer-body"
-					hx-push-url={ templ.SafeURL("?drawer=" + s.ID + "&tab=" + s.Tab) }
+					hx-push-url={ templ.SafeURL("?drawer=" + strings.TrimSuffix(s.ID, moreSuffix) + "&tab=" + s.Tab) }
 					tabindex="0"
 					role="button"
 				}

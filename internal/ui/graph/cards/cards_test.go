@@ -318,3 +318,25 @@ func TestFooterHeldYieldsChips(t *testing.T) {
 		t.Errorf("chips beside the line:\n%s", out)
 	}
 }
+
+// The CSS places eight sub-tiles; a ninth would cover the deck. Past eight
+// the last place counts the rest and opens the card's volumes.
+func TestSubsPastTheDeck(t *testing.T) {
+	v := CardView{ID: "t1", Kind: "service", Drawer: "/o/-/tiles/app?tab=status", Tab: "status"}
+	for i := range 9 {
+		v.Subs = append(v.Subs, SubView{ID: "v" + itoa(i), Kind: "volume", Label: "vol" + itoa(i)})
+		out := render(t, Subs(v))
+		if n := strings.Count(out, "<graph-node"); n != min(i+1, 8) {
+			t.Errorf("%d subs draw %d sub-tiles", i+1, n)
+		}
+		if got := strings.Contains(out, " more"); got != (i == 8) {
+			t.Errorf("%d subs: more = %v", i+1, got)
+		}
+	}
+	out := render(t, Subs(v))
+	for _, w := range []string{"+2 more", `/o/-/tiles/app?tab=settings&amp;open=storage`, `?drawer=t1&amp;tab=settings&amp;open=storage`} {
+		if !strings.Contains(out, w) {
+			t.Errorf("lacks %q\n%s", w, out)
+		}
+	}
+}
