@@ -118,6 +118,7 @@ func routes(h *v1.H) []Route {
 		{POST, org + "/connector-installs/:install/lifecycle/confirm-step", "xconn.lifecycle-confirm-step", "connector.manage", h.ConfirmConnectorLifecycleStep(v1.OrgLevel)},
 		{POST, org + "/connector-installs/:install/lifecycle/resume", "xconn.lifecycle-resume", "connector.manage", h.ResumeConnectorLifecycle(v1.OrgLevel)},
 		{POST, org + "/connector-installs/:install/lifecycle/force-remove", "xconn.lifecycle-force-remove", "connector.manage", h.ForceConnectorRemoval(v1.OrgLevel)},
+		{GET, org + "/catalog", "xconn.catalog-search", "connector.manage", h.SearchCatalogs(v1.OrgLevel)},
 
 		{GET, org + "/managed-domains", "dns.managed-list", "dns.manage", h.ManagedDomains(v1.OrgLevel)},
 		{GET, org + "/managed-domains/:zone", "dns.managed-get", "dns.manage", h.ManagedDomain(v1.OrgLevel)},
@@ -483,6 +484,13 @@ func routes(h *v1.H) []Route {
 		{GET, "/admin/tailscale", "admin.tailscale", "connector.admin", h.TailscaleStatus()},
 		{POST, "/admin/tailscale/headscale-applied", "admin.tailscale-applied", "connector.admin", h.ApplyHeadscaleRecords()},
 		{POST, "/admin/tailscale/uninstall", "admin.tailscale-uninstall", "connector.admin", h.UninstallTailscale()},
+		// connector lists: where the server's connectors are offered from
+		{GET, "/admin/catalogs", "admin.catalog-list", "connector.admin", h.CatalogLists()},
+		{POST, "/admin/catalogs", "admin.catalog-add", "connector.admin", h.AddCatalogList()},
+		{PATCH, "/admin/catalogs/:list", "admin.catalog-edit", "connector.admin", h.PatchCatalogList()},
+		{POST, "/admin/catalogs/:list/refresh", "admin.catalog-refresh", "connector.admin", h.RefreshCatalogList()},
+		{DELETE, "/admin/catalogs/:list", "admin.catalog-rm", "connector.admin", h.RemoveCatalogList()},
+		{GET, "/admin/catalog", "admin.catalog-search", "connector.admin", h.SearchCatalogs(v1.ServerLevel)},
 
 		{GET, "/admin/managed-domains", "admin.dns-managed-list", "admin.read", h.ManagedDomains(v1.ServerLevel)},
 		{GET, "/admin/managed-domains/:zone", "admin.dns-managed-get", "admin.read", h.ManagedDomain(v1.ServerLevel)},

@@ -22,7 +22,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 		}
 		return "xconn." + name
 	}
-	var user, upUser, node string
+	var user, upUser, node, list string
 	var installPublic, updatePublic []string
 	var memory int
 	var cpu float64
@@ -46,7 +46,11 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			if err != nil {
 				return err
 			}
-			v, err := a.call(POST, b+"/plan", map[string]any{"image": args[0], "user": u, "password": pass})
+			req := map[string]any{"image": args[0], "user": u, "password": pass}
+			if list != "" {
+				req["list"] = list
+			}
+			v, err := a.call(POST, b+"/plan", req)
 			if err != nil {
 				return err
 			}
@@ -64,8 +68,18 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 					return err
 				}
 			}
+			// a catalog name installs the plan's image, not the name typed: a list
+			// that changed since the review cannot swap the image in between. The
+			// alias "tailscale" stays as typed; the server picks its own connector.
+			image := args[0]
+			if planned, _ := plan["image"].(string); planned != "" && args[0] != "tailscale" {
+				image = planned
+			}
 			body := map[string]any{
-				"image": args[0], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
+				"image": image, "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
+			}
+			if list != "" {
+				body["list"] = list
 			}
 			if node != "" {
 				body["node_id"] = node
@@ -90,6 +104,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 	install.Flags().IntVar(&memory, "memory", 0, "memory limit in MB (default: what the connector asks for)")
 	install.Flags().Float64Var(&cpu, "cpu", 0, "CPU limit in cores (default: what the connector asks for)")
 	install.Flags().StringSliceVar(&installPublic, "approve-public-internet", nil, connectorPublicHelp)
+	install.Flags().StringVar(&list, "list", "", "the connector list to take a name from, by name or id (needed when two lists have it)")
 
 	ls := leaf("installs", op("list"), "List the installed connectors", exact(0),
 		func(c *cobra.Command, _ []string) error {
@@ -101,7 +116,13 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			if err != nil {
 				return err
 			}
-			return a.show(v, installCols...)
+			if err := a.show(v, installCols...); err != nil || a.json {
+				return err
+			}
+			for _, x := range asList(v) {
+				a.sayCatalogMatch(asMap(x))
+			}
+			return nil
 		})
 
 	inspect := leaf("inspect <install>", op("show"), "Show an installed connector: status, node, limits, permissions", exact(1),
@@ -124,6 +145,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			}
 			a.say("image %s", cell(m["digest"]))
 			a.say("limits %v MB, %v CPU; %s", cell(m["memory_mb"]), cell(m["cpu"]), plural(int(num(m["connections"])), "connection", "connections"))
+			a.sayCatalogMatch(m)
 			for _, p := range asList(m["permissions"]) {
 				pm := asMap(p)
 				a.say("  may %s: %s", cell(pm["name"]), cell(pm["reason"]))
@@ -139,8 +161,8 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			return nil
 		})
 
-	update := leaf("update <install> <image>", op("update-plan")+","+op("update"),
-		"Move an installed connector to a new image: shows what changes, then updates it", exact(2),
+	update := leaf("update <install> [image]", op("update-plan")+","+op("update")+","+op("show"),
+		"Move an installed connector to a new image, or to the update its connector list offers: shows what changes, then updates it", cobra.RangeArgs(1, 2),
 		func(c *cobra.Command, args []string) error {
 			b, err := base(c)
 			if err != nil {
@@ -151,7 +173,21 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 				return err
 			}
 			id := url.PathEscape(args[0])
-			v, err := a.call(POST, b+"/"+id+"/update-plan", map[string]any{"image": args[1], "user": u, "password": pass})
+			image := ""
+			if len(args) == 2 {
+				image = args[1]
+			} else {
+				v, err := a.call(GET, b+"/"+id, nil)
+				if err != nil {
+					return err
+				}
+				image, _ = asMap(asMap(v)["catalog"])["update_image"].(string)
+				if image == "" {
+					a.say("No update is listed for %s.", args[0])
+					return nil
+				}
+			}
+			v, err := a.call(POST, b+"/"+id+"/update-plan", map[string]any{"image": image, "user": u, "password": pass})
 			if err != nil {
 				return err
 			}
@@ -166,7 +202,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 				return err
 			}
 			body := map[string]any{
-				"image": args[1], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
+				"image": image, "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
 			}
 			if rev, _ := plan["settings_revision"].(string); rev != "" {
 				body["settings_revision"] = rev
@@ -226,7 +262,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 	limits.Flags().IntVar(&mem, "memory", 0, "memory limit in MB")
 	limits.Flags().Float64Var(&cores, "cpu", 0, "CPU limit in cores")
 
-	cmds := append([]*cobra.Command{install, ls, inspect, update, move, limits}, a.connectorLifecycleVerbs(base, op)...)
+	cmds := append([]*cobra.Command{install, ls, inspect, update, move, limits, a.catalogSearchVerb(server, base)}, a.connectorLifecycleVerbs(base, op)...)
 	if !server {
 		return cmds
 	}

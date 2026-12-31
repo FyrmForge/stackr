@@ -50,7 +50,7 @@ func (h *H) ServerPlanConnectorInstall() Endpoint {
 	return JSON(200, func(c *echo.Context, in service.ConnectorPlanIn) (service.ConnectorPlan, error) {
 		in.SupportsLifecycle = true
 		return h.Orch.PlanConnectorInstall(rc(c), middleware.Principal(c), in)
-	}).Describe("Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.")
+	}).Describe("Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.")
 }
 
 // ServerInstallConnector is InstallConnector at the server level, with the same "tailscale" image.
@@ -58,5 +58,5 @@ func (h *H) ServerInstallConnector() Endpoint {
 	return JSON(201, func(c *echo.Context, in service.ConnectorInstallIn) (service.ConnectorInstallView, error) {
 		in.SupportsLifecycle = true
 		return h.Orch.InstallConnector(rc(c), middleware.Principal(c), in)
-	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector.")
+	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.")
 }

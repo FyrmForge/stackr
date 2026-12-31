@@ -168,6 +168,7 @@ func (a *app) serverConfig() *cobra.Command {
 			}),
 		export,
 		a.serverConnectors(),
+		a.serverCatalogs(),
 		a.serverAddress(),
 		a.serverMail(),
 		a.serverPGExtensions(),

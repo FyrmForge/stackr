@@ -1232,6 +1232,58 @@
         ],
         "type": "object"
       },
+      "CatalogList": {
+        "properties": {
+          "age": {
+            "type": "string"
+          },
+          "baked_in": {
+            "type": "boolean"
+          },
+          "builtin": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "fetched_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "url",
+          "builtin",
+          "enabled",
+          "entries",
+          "baked_in"
+        ],
+        "type": "object"
+      },
       "CatalogMatch": {
         "properties": {
           "list": {
@@ -1249,6 +1301,120 @@
         },
         "required": [
           "list"
+        ],
+        "type": "object"
+      },
+      "CatalogPatchIn": {
+        "properties": {
+          "enabled": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "CatalogResult": {
+        "properties": {
+          "fits": {
+            "type": "boolean"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "list": {
+            "type": "string"
+          },
+          "list_host": {
+            "type": "string"
+          },
+          "list_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "list_id",
+          "name",
+          "label",
+          "publisher",
+          "image",
+          "fits",
+          "installed"
+        ],
+        "type": "object"
+      },
+      "CatalogSearch": {
+        "properties": {
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "CatalogURLIn": {
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
         ],
         "type": "object"
       },
@@ -14307,6 +14473,239 @@
         "x-verb": "serverdefaults.set"
       }
     },
+    "/api/v1/admin/catalog": {
+      "get": {
+        "description": "Reads the copies the lists hold; never the network unless refresh is true.",
+        "operationId": "admin.catalog-search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSearch"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/catalogs": {
+      "get": {
+        "operationId": "admin.catalog-list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogList"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "post": {
+        "description": "Reads the list and checks it first. Nothing is saved when the read or the check fails.",
+        "operationId": "admin.catalog-add",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogURLIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogList"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/catalogs/{list}": {
+      "delete": {
+        "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "admin.catalog-rm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "patch": {
+        "description": "Send url, enabled or both. A new url is read and checked first; a refused one changes nothing.",
+        "operationId": "admin.catalog-edit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/catalogs/{list}/refresh": {
+      "post": {
+        "description": "Reads the list now, whatever its age. A failed read is in error and the last good copy stays.",
+        "operationId": "admin.catalog-refresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
     "/api/v1/admin/cluster-trust": {
       "get": {
         "operationId": "admin.cluster-trust",
@@ -14819,7 +15218,7 @@
         "x-verb": "connector.admin"
       },
       "post": {
-        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector.",
+        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.",
         "operationId": "admin.xconn-install",
         "parameters": [
           {
@@ -14909,7 +15308,7 @@
     },
     "/api/v1/admin/connector-installs/plan": {
       "post": {
-        "description": "Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.",
+        "description": "Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.",
         "operationId": "admin.xconn-plan",
         "parameters": [],
         "requestBody": {
@@ -21541,6 +21940,59 @@
         "x-verb": "destination.write"
       }
     },
+    "/api/v1/orgs/{org}/catalog": {
+      "get": {
+        "description": "Reads the copies the lists hold; never the network unless refresh is true.",
+        "operationId": "xconn.catalog-search",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSearch"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
     "/api/v1/orgs/{org}/config-repo": {
       "put": {
         "operationId": "org.config-repo",
@@ -21948,7 +22400,7 @@
         "x-verb": "connector.manage"
       },
       "post": {
-        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress.",
+        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.",
         "operationId": "xconn.install",
         "parameters": [
           {
@@ -22054,7 +22506,7 @@
     },
     "/api/v1/orgs/{org}/connector-installs/plan": {
       "post": {
-        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "description": "Stores nothing. The login, if any, is used for this read only. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.",
         "operationId": "xconn.plan",
         "parameters": [
           {
