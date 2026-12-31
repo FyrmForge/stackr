@@ -46,6 +46,10 @@ const (
 	ConnectorMove        = "connector.move"    // an installed connector moved to another node (detail: from, to)
 	ConnectorRemove      = "connector.remove"  // an installed connector was removed (detail: image, digest)
 	ConnectorLimits      = "connector.limits"  // an installed connector's limits changed (detail: memory, cpu)
+	CatalogAdd           = "catalog.add"       // a connector list was added (detail: name, host)
+	CatalogAddress       = "catalog.address"   // a connector list got another address (detail: name, host)
+	CatalogSwitch        = "catalog.switch"    // a connector list was switched on or off (detail: name, host, on)
+	CatalogRemove        = "catalog.remove"    // a connector list was removed (detail: name, host)
 	GrantRevoke          = "grant.revoke"
 	GrantFwdCut          = "grant.fwd_cut" // the watch cut extra forward auth approvals of one host and port (system; detail: kept, cut)
 	SecretReveal         = "secrets.reveal"

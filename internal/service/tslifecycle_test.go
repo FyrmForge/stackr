@@ -126,7 +126,7 @@ func TestTailscaleLifecycleUpgradeKeepsInstallationAndAccount(t *testing.T) {
 	legacy, _, _ := strings.Cut(target.Raw, "\nlifecycle:")
 	legacy = strings.Replace(legacy, "contract: 2", "contract: 1", 1)
 	legacy = strings.Replace(legacy, "\nrun:", "\nnetwork:\n  - stackr_proxy: true\n    reason: Private ingress.\nrun:", 1)
-	const from, to = "ghcr.io/acme/tailscale:old", "ghcr.io/acme/tailscale:new"
+	const from, to = "ghcr.io/fyrmforge/stackr-tailscale:old", "ghcr.io/fyrmforge/stackr-tailscale:new"
 	x.release(from, dg("a"), []byte(legacy))
 	x.release(to, dg("b"), []byte(target.Raw))
 	oldManifest, err := extmanifest.Parse([]byte(legacy), w.orch.builtinKind)
@@ -151,11 +151,21 @@ func TestTailscaleLifecycleUpgradeKeepsInstallationAndAccount(t *testing.T) {
 	must(t, err)
 	plan, err := w.orch.PlanConnectorUpdate(ctx, adminP(), nil, installed.ID, ConnectorPlanIn{Image: to, SupportsLifecycle: true})
 	must(t, err)
-	view, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, installed.ID, ConnectorUpdateIn{
-		Image: to, Digest: dg("b"), SettingsRevision: plan.SettingsRevision, SupportsLifecycle: true,
+	req := ConnectorUpdateIn{
+		Image: to + "@" + dg("b"), Digest: dg("b"), SettingsRevision: plan.SettingsRevision, SupportsLifecycle: true,
 		Approved: approvals(target),
-	})
+	}
+	view, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, installed.ID, req)
 	must(t, err)
+	// the update is marked past the queued run, and a second call leaves the mark
+	for range 2 {
+		if st, err := w.orch.TailscaleUpdateState(ctx); err != nil || !st.Updating || st.Err != "" {
+			t.Fatalf("update mark: %+v %v", st, err)
+		}
+		if _, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, installed.ID, req); !isConflict(err) {
+			t.Fatalf("second update: %v", err)
+		}
+	}
 	if view.Lifecycle == nil {
 		t.Fatal("upgrade did not enter lifecycle")
 	}
@@ -171,6 +181,11 @@ func TestTailscaleLifecycleUpgradeKeepsInstallationAndAccount(t *testing.T) {
 	must(t, err)
 	if key != identity || active.Digest != dg("b") {
 		t.Fatal("upgrade did not preserve the device key through activation")
+	}
+	after, err := w.orch.ConnectorInstallOf(ctx, adminP(), nil, installed.ID)
+	must(t, err)
+	if after.Source != to+"@"+dg("b") || after.Catalog == nil || after.Catalog.UpdateImage != "" {
+		t.Fatalf("after the upgrade: source %q catalog %+v", after.Source, after.Catalog)
 	}
 }
 
@@ -200,7 +215,7 @@ func TestTailscaleLifecycleForcePreservesTailnetOnlyPanel(t *testing.T) {
 	if err := w.orch.StartUpdateTailscale(ctx, adminP()); !isConflict(err) {
 		t.Fatalf("async update during removal: %v", err)
 	}
-	if _, err := w.orch.UpdateTailscale(ctx, adminP()); !isConflict(err) {
+	if _, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, in.ID, ConnectorUpdateIn{Digest: dg("b"), SupportsLifecycle: true}); !isConflict(err) {
 		t.Fatalf("update during removal: %v", err)
 	}
 	w.orch.ts.holdJoin(in.ID)

@@ -212,8 +212,8 @@ func (o *Orchestrator) IsTailscaleInstall(ctx context.Context, id string) bool {
 	return err == nil && ok
 }
 
-// TailscaleInstallRef is the connector image "install Tailscale" uses, "" when none is set.
-func (o *Orchestrator) TailscaleInstallRef() string { return o.cfg.TailscaleImage }
+// TailscaleInstallRef is the connector image "install Tailscale" uses, "" when there is none.
+func (o *Orchestrator) TailscaleInstallRef() string { return o.tailscaleRef(context.Background()) }
 
 // TailscaleStatus is the connector screen's state, for a server admin. It
 // only reads: the Headscale warning is kept by the run loop.
@@ -226,7 +226,7 @@ func (o *Orchestrator) TailscaleStatus(ctx context.Context, by *Principal) (Tail
 		return TailscaleView{}, err
 	}
 	if !bound {
-		return TailscaleView{Installable: o.cfg.TailscaleImage != ""}, nil
+		return TailscaleView{Installable: o.tailscaleRef(ctx) != ""}, nil
 	}
 	v := TailscaleView{Installed: true, InstallID: b.InstallID, Connected: b.ConnectorID != "",
 		Removing: b.State == tsRemoving, CleanupError: b.CleanupError}
@@ -388,7 +388,7 @@ func (o *Orchestrator) InstallTailscale(ctx context.Context, by *Principal) (id 
 	if err := o.connAuth(by, nil); err != nil {
 		return "", false, err
 	}
-	ref := o.cfg.TailscaleImage
+	ref := o.tailscaleRef(ctx)
 	if ref == "" {
 		return "", false, errs.ErrNotFound
 	}
@@ -521,18 +521,6 @@ func ConnectorWarning(c Connector) string {
 	return "stackr forgets the account. Nothing changes at the provider."
 }
 
-// ResolveTailscaleImage turns the literal "tailscale" into the configured ref.
-// Anything else comes back as it was. A server without the image refuses the alias.
-func (o *Orchestrator) ResolveTailscaleImage(image string) (string, error) {
-	if strings.TrimSpace(image) != TailscaleAlias {
-		return image, nil
-	}
-	if o.cfg.TailscaleImage == "" {
-		return "", errs.Invalidf("image", "This server has no Tailscale connector image.")
-	}
-	return o.cfg.TailscaleImage, nil
-}
-
 // PanelTailscaleHint is the line at the panel over Tailscale switch.
 const PanelTailscaleHint = settings.PanelTailscaleHint
 
@@ -541,8 +529,9 @@ const PanelTailscaleHint = settings.PanelTailscaleHint
 const PanelHeldNote = "Tailnet DNS waits: stackr can't reach the panel over the tailnet yet."
 
 // TailscaleUpdateState is the connector's update as every screen draws it:
-// Available (the install runs another digest than the bundled ref), Updating
-// (one runs now, held by the server), and Err (why the last one failed).
+// Available (the built-in list has a newer version, or the dev override names
+// another digest), Updating (one runs now, held by the server), and Err (why
+// the last one failed).
 type TailscaleUpdateState struct {
 	Available, Updating bool
 	// Blocked: a join, removal or move runs, so an update is not offered now.
@@ -550,76 +539,78 @@ type TailscaleUpdateState struct {
 	Err     string
 }
 
-// TailscaleUpdateState reads the update state. A ref without a digest (a dev
-// tag) is never Available.
+// TailscaleUpdateState reads the update state.
 func (o *Orchestrator) TailscaleUpdateState(ctx context.Context) (TailscaleUpdateState, error) {
-	_, want, pinned := strings.Cut(o.cfg.TailscaleImage, "@")
+	st, _, _, err := o.tsUpdateState(ctx)
+	return st, err
+}
+
+// tsUpdateState is TailscaleUpdateState with the binding and the image an
+// update would move to.
+func (o *Orchestrator) tsUpdateState(ctx context.Context) (st TailscaleUpdateState, b tsBinding, image string, err error) {
 	b, bound, err := o.tsBindingOf(ctx)
-	if err != nil || !bound || !pinned {
-		return TailscaleUpdateState{}, err
+	if err != nil || !bound {
+		return st, b, "", err
 	}
 	in, err := o.extconn.Get(ctx, b.InstallID)
 	if err != nil {
-		return TailscaleUpdateState{}, err
+		return st, b, "", err
 	}
-	u := o.ts.updateOf(b.InstallID)
-	return TailscaleUpdateState{Available: in.Digest != want, Updating: o.ts.updating(b.InstallID), Blocked: b.State == tsRemoving || o.ts.updateBlock(b.InstallID) != "", Err: u.Err}, nil
+	version := ""
+	if m, err := o.parseStored(in); err == nil {
+		version = m.Version
+	}
+	if m := o.catalogMatch(ctx, in, version, true); m != nil {
+		image = m.UpdateImage
+	}
+	return TailscaleUpdateState{Available: image != "", Updating: o.ts.updating(b.InstallID), Blocked: b.State == tsRemoving || o.ts.updateBlock(b.InstallID) != "", Err: o.ts.updateOf(b.InstallID).Err}, b, image, nil
 }
 
-// TailscaleUpdate says an update can be started now: another digest, none running.
+// TailscaleUpdate says an update can be started now: one is on offer, none running.
 func (o *Orchestrator) TailscaleUpdate(ctx context.Context) (bool, error) {
 	st, err := o.TailscaleUpdateState(ctx)
 	return st.Available && !st.Updating && !st.Blocked, err
 }
 
-// updateRefusal is why startUpdate said no: another job, else an update already running.
-func (o *Orchestrator) updateRefusal(id string) error {
-	if why := o.ts.updateBlock(id); why != "" {
+// startTSUpdate marks the bound install updating, so any screen that draws
+// meanwhile shows it. It refuses a removal, a join, a move and a second update.
+func (o *Orchestrator) startTSUpdate(b tsBinding) error {
+	if b.State == tsRemoving {
+		return errs.Conflictf("Tailscale is being removed.")
+	}
+	// an ended update holds the row until the new device reports: a second
+	// one must not take the mark over
+	if !o.ts.updating(b.InstallID) && o.ts.startUpdate(b.InstallID) {
+		return nil
+	}
+	if why := o.ts.updateBlock(b.InstallID); why != "" {
 		return errs.Conflictf("%s", why)
 	}
 	return errs.Conflictf("Tailscale is already updating.")
 }
 
-// UpdateTailscale moves the bound install to the bundled ref with no review,
-// the way the pick installs it: every permission the new manifest asks for is
-// approved. The install is marked updating for the whole move, so any screen
-// that draws meanwhile shows it.
-func (o *Orchestrator) UpdateTailscale(ctx context.Context, by *Principal) (ConnectorInstallView, error) {
-	if err := o.connAuth(by, nil); err != nil {
-		return ConnectorInstallView{}, err
+// endTSUpdate ends the mark: a failure keeps its words, a success keeps the job
+// on the row until the new device reports.
+func (o *Orchestrator) endTSUpdate(id string, err error) {
+	if _, form := errs.IsInvalid(err); form { // the caller's mistake, not the update's
+		o.ts.endUpdate(id, "")
+		return
 	}
-	st, err := o.TailscaleUpdateState(ctx)
 	if err != nil {
-		return ConnectorInstallView{}, err
+		o.ts.endUpdate(id, tsWhy(err, "The update failed. Check the server log."))
+		return
 	}
-	if st.Updating {
-		return ConnectorInstallView{}, errs.Conflictf("Tailscale is already updating.")
-	}
-	if !st.Available {
-		return ConnectorInstallView{}, errs.Conflictf("Tailscale is up to date.")
-	}
-	b, _, err := o.tsBindingOf(ctx)
-	if err != nil {
-		return ConnectorInstallView{}, err
-	}
-	if b.State == tsRemoving {
-		return ConnectorInstallView{}, errs.Conflictf("Tailscale is being removed.")
-	}
-	if !o.ts.startUpdate(b.InstallID) {
-		return ConnectorInstallView{}, o.updateRefusal(b.InstallID)
-	}
-	return o.runUpdate(ctx, by, b.InstallID)
+	o.ts.endUpdateWell(id)
 }
 
-// StartUpdateTailscale is UpdateTailscale for a screen: the update is marked
-// running before this returns and goes on in the background, whatever the client
-// does. The row shows Updating from the first answer, and the job holds it
-// until the new device reports.
+// StartUpdateTailscale moves the bound install to the version on offer with no
+// review, the way the pick installs it. The update is marked running before
+// this returns and goes on in the background, whatever the client does.
 func (o *Orchestrator) StartUpdateTailscale(ctx context.Context, by *Principal) error {
 	if err := o.connAuth(by, nil); err != nil {
 		return err
 	}
-	st, err := o.TailscaleUpdateState(ctx)
+	st, b, image, err := o.tsUpdateState(ctx)
 	if err != nil {
 		return err
 	}
@@ -629,47 +620,28 @@ func (o *Orchestrator) StartUpdateTailscale(ctx context.Context, by *Principal) 
 	if !st.Available {
 		return errs.Conflictf("Tailscale is up to date.")
 	}
-	b, _, err := o.tsBindingOf(ctx)
-	if err != nil {
+	if err := o.startTSUpdate(b); err != nil {
 		return err
 	}
-	if b.State == tsRemoving {
-		return errs.Conflictf("Tailscale is being removed.")
-	}
-	if !o.ts.startUpdate(b.InstallID) {
-		return o.updateRefusal(b.InstallID)
-	}
 	ctx = context.WithoutCancel(ctx)
-	go func() { _, _ = o.runUpdate(ctx, by, b.InstallID) }()
+	go func() { o.endTSUpdate(b.InstallID, o.updateTailscaleTo(ctx, by, b.InstallID, image)) }()
 	return nil
 }
 
-// runUpdate runs the started update to its end: a failure keeps its words, a
-// success keeps the job on the row until the new device reports.
-func (o *Orchestrator) runUpdate(ctx context.Context, by *Principal, installID string) (ConnectorInstallView, error) {
-	v, err := o.updateTailscaleTo(ctx, by, installID)
-	if err != nil {
-		o.ts.endUpdate(installID, tsWhy(err, "The update failed. Check the server log."))
-	} else {
-		o.ts.endUpdateWell(installID)
-	}
-	return v, err
-}
-
-func (o *Orchestrator) updateTailscaleTo(ctx context.Context, by *Principal, installID string) (ConnectorInstallView, error) {
-	ref := o.cfg.TailscaleImage
+func (o *Orchestrator) updateTailscaleTo(ctx context.Context, by *Principal, installID, ref string) error {
 	pl, err := o.PlanConnectorUpdate(ctx, by, nil, installID, ConnectorPlanIn{Image: ref, SupportsLifecycle: true})
 	if err != nil {
-		return ConnectorInstallView{}, err
+		return err
 	}
 	req := ConnectorUpdateIn{Image: pl.Image, Digest: pl.Digest, Source: ref, SupportsLifecycle: true, SettingsRevision: pl.SettingsRevision}
 	if pl.Change != nil && len(pl.Change.PermissionsAdded) != 0 {
-		return ConnectorInstallView{}, errs.Conflictf("Review this update in the connector installation settings to approve its new permissions.")
+		return errs.Conflictf("Review this update in the connector installation settings to approve its new permissions.")
 	}
 	for _, x := range pl.Permissions {
 		req.Approved = append(req.Approved, x.Name)
 	}
-	return o.UpdateConnectorInstall(ctx, by, nil, installID, req)
+	_, err = o.updateConnectorInstall(ctx, by, nil, installID, req)
+	return err
 }
 
 // TailscaleModalView is what the Tailscale connection's dialog shows; it is

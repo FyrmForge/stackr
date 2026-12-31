@@ -711,6 +711,7 @@ func (o *Orchestrator) watchNodeClients() {
 			o.detach(ctx, o.sweepPendingJoins)
 			o.detach(ctx, o.sweepPGUpgrades)
 			o.detach(ctx, o.sweepArchiveEpochs)
+			o.detach(ctx, o.refreshDailyCatalogs(catalogDailyAge))
 		case <-conn.C:
 			o.detach(ctx, func(ctx context.Context) {
 				ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/authz"
+	"github.com/FyrmForge/stackr/internal/service/internal/catalog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -93,15 +94,30 @@ func TestTailscaleStatusUnbound(t *testing.T) {
 	w := newConnWorld(t)
 	v, err := w.orch.TailscaleStatus(context.Background(), adminP())
 	must(t, err)
-	if v.Installed || v.Installable {
+	if v.Installed || !v.Installable {
 		t.Fatalf("view = %+v", v)
 	}
-	if _, err := w.orch.ResolveTailscaleImage("tailscale"); err == nil {
-		t.Fatal("alias without an image")
+	// no override: the built-in list is where the image comes from
+	_, err = w.orch.EnableCatalogList(context.Background(), adminP(), "default", false)
+	must(t, err)
+	if v, err = w.orch.TailscaleStatus(context.Background(), adminP()); err != nil || v.Installable {
+		t.Fatalf("built-in list off: %+v %v", v, err)
 	}
-	if got, _ := w.orch.ResolveTailscaleImage("x/y@sha256:1"); got != "x/y@sha256:1" {
+	if _, err := w.orch.catalogImage(context.Background(), "tailscale", ""); !isInvalidOn(err, "image") {
+		t.Fatalf("alias without an image: %v", err)
+	}
+	if got, _ := w.orch.catalogImage(context.Background(), "x/y@sha256:1", ""); got != "x/y@sha256:1" {
 		t.Fatalf("plain ref changed: %s", got)
 	}
+}
+
+// updateTS is the reviewed update of the bound install to the bundled ref.
+func updateTS(w *tsWorld) error {
+	ref := w.orch.cfg.TailscaleImage
+	_, err := w.orch.UpdateConnectorInstall(context.Background(), adminP(), nil, w.in.ID, ConnectorUpdateIn{
+		Image: ref, Digest: catalog.Digest(ref), Approved: []string{"addresses.read"}, SupportsLifecycle: true,
+	})
+	return err
 }
 
 func TestTailscaleRowSub(t *testing.T) {
@@ -145,7 +161,7 @@ func tsImage(ref string) Option {
 }
 
 // An update is offered only while an install exists and runs another digest
-// than the bundled ref; the update then moves it with no review.
+// than the bundled ref; the update then moves it through the ordinary reviewed update.
 func TestTailscaleUpdateAvailable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -160,7 +176,7 @@ func TestTailscaleUpdateAvailable(t *testing.T) {
 	if up, err := w.orch.TailscaleUpdate(ctx); err != nil || up {
 		t.Fatalf("same digest: %v %v", up, err)
 	}
-	if _, err := w.orch.UpdateTailscale(ctx, adminP()); err == nil {
+	if err := updateTS(w); err == nil {
 		t.Fatal("update with nothing to update")
 	}
 
@@ -170,7 +186,7 @@ func TestTailscaleUpdateAvailable(t *testing.T) {
 	if up, err := w.orch.TailscaleUpdate(ctx); err != nil || !up {
 		t.Fatalf("other digest: %v %v", up, err)
 	}
-	if _, err := w.orch.UpdateTailscale(ctx, adminP()); err != nil {
+	if err := updateTS(w); err != nil {
 		t.Fatal(err)
 	}
 	if up, err := w.orch.TailscaleUpdate(ctx); err != nil || up {
@@ -229,7 +245,7 @@ func TestTailscaleUpdateStateHeld(t *testing.T) {
 	if up, _ := w.orch.TailscaleUpdate(ctx); up {
 		t.Fatal("offered while running")
 	}
-	if _, err := w.orch.UpdateTailscale(ctx, adminP()); err == nil {
+	if err := updateTS(w); !isConflict(err) {
 		t.Fatal("second update accepted")
 	}
 	w.orch.ts.endUpdate(id, "boom")

@@ -45,6 +45,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/upgrade"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/canvas"
+	lcatalog "github.com/FyrmForge/stackr/internal/service/internal/leaf/catalog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
@@ -144,9 +145,13 @@ type Config struct {
 	PanelUpstream string // the panel's dial address for its own route; "" = stackr:8080
 	ProxyAdmin    string // Caddy's admin API as the panel reaches it; "" = http://stackr-proxy:2019
 
-	// TailscaleImage is the digest-pinned connector ref "install Tailscale"
-	// uses; "" hides the install.
+	// TailscaleImage overrides the image "install Tailscale" uses (dev
+	// only); "" takes it from the built-in connector list.
 	TailscaleImage string
+
+	// CatalogURL is the built-in connector list's address; "" is never read,
+	// and the copy built in serves.
+	CatalogURL string
 
 	// TailscaleAPI is the Tailscale API the panel's own calls go to (the
 	// panel pause); "" is Tailscale's. Set from dev.env only, never from the UI.
@@ -386,6 +391,8 @@ type Orchestrator struct {
 	regs       *registry.Leaf
 	conns      *connector.Leaf
 	extconn    *extconn.Leaf
+	catalogs   *lcatalog.Leaf
+	cat        catalogState
 	extapi     *connAPI
 	extapiOnce sync.Once
 
@@ -900,6 +907,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	})
 	orch.connectorLifecycle = build("leaf/connectorlifecycle",
 		func() *connectorlifecycle.Leaf { return connectorlifecycle.New(st.ConnectorLifecycleRuns) })
+	orch.catalogs = build("leaf/catalog", func() *lcatalog.Leaf { return lcatalog.New(st.CatalogLists) })
 	orch.registerInstalledKinds(context.Background())
 	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(connectorDNSWrites{st.DNSDomains, st.Tx}, st.DNSRecords) })
@@ -1375,6 +1383,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.startDNSSocket()
 	orch.startConnectorAPI()
 	orch.detach(context.Background(), orch.dailyChores)
+	orch.detach(context.Background(), orch.refreshDailyCatalogs(0)) // every list once at boot
 	if err := orch.sched.Boot(ctx); err != nil {
 		// A bad schedule row is reported, never fatal: the rest still run.
 		slog.Warn("scheduler: entries skipped", "err", err)

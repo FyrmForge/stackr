@@ -22,3 +22,6 @@ func TailscaleRef(version string) string {
 	}
 	return TailscaleImage(version) + "@" + TailscaleDigest
 }
+
+// CatalogURL is where the built-in connector list is read from.
+const CatalogURL = "https://raw.githubusercontent.com/FyrmForge/stackr-connectors/main/catalog.yml"

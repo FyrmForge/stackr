@@ -21,7 +21,7 @@ func TestDevSettings(t *testing.T) {
 	if got := os.Getenv("SSL_CERT_DIR"); got != "" {
 		t.Fatalf("missing file set SSL_CERT_DIR=%q", got)
 	}
-	body := "# comment\n\nACME_CA=https://ca/dir\nACME_CA_ROOT=root.pem\nNAMECHEAP_API = http://nc/xml.response\nBOGUS=1\nNAMECHEAP_API=\nGITHUB_URL=https://gh:8443\nGITHUB_CA=/ca/gh.pem\nEXTRA_CA_DIR=/x/ca\nTAILSCALE_IMAGE=reg/ts@sha256:abc\nTAILSCALE_API=http://ts:8082\n"
+	body := "# comment\n\nACME_CA=https://ca/dir\nACME_CA_ROOT=root.pem\nNAMECHEAP_API = http://nc/xml.response\nBOGUS=1\nNAMECHEAP_API=\nGITHUB_URL=https://gh:8443\nGITHUB_CA=/ca/gh.pem\nEXTRA_CA_DIR=/x/ca\nTAILSCALE_IMAGE=reg/ts@sha256:abc\nTAILSCALE_API=http://ts:8082\nCATALOG_URL=https://lists/c.yml\n"
 	if err := os.WriteFile(filepath.Join(dir, "dev.env"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +29,9 @@ func TestDevSettings(t *testing.T) {
 	if cfg.ACMECA != "https://ca/dir" || cfg.ACMECARoot != "/run/stackr-admin/root.pem" || cfg.KindOptions["namecheap"]["api"] != "http://nc/xml.response" ||
 		cfg.KindOptions["github"]["url"] != "https://gh:8443" || cfg.KindOptions["github"]["ca"] != "/ca/gh.pem" {
 		t.Errorf("got %+v", cfg)
+	}
+	if cfg.CatalogURL != "https://lists/c.yml" {
+		t.Errorf("CatalogURL = %q", cfg.CatalogURL)
 	}
 	if cfg.TailscaleAPI != "http://ts:8082" {
 		t.Errorf("TailscaleAPI = %q", cfg.TailscaleAPI)

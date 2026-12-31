@@ -81,8 +81,16 @@ func TestAdminTailscaleIsPickedNotInstalledByButton(t *testing.T) {
 		t.Error("picker shown to a non-admin")
 	}
 
-	// no image set: no entry
+	// no image set and the built-in list off: no entry
 	s2 := webtest.New(t)
+	l, err := s2.Store.CatalogLists.Get(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Enabled = false
+	if err := s2.Store.CatalogLists.Update(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
 	root := s2.Session(t, s2.User(t, "root@y.test", true))
 	body := s2.As(t, root, "GET", "/-/admin/connectors/new", nil).Body.String()
 	tsLacks(t, body, `/connectors/tailscale"`)

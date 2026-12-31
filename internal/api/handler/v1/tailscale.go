@@ -48,10 +48,6 @@ func (h *H) UninstallTailscale() Endpoint {
 // where the image "tailscale" means the one this server was built with.
 func (h *H) ServerPlanConnectorInstall() Endpoint {
 	return JSON(200, func(c *echo.Context, in service.ConnectorPlanIn) (service.ConnectorPlan, error) {
-		var err error
-		if in.Image, err = h.Orch.ResolveTailscaleImage(in.Image); err != nil {
-			return service.ConnectorPlan{}, err
-		}
 		in.SupportsLifecycle = true
 		return h.Orch.PlanConnectorInstall(rc(c), middleware.Principal(c), in)
 	}).Describe("Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.")
@@ -60,10 +56,6 @@ func (h *H) ServerPlanConnectorInstall() Endpoint {
 // ServerInstallConnector is InstallConnector at the server level, with the same "tailscale" image.
 func (h *H) ServerInstallConnector() Endpoint {
 	return JSON(201, func(c *echo.Context, in service.ConnectorInstallIn) (service.ConnectorInstallView, error) {
-		var err error
-		if in.Image, err = h.Orch.ResolveTailscaleImage(in.Image); err != nil {
-			return service.ConnectorInstallView{}, err
-		}
 		in.SupportsLifecycle = true
 		return h.Orch.InstallConnector(rc(c), middleware.Principal(c), in)
 	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector.")

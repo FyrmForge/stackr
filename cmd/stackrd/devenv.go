@@ -81,8 +81,10 @@ func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 				continue
 			}
 			cfg.AddressEvery = d
-		case "TAILSCALE_IMAGE": // the same as STACKR_TAILSCALE_IMAGE; a dev build has no released ref
+		case "TAILSCALE_IMAGE": // the same as STACKR_TAILSCALE_IMAGE: overrides the connector list
 			cfg.TailscaleImage = v
+		case "CATALOG_URL": // the built-in connector list's address
+			cfg.CatalogURL = v
 		case "TAILSCALE_API": // the Tailscale API the panel's own split DNS calls use
 			cfg.TailscaleAPI = v
 		case "ACME_CA":

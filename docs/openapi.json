@@ -1232,6 +1232,26 @@
         ],
         "type": "object"
       },
+      "CatalogMatch": {
+        "properties": {
+          "list": {
+            "type": "string"
+          },
+          "update": {
+            "type": "string"
+          },
+          "update_image": {
+            "type": "string"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "list"
+        ],
+        "type": "object"
+      },
       "Change": {
         "properties": {
           "details": {
@@ -1821,6 +1841,9 @@
           "image": {
             "type": "string"
           },
+          "list": {
+            "type": "string"
+          },
           "memory_mb": {
             "type": "integer"
           },
@@ -1846,6 +1869,16 @@
       },
       "ConnectorInstallView": {
         "properties": {
+          "catalog": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CatalogMatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "connections": {
             "type": "integer"
           },
@@ -2436,6 +2469,9 @@
       "ConnectorPlanIn": {
         "properties": {
           "image": {
+            "type": "string"
+          },
+          "list": {
             "type": "string"
           },
           "password": {

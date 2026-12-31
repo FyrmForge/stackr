@@ -251,6 +251,8 @@ type ConnectorInstallView struct {
 	ManifestOK bool                    `json:"manifest_ok"`
 	CreatedAt  time.Time               `json:"created_at"`
 	Lifecycle  *ConnectorLifecycleView `json:"lifecycle,omitempty"`
+	// Catalog is what a connector list says about it, nil when none names it.
+	Catalog *CatalogMatch `json:"catalog,omitempty"`
 	// LastLifecycle is available while the connector has no active run.
 	LastLifecycle *ConnectorLifecycleOutcome `json:"last_lifecycle,omitempty"`
 }
@@ -264,6 +266,8 @@ type ConnectorPlanIn struct {
 	Image             string  `json:"image"`
 	User              string  `json:"user,omitempty"`
 	Password          string  `json:"password,omitempty"`
+	// List (id or name) narrows a bare word image to one connector list.
+	List string `json:"list,omitempty"`
 }
 
 // ConnectorInstallIn is an install: the image reference, the digest the
@@ -281,6 +285,8 @@ type ConnectorInstallIn struct {
 	Approved          []string `json:"approved"`
 	User              string   `json:"user,omitempty"`
 	Password          string   `json:"password,omitempty"`
+	// List (id or name) narrows a bare word image to one connector list.
+	List string `json:"list,omitempty"`
 }
 
 // ConnectorUpdateIn is an update: the new reference, the digest reviewed and
@@ -679,7 +685,11 @@ func (o *Orchestrator) PlanConnectorInstall(ctx context.Context, by *Principal, 
 	if err := o.orgExists(ctx, in.OrgID); err != nil {
 		return ConnectorPlan{}, err
 	}
-	p, _, err := o.planConnectorImage(ctx, in.OrgID, "", in.Image, "", in.User, in.Password, in.SupportsLifecycle)
+	image, err := o.catalogImage(ctx, in.Image, in.List)
+	if err != nil {
+		return ConnectorPlan{}, err
+	}
+	p, _, err := o.planConnectorImage(ctx, in.OrgID, "", image, "", in.User, in.Password, in.SupportsLifecycle)
 	if err != nil {
 		return p, err
 	}
@@ -938,6 +948,11 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	defer o.xinst.keep(in.Digest)()
+	image, err := o.catalogImage(ctx, in.Image, in.List)
+	if err != nil {
+		return ConnectorInstallView{}, err
+	}
+	in.Image = image // a list's image is what is kept as the source
 	row, m, n, err := o.prepareConnectorInstall(ctx, by, in)
 	if err != nil {
 		return ConnectorInstallView{}, err
@@ -1156,7 +1171,30 @@ func (o *Orchestrator) PlanConnectorUpdate(ctx context.Context, by *Principal, o
 // UpdateConnectorInstall checks the reviewed target before replacing the
 // current runtime. A lifecycle upgrade queues the transition from the reviewed
 // settings revision. A legacy update waits for the target to become healthy.
+// The bound Tailscale install is marked updating for the whole move, and is
+// refused while it is joining, moving or being removed.
 func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal, org *string, id string, req ConnectorUpdateIn) (ConnectorInstallView, error) {
+	if _, err := o.installAuth(ctx, by, org, id); err != nil {
+		return ConnectorInstallView{}, err
+	}
+	b, bound, err := o.tsBoundTo(ctx, id)
+	if err != nil {
+		return ConnectorInstallView{}, err
+	}
+	if !bound || req.Digest == "" {
+		return o.updateConnectorInstall(ctx, by, org, id, req)
+	}
+	if err := o.startTSUpdate(b); err != nil {
+		return ConnectorInstallView{}, err
+	}
+	v, err := o.updateConnectorInstall(ctx, by, org, id, req)
+	o.endTSUpdate(id, err)
+	return v, err
+}
+
+// updateConnectorInstall is UpdateConnectorInstall under the caller's update
+// mark.
+func (o *Orchestrator) updateConnectorInstall(ctx context.Context, by *Principal, org *string, id string, req ConnectorUpdateIn) (ConnectorInstallView, error) {
 	in, err := o.installAuth(ctx, by, org, id)
 	if err != nil {
 		return ConnectorInstallView{}, err
@@ -1658,17 +1696,19 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 		MemoryMB: in.MemoryMB, CPU: in.CPULimit, Port: in.Port, CreatedAt: in.CreatedAt,
 		Jobs: []ConnectorJob{}, Permissions: []ConnectorPermission{}, Hosts: []ConnectorHost{}, Problems: []ConnectorProblem{},
 	}
+	b, bound, _ := o.tsBoundTo(ctx, in.ID)
 	if m, err := o.parseStored(in); err == nil {
 		v.ManifestOK, v.Hint, v.Version, v.LimitsNote = true, m.Hint, m.Version, m.Run.LimitsNote
 		v.Contract = m.Contract
 		v.Jobs, v.Hosts, v.StackrProxy = jobsOf(m), hostsOf(m), hasStackrProxy(m)
 		// in Headscale mode the connector reaches the person's Headscale
-		if b, bound, _ := o.tsBoundTo(ctx, in.ID); bound {
+		if bound {
 			if h := o.tsControlHost(ctx, b); h != "" {
 				v.Hosts = append(v.Hosts, ConnectorHost{Host: h, Reason: "To join and talk to your Headscale."})
 			}
 		}
 	}
+	v.Catalog = o.catalogMatch(ctx, in, v.Version, bound)
 	if gs, err := o.extconn.Grants(ctx, in.ID); err == nil {
 		for _, g := range gs {
 			if g.Permission == connectorRemovalAccountApproval {

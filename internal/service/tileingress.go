@@ -407,6 +407,10 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 	hi := domain.HostIngresses(all)
 	m := ingressMemo{}
 	tsOn := o.TailscaleConnected(ctx)
+	tsImage := ""
+	if !tsOn {
+		tsImage = o.tailscaleRef(ctx)
+	}
 	out := make(map[string]TileIngressView, len(ds))
 	for _, d := range ds {
 		v := TileIngressView{Set: hi[d.Host], Picked: tileingress.Direct, Label: "Direct"}
@@ -443,7 +447,7 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 				for _, i := range all {
 					v.Choices = append(v.Choices, TileIngressChoice{Name: i.Name, Label: i.Label, Hint: i.Hint, Disabled: i.Name == tailscaleIngress && !tsOn})
 				}
-				if !tsOn && o.cfg.TailscaleImage != "" && !slices.ContainsFunc(v.Choices, func(c TileIngressChoice) bool { return c.Name == tailscaleIngress }) {
+				if !tsOn && tsImage != "" && !slices.ContainsFunc(v.Choices, func(c TileIngressChoice) bool { return c.Name == tailscaleIngress }) {
 					v.Choices = append(v.Choices, TileIngressChoice{Name: tailscaleIngress, Label: tsSynthetic.Label, Disabled: true})
 				}
 			}
