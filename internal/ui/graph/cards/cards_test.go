@@ -319,22 +319,29 @@ func TestFooterHeldYieldsChips(t *testing.T) {
 	}
 }
 
-// The CSS places eight sub-tiles; a ninth would cover the deck. Past eight
-// the last place counts the rest and opens the card's volumes.
+// Three strips at most. Past that the last one counts the rest by kind and
+// opens the card's volumes.
 func TestSubsPastTheDeck(t *testing.T) {
 	v := CardView{ID: "t1", Kind: "service", Drawer: "/o/-/tiles/app?tab=status", Tab: "status"}
-	for i := range 9 {
-		v.Subs = append(v.Subs, SubView{ID: "v" + itoa(i), Kind: "volume", Label: "vol" + itoa(i)})
-		out := render(t, Subs(v))
-		if n := strings.Count(out, "<graph-node"); n != min(i+1, 8) {
-			t.Errorf("%d subs draw %d sub-tiles", i+1, n)
-		}
-		if got := strings.Contains(out, " more"); got != (i == 8) {
-			t.Errorf("%d subs: more = %v", i+1, got)
-		}
+	add := func(kind, name string) {
+		v.Subs = append(v.Subs, SubView{ID: name, Kind: kind, Label: name})
 	}
+	add("share", "s0")
+	add("share", "s1")
+	add("share", "s2")
 	out := render(t, Subs(v))
-	for _, w := range []string{"+2 more", `/o/-/tiles/app?tab=settings&amp;open=storage`, `?drawer=t1&amp;tab=settings&amp;open=storage`} {
+	if n := strings.Count(out, "<graph-node"); n != 3 || strings.Contains(out, "t1:more") {
+		t.Errorf("3 subs draw %d sub-tiles\n%s", n, out)
+	}
+	add("volume", "v0")
+	add("share", "s3")
+	add("volume", "v1")
+	add("replica", "r0")
+	out = render(t, Subs(v))
+	if n := strings.Count(out, "<graph-node"); n != 4 {
+		t.Errorf("6 mounts and a replica draw %d sub-tiles", n)
+	}
+	for _, w := range []string{`node-id="s0"`, `node-id="s1"`, "+2 NAS mounts · +2 volumes", `node-id="r0"`, `/o/-/tiles/app?tab=settings&amp;open=storage`, `?drawer=t1&amp;tab=settings&amp;open=storage`} {
 		if !strings.Contains(out, w) {
 			t.Errorf("lacks %q\n%s", w, out)
 		}

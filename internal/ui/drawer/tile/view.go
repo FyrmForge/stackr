@@ -954,6 +954,18 @@ func newName(m MountRow) string {
 	return ""
 }
 
+// mountText is a saved mount at rest: "media / Movies → /source/Movies".
+func mountText(m MountRow) string {
+	from := m.Src
+	switch {
+	case m.Kind == "host", m.Kind == "new":
+		from = m.Sub
+	case m.Kind == "share" && m.Sub != "":
+		from += " / " + m.Sub
+	}
+	return cmp.Or(from, "No source") + " → " + m.Path
+}
+
 // mountErr is the refusal on a row: the blank one stays clean.
 func mountErr(ctx context.Context, m MountRow) string { return lineErr(ctx, m.Line) }
 

@@ -500,7 +500,7 @@ func TestCanvasSliceGhost(t *testing.T) {
 	t.Parallel()
 	w := seedWorld(t)
 	ctx := context.Background()
-	if _, err := w.e.Orch.SetOperatedAllow(ctx, w.pg, []string{"acme:shop:*"}); err != nil {
+	if _, err := w.e.Orch.SetOperatedAllow(ctx, w.pg, []string{"acme:shop:*", "acme:other:*"}); err != nil {
 		t.Fatal(err)
 	}
 	var ids []string
@@ -522,15 +522,41 @@ func TestCanvasSliceGhost(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns := nodes(v)
-	if g := ns[w.pg]; g.Kind != "ref" || g.Name != "shop/dev · pg" {
-		t.Errorf("ghost = %+v, want the ref card shop/dev · pg", g)
+	if g := ns[w.pg]; g.Kind != "ref" || g.Name != "dev:pg" {
+		t.Errorf("ghost = %+v, want the ref card dev:pg", g)
 	}
-	if ns[ids[0]].Detail != "database on pg" || ns[ids[1]].Detail != "unresolved" {
+	if ns[ids[0]].Detail != "database on dev:pg" || ns[ids[1]].Detail != "unresolved" {
 		t.Errorf("slices = %q, %q", ns[ids[0]].Detail, ns[ids[1]].Detail)
 	}
 	got := strings.Join(edges(v), "|")
 	if !strings.Contains(got, "shared "+ids[0]+" "+w.pg) || strings.Contains(got, "shared "+ids[1]) {
 		t.Errorf("edges = %s, want one shared edge, s0 to the ghost", got)
+	}
+
+	// from another stack the path is whole
+	other, err := w.e.Orch.CreateStack(ctx, w.acme, "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	en, err := w.e.Orch.CreateEnv(ctx, other.ID, "dev", service.EnvSpec{Type: "static", FromKind: "branch", FromBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := "shop:dev:pg"
+	sl := tileRow(other.ID, en.ID, "s2", "slice", func(t *store.Tile) {
+		t.ImageRef = ""
+		t.ProvisionFrom = &from
+	})
+	if err := w.e.Store.Tiles.Create(ctx, sl); err != nil {
+		t.Fatal(err)
+	}
+	v, err = w.e.Orch.Canvas(ctx, service.CanvasScope{Kind: service.CanvasEnv, ID: en.ID}, service.ShowAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns = nodes(v)
+	if ns[sl.ID].Detail != "database on shop:dev:pg" || ns[w.pg].Name != "shop:dev:pg" {
+		t.Errorf("other stack = %q, ghost %q", ns[sl.ID].Detail, ns[w.pg].Name)
 	}
 }
 

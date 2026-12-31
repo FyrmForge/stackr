@@ -57,6 +57,16 @@ func TestSigSeesCardFacts(t *testing.T) {
 	}
 }
 
+// A share strip opens the org drawer on its Shares row.
+func TestShareStripOpensShares(t *testing.T) {
+	n := ui.Node{ID: "s1", Kind: "service", Name: "web"}
+	envCard(&n, service.GraphNode{ID: "s1", Kind: "service", Name: "web", Slug: "web",
+		Subs: []service.GraphSub{{ID: "s1:share:nas:/m", Kind: "share", Name: "nas", Detail: "/m"}}}, "/acme/shop/dev", service.HostGrant{})
+	if got, want := n.Subs[0].Drawer, "/acme/-/drawer?tab=storage&open=shares"; got != want {
+		t.Errorf("share strip drawer = %q, want %q", got, want)
+	}
+}
+
 // A card's access chip never names the image-and-command line: a tile whose
 // only access is a share mount has none, a privileged one still does.
 func TestCardAccessChipSkipsSource(t *testing.T) {

@@ -103,7 +103,7 @@ type FooterView struct {
 // its own drawer.
 type SubView struct {
 	ID     string
-	Kind   string // volume | replica
+	Kind   string // volume | share | replica
 	Label  string
 	Detail string // mount path, engine
 	Status string // replica state: the dot
@@ -113,25 +113,30 @@ type SubView struct {
 	NoBackup bool // a volume with no schedule
 }
 
-// maxDeck is how many places the CSS deals sub-tiles to (ui/css/input.css,
-// "Sub-tiles are the deck under a card").
-const maxDeck = 8
+// maxDeck is how many sub-tiles a card deals under it; the CSS has places to
+// spare (ui/css/input.css, "Sub-tiles are the deck under a card").
+const maxDeck = 3
 
-// moreSuffix marks the "+N more" sub-tile's node id after its card's own.
+// moreSuffix marks the summary sub-tile's node id after its card's own.
 const moreSuffix = ":more"
 
-// dealt is the sub-tiles v draws: all that fit, else the last place says how
-// many more there are and opens the card's own drawer, on its mounts where
-// the kind lists them.
+// dealt is the sub-tiles v draws: its mounts, all that fit, else the last
+// place counts the rest by kind and opens the card's own drawer, on its
+// mounts where the kind lists them. Replicas come after and are all drawn:
+// each is a live status dot.
+// ponytail: mounts plus replicas past the CSS's eight places overlap; cap replicas when a tile runs six.
 func dealt(v CardView) []SubView {
-	if len(v.Subs) <= maxDeck {
+	n := slices.IndexFunc(v.Subs, func(s SubView) bool { return s.Kind == "replica" })
+	if n < 0 {
+		n = len(v.Subs)
+	}
+	if n <= maxDeck {
 		return v.Subs
 	}
-	shown := v.Subs[:maxDeck-1]
 	more := SubView{
 		ID:     v.ID + moreSuffix,
 		Kind:   "volume",
-		Label:  "+" + itoa(len(v.Subs)-len(shown)) + " more",
+		Label:  hidden(v.Subs[maxDeck-1 : n]),
 		Drawer: v.Drawer,
 		Tab:    v.Tab,
 	}
@@ -139,7 +144,29 @@ func dealt(v CardView) []SubView {
 		more.Tab = "settings&open=storage"
 		more.Drawer = url + "?tab=" + more.Tab
 	}
-	return append(slices.Clone(shown), more)
+	return append(append(slices.Clone(v.Subs[:maxDeck-1]), more), v.Subs[n:]...)
+}
+
+// hidden counts the sub-tiles past the deck: "+4 NAS mounts · +3 volumes".
+func hidden(subs []SubView) string {
+	var parts []string
+	for _, k := range [][2]string{{"share", "NAS mount"}, {"volume", "volume"}} {
+		n := 0
+		for _, s := range subs {
+			if s.Kind == k[0] {
+				n++
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		p := "+" + itoa(n) + " " + k[1]
+		if n > 1 {
+			p += "s"
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // Lane is one traffic direction at the last sample (the Traffic verb's

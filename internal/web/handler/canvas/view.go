@@ -177,7 +177,8 @@ func content(k string) func(ui.Node) bool {
 }
 
 // envDrawer is where an env card's (or sub-tile's) drawer lives and the tab
-// it opens on; "" = none (ghost refs, the internet, an undeclared volume).
+// it opens on; "" = none (ghost refs, an undeclared volume). A share strip
+// opens the org drawer on its Shares row.
 func envDrawer(base, kind, id, slug string) (url, tab string) {
 	switch kind {
 	case "service", "image", "cron", "function":
@@ -191,6 +192,9 @@ func envDrawer(base, kind, id, slug string) (url, tab string) {
 			return "", ""
 		}
 		return base + "/-/volumes/" + id, "backups"
+	case "share":
+		org, _, _ := strings.Cut(strings.TrimPrefix(base, "/"), "/")
+		return "/" + org + "/-/drawer", "storage&open=shares"
 	case "proxy":
 		return base + "/-/proxy", "routes"
 	case "internet":

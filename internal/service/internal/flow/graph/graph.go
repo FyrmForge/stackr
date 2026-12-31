@@ -1393,18 +1393,26 @@ func (f *Flow) sliceCard(ctx context.Context, v *View, i int, s store.Tile) erro
 	if f.Noun != nil {
 		noun = f.Noun(m.Engine)
 	}
-	n.Detail = noun + " on " + it.Name
-	to := it.ID
+	// the instance's slugs, only as far as they differ from the slice's own
+	path := it.Slug
 	if it.EnvironmentID != s.EnvironmentID {
 		e, err := f.Envs.Get(ctx, it.EnvironmentID)
 		if err != nil {
 			return err
 		}
+		path = e.Slug + ":" + path
+	}
+	if it.StackID != s.StackID {
 		st, err := f.Stacks.Get(ctx, it.StackID)
 		if err != nil {
 			return err
 		}
-		to = ghost(v, it.ID, st.Slug+"/"+e.Slug+" · "+it.Name, m.Engine)
+		path = st.Slug + ":" + path
+	}
+	n.Detail = noun + " on " + path
+	to := it.ID
+	if it.EnvironmentID != s.EnvironmentID {
+		to = ghost(v, it.ID, path, m.Engine)
 		n = &v.Nodes[i] // ghost may have grown v.Nodes
 	}
 	v.Edges = append(v.Edges, Edge{EdgeShared, n.ID, to})

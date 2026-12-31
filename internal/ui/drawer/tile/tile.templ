@@ -991,7 +991,7 @@ templ mounts(v View, s SettingsView) {
 				@c.FieldMarks(s.Changed("volumes"), "")
 			</legend>
 			for i, m := range s.Mounts.Rows {
-				@mountRow(v, s, m, strconv.Itoa(i+1))
+				@savedMount(v, s, m, strconv.Itoa(i+1))
 			}
 			if !v.ReadOnly {
 				@addMount(v, s, 1)
@@ -1006,6 +1006,26 @@ templ mounts(v View, s SettingsView) {
 			@c.FieldError("volumes", keptErr(ctx, "volumes"))
 		</fieldset>
 	}
+}
+
+// savedMount reads as one line and folds open to its inputs, which post
+// either way. A refused or half filled row stays open.
+templ savedMount(v View, s SettingsView, m MountRow, n string) {
+	<details class="border-b border-rw-border text-sm" open?={ mountErr(ctx, m) != "" || m.Kind == "" || m.Kind == "new" || m.Path == "" }>
+		<summary class="cursor-pointer select-none py-2 font-mono break-all">
+			{ mountText(m) }
+			<span class="text-xs text-rw-faint">
+				if m.RO {
+					· read-only
+				} else {
+					· read-write
+				}
+			</span>
+		</summary>
+		<div class="pb-3">
+			@mountRow(v, s, m, n)
+		</div>
+	</details>
 }
 
 // addMount is a "+ Add mount" button over a blank row; the open row holds the

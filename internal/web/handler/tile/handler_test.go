@@ -486,6 +486,9 @@ func TestStorageMounts(t *testing.T) {
 	if rec.Code != 422 {
 		t.Errorf("undeclared = %d", rec.Code)
 	}
+	if n := strings.Count(b, `<details class="border-b border-rw-border text-sm" open>`); n != 1 {
+		t.Errorf("want only the refused row open, got %d", n)
+	}
 	if n := strings.Count(b, `aria-invalid="true"`); n != 2 || strings.Index(b, `aria-invalid="true"`) < strings.Index(b, `aria-label="Source 2"`) {
 		t.Errorf("want only the ghost row marked, got %d marks", n)
 	}
@@ -533,6 +536,12 @@ func TestStorageMounts(t *testing.T) {
 	// saved, the new volume row reads as the volume it became, not "+ New volume"
 	if b := rec.Body.String(); strings.Contains(b, `value="+" data-k="n" selected`) {
 		t.Errorf("a saved new-volume row still shows +")
+	}
+	// saved rows rest as one line of text
+	for _, w := range []string{"uploads → /data", "· read-only", "/srv/x → /x"} {
+		if !strings.Contains(rec.Body.String(), w) {
+			t.Errorf("saved mounts lack %q", w)
+		}
 	}
 	ts, err := s.Orch.Tiles(context.Background(), s.Tile.Env)
 	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\ncache:/cache\nhost:/srv/x:/x" {

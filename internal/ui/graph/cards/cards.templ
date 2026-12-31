@@ -1,6 +1,7 @@
 package cards
 
 import (
+	"net/url"
 	"strings"
 	"time"
 
@@ -295,7 +296,7 @@ templ Subs(v CardView) {
 				if s.Drawer != "" {
 					hx-get={ s.Drawer }
 					hx-target="#drawer-body"
-					hx-push-url={ templ.SafeURL("?drawer=" + strings.TrimSuffix(s.ID, moreSuffix) + "&tab=" + s.Tab) }
+					hx-push-url={ templ.SafeURL("?drawer=" + url.QueryEscape(strings.TrimSuffix(s.ID, moreSuffix)) + "&tab=" + s.Tab) }
 					tabindex="0"
 					role="button"
 				}
@@ -308,7 +309,7 @@ templ Subs(v CardView) {
 							@glyph(s.Kind)
 						</svg>
 					}
-					<span class="text-xs font-medium text-rw-text truncate shrink-0 max-w-[65%]">{ s.Label }</span>
+					<span class={ "text-xs font-medium text-rw-text truncate", templ.KV("shrink-0 max-w-[65%]", s.Detail != "" || s.NoBackup) }>{ s.Label }</span>
 					if s.NoBackup {
 						<span class="text-[10px] text-rw-faint truncate ml-auto">No backup</span>
 						<span class="text-[10px] text-rw-faint font-mono truncate">{ s.Detail }</span>

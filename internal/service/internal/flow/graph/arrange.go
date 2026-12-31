@@ -238,7 +238,8 @@ func (l *layout) byID(a, b int) int {
 
 // subRoom is the room the sub-tile strips under card i take. Replica subs
 // do not count: they exist only when Build reads status and Place builds
-// without it, so counting them would move cards between the two.
+// without it, so counting them would move cards between the two. A card
+// draws three strips at most (maxDeck in internal/ui/graph/cards/view.go).
 func (l *layout) subRoom(i int) float64 {
 	k := 0
 	for _, s := range l.nodes[i].Subs {
@@ -246,7 +247,7 @@ func (l *layout) subRoom(i int) float64 {
 			k++
 		}
 	}
-	return float64(k) * SubH
+	return float64(min(k, 3)) * SubH
 }
 
 // tall is card i's collision height: the card plus its sub-tile strips, or
