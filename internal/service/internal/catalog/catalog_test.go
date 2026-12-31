@@ -1,0 +1,192 @@
+package catalog
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+const header = "catalog: 1\nname: FyrmForge\nentries:\n"
+
+var digest = "@sha256:" + strings.Repeat("e", 64)
+
+var connector = `  - kind: connector
+    name: tailscale
+    label: Tailscale
+    hint: Serves sites.
+    publisher: FyrmForge
+    source: https://example.com/x
+    versions:
+      - version: 0.8.74
+        image: ghcr.io/fyrmforge/stackr-tailscale:0.8.74` + digest + `
+        contract: 2
+        stackr: ">=0.8.74"
+`
+
+func with(old, new string) string {
+	if !strings.Contains(connector, old) {
+		panic("test fixture has no " + old)
+	}
+	return header + strings.Replace(connector, old, new, 1)
+}
+
+func TestParse(t *testing.T) {
+	dupVersion := with(`stackr: ">=0.8.74"`+"\n", `stackr: ">=0.8.74"`+"\n"+
+		"      - version: v0.8.74\n        image: ghcr.io/fyrmforge/stackr-tailscale:0.8.74"+digest+"\n        contract: 2\n        stackr: \"\"\n")
+	var many strings.Builder
+	many.WriteString(header)
+	for i := range 501 {
+		fmt.Fprintf(&many, "  - kind: x\n    name: n%d\n", i)
+	}
+	tests := []struct {
+		name string
+		doc  string
+		want string // substring of the refusal; "" = accepted
+	}{
+		{"good", header + connector, ""},
+		{"wrong number", strings.Replace(header, "catalog: 1", "catalog: 2", 1) + connector, `must start with "catalog: 1"`},
+		{"no catalog key", "name: x\nentries: []\n", `must start with "catalog: 1"`},
+		{"catalog as float", "catalog: 1.0\nname: x\n", `must start with "catalog: 1"`},
+		{"name missing", "catalog: 1\nentries: []\n", "name must be 1 to 40"},
+		{"name too long", "catalog: 1\nname: " + strings.Repeat("a", 41) + "\nentries: []\n", "name must be 1 to 40"},
+		{"unknown top field ignored", "catalog: 1\nname: x\nfuture: yes\nentries:\n" + connector, ""},
+		{"unknown kind kept", "catalog: 1\nname: x\nentries:\n  - kind: operator\n    name: sagr\n    label: Sagr\n    versions:\n      - file: x\n        sha256: abc\n", ""},
+		{"bad entry name", with("name: tailscale", "name: Tail_scale"), "Entry Tail_scale: use 1 to 32"},
+		{"http source", with("https://example.com/x", "http://example.com/x"), "must be an https address"},
+		{"empty label", with("label: Tailscale", `label: ""`), "label must be 1 to 40"},
+		{"hint too long", with("hint: Serves sites.", "hint: "+strings.Repeat("a", 201)), "hint must be up to 200"},
+		{"control character in hint", with("hint: Serves sites.", `hint: "a\tb"`), "control characters"},
+		{"no versions", "catalog: 1\nname: x\nentries:\n  - kind: connector\n    name: nov\n    label: N\n    publisher: P\n    versions: []\n", "needs 1 to 50 versions"},
+		{"version not semver", with("version: 0.8.74", "version: latest"), "is not a version such as 1.0.0"},
+		{"version without digest", with(digest, ""), "has no image digest"},
+		{"image name unreadable", with("ghcr.io/fyrmforge/stackr-tailscale:0.8.74", "ghcr.io/Bad Name:0.8.74"), "image name stackr cannot read"},
+		{"duplicate version", dupVersion, "version v0.8.74 is listed twice"},
+		{"contract zero", with("contract: 2", "contract: 0"), "contract of 1 or more"},
+		{"bad stackr range", with(`stackr: ">=0.8.74"`, `stackr: ">~0.8.74"`), "stackr range that cannot be read"},
+		{"stackr range without comparator", with(`stackr: ">=0.8.74"`, `stackr: "0.8.74"`), "stackr range that cannot be read"},
+		{"duplicate entry", header + connector + connector, "Entry tailscale is listed twice"},
+		{"entry not a mapping", header + "  - hello\n", "Entry 1 is not a mapping"},
+		{"more than 500 entries", many.String(), "at most 500 entries"},
+		{"broken yaml", "catalog: [1\n", "This is not a catalog"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.doc))
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("want accepted, got %v", err)
+				}
+				return
+			}
+			var r *Refusal
+			if !errors.As(err, &r) || !strings.Contains(r.Msg, tt.want) {
+				t.Fatalf("want refusal containing %q, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestFits(t *testing.T) {
+	tests := []struct {
+		name    string
+		v       Version
+		running string
+		maxC    int
+		ok      bool
+		why     string
+	}{
+		{"any range", Version{Contract: 2}, "0.8.74", 2, true, ""},
+		{"dev suffix dropped", Version{Contract: 2, Stackr: ">=0.8.74"}, "0.8.74-dev.3", 2, true, ""},
+		{"range not met", Version{Contract: 2, Stackr: ">=0.9.0"}, "0.8.74", 2, false, "Needs stackr >=0.9.0."},
+		{"dev build below range", Version{Contract: 2, Stackr: ">=0.9.0"}, "0.8.74-dev.3", 2, false, "Needs stackr >=0.9.0."},
+		{"dev is any version", Version{Contract: 2, Stackr: ">=0.9.0"}, "dev", 2, true, ""},
+		{"commit is any version", Version{Contract: 2, Stackr: ">=9.9.9"}, "abc123", 2, true, ""},
+		{"upper bound", Version{Contract: 2, Stackr: "<0.8.74"}, "0.8.74", 2, false, "Needs stackr <0.8.74."},
+		{"two comparators", Version{Contract: 2, Stackr: ">=0.8.0 <0.9.0"}, "0.8.74", 2, true, ""},
+		{"comma separated", Version{Contract: 2, Stackr: ">=0.8.0,<0.8.5"}, "0.8.74", 2, false, "Needs stackr >=0.8.0,<0.8.5."},
+		{"contract too new", Version{Contract: 3}, "0.8.74", 2, false, "Needs a newer stackr."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ok, why := Fits(tt.v, tt.running, tt.maxC)
+			if ok != tt.ok || why != tt.why {
+				t.Fatalf("got %v %q, want %v %q", ok, why, tt.ok, tt.why)
+			}
+		})
+	}
+}
+
+func TestBest(t *testing.T) {
+	e := Entry{Versions: []Version{
+		{Version: "0.8.74", Contract: 2, Stackr: ">=0.8.74"},
+		{Version: "0.9.0", Contract: 2, Stackr: ">=0.9.0"},
+		{Version: "0.10.0", Contract: 3, Stackr: ""},
+	}}
+	tests := []struct {
+		name    string
+		running string
+		maxC    int
+		want    string
+		ok      bool
+		why     string
+	}{
+		{"newest that fits", "0.9.1", 2, "0.9.0", true, ""},
+		{"older when newest needs a newer contract", "0.8.74", 2, "0.8.74", true, ""},
+		{"none fits gives newest and why", "0.8.0", 2, "0.10.0", false, "Needs a newer stackr."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, ok, why := e.Best(tt.running, tt.maxC)
+			if v.Version != tt.want || ok != tt.ok || why != tt.why {
+				t.Fatalf("got %q %v %q, want %q %v %q", v.Version, ok, why, tt.want, tt.ok, tt.why)
+			}
+		})
+	}
+	if _, ok, _ := (Entry{}).Best("0.8.74", 2); ok {
+		t.Fatal("entry with no versions fits")
+	}
+}
+
+func TestNewerRepoDigest(t *testing.T) {
+	if !Newer("1.2.0", "1.1.9") || Newer("v1.2.0", "1.2.0") || Newer("x", "1.0.0") || Newer("1.0.0", "x") {
+		t.Fatal("Newer is wrong")
+	}
+	img := "ghcr.io/a/b:1.0@sha256:abc"
+	if Repo(img) != "ghcr.io/a/b" || Repo("localhost:5000/a") != "localhost:5000/a" || Repo("ghcr.io/a/b@sha256:abc") != "ghcr.io/a/b" {
+		t.Fatal("Repo is wrong")
+	}
+	if Digest(img) != "sha256:abc" || Digest("ghcr.io/a/b:1.0") != "" {
+		t.Fatal("Digest is wrong")
+	}
+}
+
+func TestDefault(t *testing.T) {
+	c := Default()
+	if c.Name != "FyrmForge" || len(c.Entries) != 1 {
+		t.Fatalf("default list: %+v", c)
+	}
+	for _, running := range []string{"0.8.74", "dev"} {
+		v, ok, why := c.Entries[0].Best(running, 2)
+		if !ok || v.Version != "0.8.74" {
+			t.Fatalf("running %s: got %q %v %q", running, v.Version, ok, why)
+		}
+	}
+}
+
+// Skipped unless STACKR_CATALOG_FILE names a catalog file, such as the one in
+// the connectors repository.
+func TestCatalogFile(t *testing.T) {
+	path := os.Getenv("STACKR_CATALOG_FILE")
+	if path == "" {
+		t.Skip("STACKR_CATALOG_FILE not set")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatal(err)
+	}
+}

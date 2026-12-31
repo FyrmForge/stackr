@@ -48,7 +48,8 @@ func Allowing(ctx context.Context, host string) context.Context {
 	return context.WithValue(ctx, allowKey{}, strings.ToLower(host))
 }
 
-var errNotPublic = errors.New("registry: host is not a public address")
+// ErrNotPublic is the guarded dial refusing an address that is not public.
+var ErrNotPublic = errors.New("registry: host is not a public address")
 
 var (
 	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
@@ -83,7 +84,7 @@ func newClient() *http.Client {
 	guarded := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || !publicIP(ap.Addr()) {
-			return errNotPublic
+			return ErrNotPublic
 		}
 		return nil
 	}}
