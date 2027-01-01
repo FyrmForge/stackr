@@ -606,7 +606,7 @@ func TestImportedEngineSlotsPlan(t *testing.T) {
 
 		if limit == 2 { // made in the same file
 			refused(kvInstance("store")+kvSlice("a", "store", "drop")+kvSlice("b", "store", "keep")+kvSlice("c", "store", "keep"),
-				"store holds 2 databases at most, and this would make 3.")
+				"store holds 2 slices at most, and this would make 3.")
 		}
 		healthyContainers(env, devID) // two instances, so two container ids
 		two := kvInstance("store") + kvInstance("spare")
@@ -619,7 +619,7 @@ func TestImportedEngineSlotsPlan(t *testing.T) {
 		keptData(t, env, m.ID, limit)
 		a, b := kvSlice("a", "store", "drop"), kvSlice("b", "store", "keep")
 		apply(two + a + b + kvSlice("c", "spare", "drop"))
-		full := fmt.Sprintf("store is full: it has %d databases", limit)
+		full := fmt.Sprintf("store is full: it has %d slices", limit)
 		refused(two+a+b+kvSlice("c", "spare", "drop")+kvSlice("d", "store", "keep"), full)
 		refused(two+a+b+kvSlice("c", "store", "drop"), full) // provision_from changed
 		// b is kept: it makes no room
@@ -663,9 +663,9 @@ func keptData(t *testing.T, env *servicetest.Env, instanceID string, limit int) 
 // fullText is the refusal of a full instance.
 func fullText(name string, held, kept int) string {
 	if kept == 0 {
-		return fmt.Sprintf("%s is full: it has %d databases. Remove one first.", name, held)
+		return fmt.Sprintf("%s is full: it has %d slices. Remove one first.", name, held)
 	}
-	return fmt.Sprintf("%s is full: it has %d databases, %d of them kept data. Remove one first.", name, held, kept)
+	return fmt.Sprintf("%s is full: it has %d slices, %d of them kept data that still holds its place. Remove one first.", name, held, kept)
 }
 
 // healthyContainers gives every new container its own id, healthy and on the
