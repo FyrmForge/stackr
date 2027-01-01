@@ -531,6 +531,18 @@ func (r *DockerRouter) ExecRunning(ctx context.Context, execID string) (bool, er
 	return via(r, ctx, func(c Docker) (bool, error) { return c.ExecRunning(ctx, execID) })
 }
 
+func (r *DockerRouter) ExecExit(ctx context.Context, execID string) (int, bool, error) {
+	type end struct {
+		code  int
+		ended bool
+	}
+	e, err := via(r, ctx, func(c Docker) (end, error) {
+		code, ended, err := c.ExecExit(ctx, execID)
+		return end{code, ended}, err
+	})
+	return e.code, e.ended, err
+}
+
 func (r *DockerRouter) ExecTTY(ctx context.Context, id string, cmd []string) (
 	conn io.ReadWriteCloser, resize func(cols, rows uint) error, exit func() (int, error), err error) {
 	c, err := r.pick(ctx)

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -474,6 +475,15 @@ func (a *app) show(v any, cols ...string) error {
 			}
 			return nil
 		}
+		// a "state?" column shows only when a row has the field
+		var shown []string
+		for _, c := range cols {
+			name, optional := strings.CutSuffix(c, "?")
+			if !optional || slices.ContainsFunc(v, func(it any) bool { m, _ := it.(map[string]any); _, ok := m[name]; return ok }) {
+				shown = append(shown, name)
+			}
+		}
+		cols = shown
 		rows := make([][]string, 0, len(v))
 		for _, it := range v {
 			m, _ := it.(map[string]any)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/opfile"
@@ -117,12 +118,13 @@ func (f *Flow) run(ctx context.Context, it store.Tile, m store.OperatedInstance,
 			return docker.ActionResult{}, err
 		}
 		if cur.ActionExec != "" {
-			running, err := f.Tiles.ActionRunning(ctx, it, cur.ActionExec)
+			exec, _, _ := strings.Cut(cur.ActionExec, " ")
+			running, err := f.Tiles.ActionRunning(ctx, it, exec)
 			if err != nil {
 				return docker.ActionResult{}, err
 			}
 			if running {
-				return docker.ActionResult{}, errs.Conflictf("%s is still finishing its last action. Wait, or restart it.", it.Slug)
+				return docker.ActionResult{}, stillRunning(it)
 			}
 			if err := f.Instances.SetActionExec(ctx, m.ID, ""); err != nil {
 				return docker.ActionResult{}, err
@@ -145,7 +147,15 @@ func (f *Flow) run(ctx context.Context, it store.Tile, m store.OperatedInstance,
 		}
 	}
 	if mutates {
-		s.Started = func(execID string) error { return f.Instances.SetActionExec(ctx, m.ID, execID) }
+		slice := "" // whose drop it was, should nobody hear how it ended: see dropDone
+		for _, v := range vars {
+			if id, ok := strings.CutPrefix(v, "STACKR_SLICE_ID="); ok {
+				slice = id
+			}
+		}
+		s.Started = func(execID string) error {
+			return f.Instances.SetActionExec(ctx, m.ID, execID+" "+action+" "+slice)
+		}
 	}
 	actx, stop := context.WithTimeout(ctx, a.Timeout)
 	defer stop()
@@ -162,6 +172,10 @@ func (f *Flow) run(ctx context.Context, it store.Tile, m store.OperatedInstance,
 		}
 	}
 	return r, nil
+}
+
+func stillRunning(it store.Tile) error {
+	return errs.Conflictf("%s is still finishing its last action. Wait, or restart it.", it.Slug)
 }
 
 // startMarker names the running container and when it started: what the
@@ -235,6 +249,19 @@ func (f *Flow) outsideReconcile(ctx context.Context, it store.Tile, m store.Oper
 		}
 	}
 	if restored { // before any login, and before anything is dropped
+		// a restore may have put data under a slice not made yet: record it
+		// as kept before the mark that says so goes
+		ps, err := f.Instances.ByInstance(ctx, m.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range ps {
+			if p.State == "pending" {
+				if err := f.keepRecord(ctx, m.ID, p); err != nil {
+					return err
+				}
+			}
+		}
 		if _, ok := o.r.File.Actions["restored"]; ok {
 			if err := f.outsideTools(it, m, o, once).Act(ctx, "restored", nil, ""); err != nil {
 				return err
@@ -476,16 +503,96 @@ func (f *Flow) dropSlice(ctx context.Context, it store.Tile, m store.OperatedIns
 		return err
 	}
 	if err := o.Drop(ctx, Instance{}, s, f.outsideTools(it, m, o, once)); err != nil {
-		return fail(fmt.Errorf("drop %s: %w", p.DBName, err))
+		return fail(f.dropFailed(context.WithoutCancel(ctx), p, err))
 	}
-	ctx = context.WithoutCancel(ctx)
-	if err := f.Instances.Forget(ctx, m.ID, p.DBName); err != nil {
+	return f.forgetSlice(context.WithoutCancel(ctx), m.ID, p)
+}
+
+// forgetSlice clears what is left of a slice whose data is gone: the rows, and
+// last the slot.
+func (f *Flow) forgetSlice(ctx context.Context, instanceID string, p store.Provision) error {
+	if err := f.Instances.Forget(ctx, instanceID, p.DBName); err != nil {
 		return err
 	}
 	if err := f.Instances.DeleteProvision(ctx, p.ID); err != nil {
 		return err
 	}
-	return f.Instances.ReleaseSlot(ctx, m.ID, p.DBName)
+	return f.Instances.ReleaseSlot(ctx, instanceID, p.DBName)
+}
+
+// dropFailed is a failed slice_drop with the way out: a removal with on_remove
+// keep calls the drop off. An ephemeral env drops whatever the tile says, and
+// an unheard outcome is not a failure yet.
+func (f *Flow) dropFailed(ctx context.Context, p store.Provision, err error) error {
+	c, ok := errs.IsConflict(err)
+	if !isAnswer(err) || !ok {
+		return fmt.Errorf("drop %s: %w", p.DBName, err)
+	}
+	t, terr := f.Tiles.Get(ctx, p.TileID)
+	if terr != nil {
+		return errors.Join(err, terr)
+	}
+	e, eerr := f.Envs.Get(ctx, t.EnvironmentID)
+	if eerr != nil || e.Type == environment.Ephemeral {
+		return errors.Join(fmt.Errorf("drop %s: %w", p.DBName, err), eerr)
+	}
+	way := "On remove: keep removes it without dropping the data."
+	if t.OnRemove == nil || *t.OnRemove != tile.Drop { // set already: a slice never made
+		way = "Remove it again to keep what is there."
+	}
+	return answered{errs.Conflictf("drop %s: %s. %s", p.DBName, strings.TrimSuffix(c.Msg, "."), way), refused(err)}
+}
+
+// dropDone says p's own slice_drop ran and ended well though nobody heard it.
+// It refuses while an action still runs. Anything unproven is false: a record
+// of nothing is harmless, a freed slot with data in it is not.
+func (f *Flow) dropDone(ctx context.Context, it store.Tile, instanceID string, p store.Provision) (bool, error) {
+	m, err := f.Instances.Get(ctx, instanceID)
+	if err != nil || m.ActionExec == "" {
+		return false, err
+	}
+	mark := strings.Fields(m.ActionExec)
+	running, err := f.Tiles.ActionRunning(ctx, it, mark[0])
+	if err != nil {
+		return false, err
+	}
+	if running {
+		return false, stillRunning(it)
+	}
+	s, err := f.outsideSlice(ctx, p)
+	if err != nil || len(mark) != 3 || mark[1] != "slice_drop" || mark[2] != s.ID {
+		return false, err
+	}
+	code, ended, err := f.Tiles.ActionExit(ctx, it, mark[0])
+	return ended && code == 0, err
+}
+
+// neverMade says there is nothing of p to keep: its slice_ensure never
+// succeeded, and no data is recorded under its name (a kept slice added back
+// is pending too). A restore still owed leaves that open.
+func (f *Flow) neverMade(ctx context.Context, p store.Provision) (bool, error) {
+	if p.State != "pending" {
+		return false, nil
+	}
+	m, err := f.Instances.Get(ctx, p.InstanceID)
+	if err != nil || m.RestoreOwed == store.RestoreOwed || m.RestoreOwed == store.RestoreOwedStart {
+		return false, err
+	}
+	kept, err := f.Instances.KeptNames(ctx, p.InstanceID)
+	return err == nil && !slices.Contains(kept, p.DBName), err
+}
+
+// keepRecord records p's data as kept under its slice's address.
+func (f *Flow) keepRecord(ctx context.Context, instanceID string, p store.Provision) error {
+	t, err := f.Tiles.Get(ctx, p.TileID)
+	if err != nil {
+		return err
+	}
+	a, err := f.address(ctx, t)
+	if err != nil {
+		return err
+	}
+	return f.Instances.Keep(ctx, instanceID, a, p.DBName)
 }
 
 // outsideReady is one try of an instance deploy's wait; the lock is free
@@ -744,7 +851,8 @@ func (f *Flow) outsideUnbind(ctx context.Context, it store.Tile, m store.Operate
 }
 
 // outsideDrop is Drop. Keeping never marks the slice 'deleting': the row does
-// not say keep or drop, and a later pass would drop kept data.
+// not say keep or drop, and a later pass would drop kept data. Keeping one that
+// is marked calls the drop off. One never made is dropped either way.
 func (f *Flow) outsideDrop(ctx context.Context, m store.OperatedInstance, o outside, p store.Provision, drop bool, log io.Writer) error {
 	it, err := f.Tiles.Get(ctx, m.TileID)
 	if err != nil {
@@ -770,14 +878,36 @@ func (f *Flow) outsideDrop(ctx context.Context, m store.OperatedInstance, o outs
 		}
 		return f.address(ctx, t)
 	}
+	if !drop {
+		if drop, err = f.neverMade(ctx, p); err != nil {
+			return err
+		}
+	}
 	switch {
 	case drop:
 		if p, err = f.Instances.SetProvisionState(ctx, p, "deleting", ""); err != nil {
 			return err
 		}
 	case p.State == "deleting":
-		// the loop finishes it, so a kept record would point at nothing
-		return errs.Conflictf("%s is already being dropped.", p.DBName)
+		done, err := f.dropDone(ctx, it, m.ID, p)
+		if err != nil {
+			return err
+		}
+		if done {
+			if err := f.Instances.SetActionExec(ctx, m.ID, ""); err != nil {
+				return err
+			}
+			logf(log, "dropped %s\n", p.DBName)
+			return f.forgetSlice(ctx, m.ID, p)
+		}
+		if _, err := addr(); err != nil {
+			return err
+		}
+		// off on the row first, so no pass after this one drops it. Settled, not
+		// pending: pending reads as never made
+		if p, err = f.Instances.SetProvisionState(ctx, p, "", ""); err != nil {
+			return err
+		}
 	default:
 		// before anything goes: data kept without its address is never found again
 		if _, err := addr(); err != nil {

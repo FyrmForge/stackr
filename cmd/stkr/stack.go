@@ -1804,6 +1804,8 @@ func (a *app) sliceTiles() *cobra.Command {
 			"access",
 			"user",
 			"since",
+			"state?",
+			"reason?",
 		),
 		a.sliceBranch(),
 		a.sliceExtensions(),

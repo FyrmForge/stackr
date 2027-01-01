@@ -165,6 +165,11 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 	if err != nil {
 		return err
 	}
+	if !drop {
+		if drop, err = f.neverMade(ctx, p); err != nil {
+			return err
+		}
+	}
 	nctx, err := f.Tiles.OnNode(ctx, it)
 	if err = cmp.Or(missing, err); err == nil {
 		if drop {
@@ -184,15 +189,7 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 		return nil
 	}
 	// the data is still there: recorded, should the instance stay after all
-	t, err := f.Tiles.Get(ctx, p.TileID)
-	if err != nil {
-		return err
-	}
-	a, err := f.address(ctx, t)
-	if err != nil {
-		return err
-	}
-	if err := f.Instances.Keep(ctx, m.ID, a, p.DBName); err != nil {
+	if err := f.keepRecord(ctx, m.ID, p); err != nil {
 		return err
 	}
 	return f.Instances.DeleteProvision(ctx, p.ID) // its bindings go with it

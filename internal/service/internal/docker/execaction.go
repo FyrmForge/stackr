@@ -148,3 +148,16 @@ func (d *Client) ExecRunning(ctx context.Context, execID string) (bool, error) {
 	}
 	return insp.Running, nil
 }
+
+// ExecExit is execID's exit code. False while it runs, when docker no longer
+// knows it, and when it never started (that one reads as exit 0).
+func (d *Client) ExecExit(ctx context.Context, execID string) (int, bool, error) {
+	insp, err := d.cli.ContainerExecInspect(ctx, execID)
+	if cerrdefs.IsNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, wrap(err)
+	}
+	return insp.ExitCode, !insp.Running && insp.Pid > 0, nil
+}

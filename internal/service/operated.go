@@ -566,6 +566,10 @@ type SliceBinding struct {
 	Access     string    `json:"access"`
 	User       string    `json:"user"`
 	Since      time.Time `json:"since"`
+	// An imported engine's login only: "pending" or "deleting" while it is not
+	// what Access says yet, and why.
+	State  string `json:"state,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Bindings are the consumers holding a cred on slice tile sliceTileID;
@@ -583,6 +587,10 @@ func (o *Orchestrator) Bindings(ctx context.Context, sliceTileID string) ([]Slic
 	if err != nil {
 		return nil, err
 	}
+	w, err := o.SliceWords(ctx, sliceTileID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]SliceBinding, 0, len(bs))
 	for _, b := range bs {
 		c, err := o.tiles.Get(ctx, b.ConsumerTileID)
@@ -597,6 +605,8 @@ func (o *Orchestrator) Bindings(ctx context.Context, sliceTileID string) ([]Slic
 			Access:     b.Access,
 			User:       b.DBUser,
 			Since:      b.CreatedAt,
+			State:      w.Logins[c.ID].State,
+			Reason:     w.Logins[c.ID].Reason,
 		})
 	}
 	return out, nil
@@ -655,6 +665,10 @@ type SliceView struct {
 	// Waiting is "starting" or "removing" while an imported engine does not
 	// serve the slice yet or any more, else "".
 	Waiting string `json:"waiting,omitempty"`
+	// An imported engine's slice only: "pending" (not made yet) or "deleting",
+	// and why.
+	State  string `json:"state,omitempty"`
+	Reason string `json:"reason,omitempty"`
 	// Info is what the instance's own engine revision offers.
 	Info    EngineInfo `json:"-"`
 	Engine  string     `json:"engine"`  // the instance's, once provisioned
@@ -703,6 +717,8 @@ func (o *Orchestrator) SliceOf(ctx context.Context, sliceTileID string) (SliceVi
 			v.Engine = m.Engine
 			v.Info, _ = DescribeInstance(m)
 			if m.OperatorRevisionID != nil {
+				v.State, v.Reason = p.State, p.StateReason
+				v.Provisioned = p.State != "pending"
 				// an instance that cannot be asked leaves the word to its own card
 				if word, err := o.engines.SliceWord(ctx, s); err == nil && (word == "starting" || word == "removing") {
 					v.Waiting = word

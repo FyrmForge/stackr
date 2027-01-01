@@ -104,6 +104,7 @@ type Docker interface {
 	// docker.ActionSpec. ExecRunning asks whether an exec still runs.
 	ExecAction(ctx context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error)
 	ExecRunning(ctx context.Context, execID string) (bool, error)
+	ExecExit(ctx context.Context, execID string) (int, bool, error)
 }
 
 var (

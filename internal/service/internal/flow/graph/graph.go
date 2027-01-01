@@ -969,7 +969,13 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 			return s, nil
 		}
 		under := s.word
-		if s.word = LayerJob(under, up, tile.RunToCompletion(t.Kind), j); s.word == "building" || s.word == "queued" {
+		s.word = LayerJob(under, up, tile.RunToCompletion(t.Kind), j)
+		// only an imported engine's slice says these, and they say more than
+		// its failed job: a slice has no container that could have crashed
+		if t.Kind == tile.Slice && j.State == job.Failed && (under == "removing" || under == "starting") {
+			s.word = under
+		}
+		if s.word == "building" || s.word == "queued" {
 			s.under, s.since, s.job = under, j.CreatedAt, j.Kind
 			if j.StartedAt != nil && s.word == "building" {
 				s.since = *j.StartedAt

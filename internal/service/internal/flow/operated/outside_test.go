@@ -281,7 +281,8 @@ func TestOutsideStillRunning(t *testing.T) {
 		t.Fatal("unbind answered")
 	}
 	exec := k.row(t).ActionExec
-	k.running[exec] = true
+	id, _, _ := strings.Cut(exec, " ")
+	k.running[id] = true
 	n := len(k.kv.Calls)
 	err := k.f.Unbind(ctx, b)
 	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "still finishing its last action") {
@@ -291,7 +292,7 @@ func TestOutsideStillRunning(t *testing.T) {
 	if len(k.kv.Calls) != n || k.row(t).ActionExec != exec {
 		t.Fatalf("ran %v beside the running one", k.kv.Actions()[n:])
 	}
-	k.running[exec] = false
+	k.running[id] = false
 	must(t, k.f.Unbind(ctx, b))
 	if len(k.bindings(t, p)) != 0 {
 		t.Error("the binding stayed")
@@ -547,16 +548,145 @@ func TestOutsideTeardown(t *testing.T) {
 	}
 }
 
-// Keeping a slice whose drop is owed would record data that is about to go.
+// keptWith fails unless the slice's data is still there, recorded and holding
+// its slot, and no pass drops it.
+func (k *kvWorld) keptWith(t *testing.T, name string) {
+	t.Helper()
+	n := len(k.kv.Calls)
+	k.tick()
+	kept, err := k.f.Instances.KeptNames(ctx, k.instance.ID)
+	must(t, err)
+	if !slices.Equal(kept, []string{name}) || len(k.slots(t)) != 1 || len(k.provisions(t)) != 0 || len(k.kv.Slices) != 1 {
+		t.Fatalf("kept %v, slots %+v, rows %d, engine %v", kept, k.slots(t), len(k.provisions(t)), k.kv.Slices)
+	}
+	if slices.Contains(k.kv.Actions()[n:], "slice_drop") {
+		t.Error("a later pass dropped kept data")
+	}
+}
+
+// gone fails unless nothing is left of the slice and its slot is free.
+func (k *kvWorld) gone(t *testing.T) {
+	t.Helper()
+	kept, err := k.f.Instances.KeptNames(ctx, k.instance.ID)
+	must(t, err)
+	if len(kept) != 0 || len(k.slots(t)) != 0 || len(k.provisions(t)) != 0 {
+		t.Fatalf("kept %v, slots %+v, rows %d", kept, k.slots(t), len(k.provisions(t)))
+	}
+}
+
+// A drop that keeps failing is called off by keeping the slice.
 func TestOutsideKeepWhileDropping(t *testing.T) {
 	k := kvSetup(t)
 	p, _ := k.bound(t)
+	s, err := k.st.Tiles.Get(ctx, k.orders.ID)
+	must(t, err)
+	drop := "drop"
+	s.OnRemove = &drop
+	must(t, k.st.Tiles.Update(ctx, s))
 	k.kv.Answer("slice_drop", servicetest.KVAnswer{Code: 1})
-	if err := k.f.Drop(ctx, p, true, &bytes.Buffer{}); err == nil {
-		t.Fatal("drop answered")
+	err = k.f.Drop(ctx, p, true, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "On remove: keep") {
+		t.Fatalf("drop = %v", err)
 	}
-	if err := k.f.Drop(ctx, p, false, &bytes.Buffer{}); err == nil {
-		t.Fatal("kept a slice that is being dropped")
+	must(t, k.f.Drop(ctx, p, false, &bytes.Buffer{}))
+	k.keptWith(t, p.DBName)
+}
+
+// A drop nobody heard the end of is settled before it is called off.
+func TestOutsideKeepAfterLostDrop(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other bool // the exec on record is another slice's drop
+		code  int
+		kept  bool
+	}{{"finished", false, 0, false}, {"failed", false, 1, true}, {"another slice's", true, 0, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			k := kvSetup(t)
+			p, _ := k.bound(t)
+			engine := k.kv.Slices[k.slots(t)[0].ID]
+			slot := k.slots(t)[0].ID
+			k.kv.Answer("slice_drop", servicetest.KVAnswer{Lost: true})
+			if err := k.f.Drop(ctx, p, true, &bytes.Buffer{}); err == nil {
+				t.Fatal("drop answered")
+			}
+			exec := k.row(t).ActionExec
+			id, _, _ := strings.Cut(exec, " ")
+			k.running[id] = true
+			err := k.f.Drop(ctx, p, false, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), "still finishing") || k.provisions(t)[0].State != "deleting" {
+				t.Fatalf("keep while it runs = %v, rows %+v", err, k.provisions(t)[0].State)
+			}
+			k.running[id] = false
+			if c.other {
+				must(t, k.f.Instances.SetActionExec(ctx, k.instance.ID, id+" slice_drop another"))
+			}
+			k.fake.OnActionExit = func(string) (int, bool) { return c.code, true }
+			if c.kept {
+				k.kv.Locked(func() { k.kv.Slices[slot] = engine }) // the data is still there
+			}
+			must(t, k.f.Drop(ctx, p, false, &bytes.Buffer{}))
+			if c.kept {
+				k.keptWith(t, p.DBName)
+			} else {
+				k.gone(t)
+			}
+		})
+	}
+}
+
+// A slice that was never made leaves no record, and holds its slot only until
+// the drop is confirmed.
+func TestOutsideKeepNeverMade(t *testing.T) {
+	k := kvSetup(t)
+	k.kv.Answer("slice_ensure", servicetest.KVAnswer{Code: 1})
+	if _, err := k.f.Provision(ctx, k.db, k.orders); err == nil {
+		t.Fatal("provision answered")
+	}
+	// the slot is not free while the drop fails
+	k.kv.Answer("slice_drop", servicetest.KVAnswer{Code: 1})
+	err := k.f.Drop(ctx, k.provisions(t)[0], false, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "Remove it again") || len(k.slots(t)) != 1 {
+		t.Fatalf("drop = %v, slots %+v", err, k.slots(t))
+	}
+	k = kvSetup(t)
+	k.kv.Answer("slice_ensure", servicetest.KVAnswer{Code: 1})
+	if _, err := k.f.Provision(ctx, k.db, k.orders); err == nil {
+		t.Fatal("provision answered")
+	}
+	n := len(k.kv.Calls)
+	must(t, k.f.Drop(ctx, k.provisions(t)[0], false, &bytes.Buffer{}))
+	if !slices.Contains(k.kv.Actions()[n:], "slice_drop") {
+		t.Errorf("ran %v, want slice_drop", k.kv.Actions()[n:])
+	}
+	k.gone(t)
+}
+
+// A kept slice added back is pending too, and its slot holds real data.
+func TestOutsideKeepReadded(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		k := kvSetup(t)
+		p, _ := k.bound(t)
+		must(t, k.f.Drop(ctx, p, false, &bytes.Buffer{}))
+		k.kv.Answer("slice_ensure", servicetest.KVAnswer{Code: 1}, servicetest.KVAnswer{Code: 1})
+		if _, err := k.f.Provision(ctx, k.db, k.orders); err == nil {
+			t.Fatal("provision answered")
+		}
+		// the record is found by name, whatever the tile is called by now
+		s, err := k.st.Tiles.Get(ctx, k.orders.ID)
+		must(t, err)
+		s.Slug = "renamed"
+		must(t, k.st.Tiles.Update(ctx, s))
+		if restore { // the same slice, with the record gone: a restore brought it
+			must(t, k.f.Instances.Forget(ctx, k.instance.ID, p.DBName))
+			must(t, k.f.Instances.SetRestoreOwed(ctx, k.instance.ID, store.RestoreOwed))
+			k.tick()
+		}
+		n := len(k.kv.Calls)
+		must(t, k.f.Drop(ctx, k.provisions(t)[0], false, &bytes.Buffer{}))
+		if slices.Contains(k.kv.Actions()[n:], "slice_drop") {
+			t.Errorf("restore %v: dropped data that was kept", restore)
+		}
+		k.keptWith(t, p.DBName)
 	}
 }
 

@@ -1397,7 +1397,7 @@ func deleting(c *echo.Context) error {
 // sliceWord is a slice drawer's header word: a slice has no container, so it
 // is whether it is provisioned, or what an imported engine is still doing.
 func sliceWord(sv service.SliceView) string {
-	if !sv.Provisioned {
+	if !sv.Provisioned && sv.Waiting == "" {
 		return "idle"
 	}
 	return cmp.Or(sv.Waiting, "provisioned")

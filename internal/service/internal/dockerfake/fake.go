@@ -104,6 +104,7 @@ type Fake struct {
 	TTYHang         bool                                                                       // ExecTTY answers only once its ctx ends: a setup that never finishes
 	Resizes         [][2]uint                                                                  // every resize ExecTTY got, cols then rows
 	OnAction        func(containerID string, s docker.ActionSpec) (docker.ActionResult, error) // when set, answers ExecAction after Started; default exit 0
+	OnActionExit    func(execID string) (int, bool)                                            // when set, answers ExecExit; default unknown
 	OnActionRunning func(execID string) (bool, error)                                          // when set, answers ExecRunning; default not running
 	ActionSpecs     []docker.ActionSpec                                                        // every ExecAction's spec, env and stdin included
 	LogsOut         string
@@ -986,6 +987,15 @@ func (f *Fake) ExecAction(_ context.Context, id string, s docker.ActionSpec) (do
 		return r, err
 	}
 	return docker.ActionResult{ExecID: execID}, nil
+}
+
+// ExecExit answers OnActionExit, or unknown.
+func (f *Fake) ExecExit(_ context.Context, execID string) (int, bool, error) {
+	if f.OnActionExit != nil {
+		code, ended := f.OnActionExit(execID)
+		return code, ended, nil
+	}
+	return 0, false, nil
 }
 
 // ExecRunning answers OnActionRunning, or false.

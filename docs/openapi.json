@@ -11703,8 +11703,14 @@
           "kind": {
             "type": "string"
           },
+          "reason": {
+            "type": "string"
+          },
           "since": {
             "format": "date-time",
+            "type": "string"
+          },
+          "state": {
             "type": "string"
           },
           "user": {
@@ -11795,10 +11801,16 @@
           "quota_gb": {
             "type": "integer"
           },
+          "reason": {
+            "type": "string"
+          },
           "remove_confirm": {
             "type": "string"
           },
           "slug": {
+            "type": "string"
+          },
+          "state": {
             "type": "string"
           },
           "target": {

@@ -55,6 +55,7 @@ type Docker interface {
 		io.ReadWriteCloser, func(cols, rows uint) error, func() (int, error), error)
 	ExecAction(ctx context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error)
 	ExecRunning(ctx context.Context, execID string) (bool, error)
+	ExecExit(ctx context.Context, execID string) (int, bool, error)
 	Start(ctx context.Context, id string) error
 	Pause(ctx context.Context, id string) error
 	Unpause(ctx context.Context, id string) error
@@ -1346,6 +1347,16 @@ func (l *Leaf) ActionRunning(ctx context.Context, t store.Tile, execID string) (
 		return false, err
 	}
 	return l.docker.ExecRunning(ctx, execID)
+}
+
+// ActionExit is the exit code of an action's exec; false when there is none to
+// trust.
+func (l *Leaf) ActionExit(ctx context.Context, t store.Tile, execID string) (int, bool, error) {
+	ctx, err := l.atOf(ctx, t)
+	if err != nil {
+		return 0, false, err
+	}
+	return l.docker.ExecExit(ctx, execID)
 }
 
 // Stream execs cmd in the tile's first running replica with stdin, handing

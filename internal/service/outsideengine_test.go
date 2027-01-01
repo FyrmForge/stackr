@@ -804,6 +804,11 @@ func TestImportedEngineDowngradeWaits(t *testing.T) {
 			t.Errorf("row %s, access %s, wants %q; want pending with read wanted", b.State, b.Access, b.WantAccess)
 		}
 	}
+	shown, err := o.Bindings(ctx, sl.ID)
+	must(err)
+	if !slices.ContainsFunc(shown, func(b service.SliceBinding) bool { return b.ConsumerID == tl.ID && b.State == "pending" }) {
+		t.Errorf("logins %+v, want the app's pending", shown)
+	}
 	kv.Restart()
 	env.Docker.Locked(func() { // whichever container starts, it is a new start
 		for id, d := range env.Docker.Details {
@@ -837,4 +842,114 @@ func TestImportedEngineNotNamedByABadRef(t *testing.T) {
 	if !strings.Contains(got, "nosuch") || strings.Contains(got, rev.File.Name) {
 		t.Errorf("blockers %q", got)
 	}
+}
+
+// A slice that failed to be made or dropped says so wherever it is read.
+func TestImportedSliceSaysItIsNotDone(t *testing.T) {
+	ctx := context.Background()
+	env := servicetest.New(t)
+	o := env.Orch
+	rev := servicetest.SeedKV(t, env.Store)
+	kv := servicetest.NewKV()
+	env.Docker.OnAction = kv.Action
+	env.Docker.ListRuns = true
+	tl := env.Tile(t, env.Org(t, "acme"))
+	env.Healthy(tl.Env)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	inst, err := o.CreateOperatedTile(ctx, service.Tile{EnvironmentID: tl.Env, Name: "store"}, rev.File.Name, 0)
+	must(err)
+	j, err := o.Deploy(ctx, inst.ID)
+	must(err)
+	deployed(t, o, j)
+	sl, err := o.CreateSliceTile(ctx, tl.Env, "cut", "shop:dev:store", "", nil)
+	must(err)
+	_, _, err = o.UpdateTile(ctx, tl.ID, func(x *service.Tile) error { x.EnvJSON = `{"STORE":"${{ tile.cut.url }}"}`; return nil })
+	must(err)
+
+	fail := slices.Repeat([]servicetest.KVAnswer{{Code: 1}}, 100)
+	kv.Answer("slice_ensure", fail...)
+	j, err = o.Deploy(ctx, tl.ID)
+	must(err)
+	if done := waitJob(t, o, j.ID); done.State != "failed" {
+		t.Fatalf("deploy %s", done.State)
+	}
+	v, err := o.SliceOf(ctx, sl.ID)
+	must(err)
+	if v.Provisioned || v.State != "pending" || v.Reason == "" {
+		t.Errorf("slice never made: provisioned %v, state %q, reason %q", v.Provisioned, v.State, v.Reason)
+	}
+
+	kv.Reset()
+	kv.Answer("grant_ensure", fail...)
+	j, err = o.Deploy(ctx, tl.ID)
+	must(err)
+	if done := waitJob(t, o, j.ID); done.State != "failed" {
+		t.Fatalf("deploy %s", done.State)
+	}
+	// a refused login is removed again; a failed one stays and says why
+	bs, err := o.Bindings(ctx, sl.ID)
+	must(err)
+	if len(bs) != 1 || bs[0].State != "pending" || bs[0].Reason == "" {
+		t.Errorf("logins %+v, want one pending with a reason", bs)
+	}
+
+	kv.Reset()
+	j, err = o.Deploy(ctx, tl.ID)
+	must(err)
+	deployed(t, o, j)
+	kv.Answer("slice_drop", fail...)
+	// the drop's backup of the data volume wants a real archive back
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(zw)
+	must(tw.WriteHeader(&tar.Header{Name: "data", Mode: 0o600, Typeflag: tar.TypeReg}))
+	must(tw.Close())
+	must(zw.Close())
+	env.Docker.Locked(func() { env.Docker.TarOut = archive.Bytes() })
+	_, _, err = o.UpdateTile(ctx, tl.ID, func(x *service.Tile) error { x.EnvJSON = "{}"; return nil })
+	must(err)
+	_, err = o.SetSliceOnRemove(ctx, sl.ID, "drop")
+	must(err)
+	j, err = o.DeleteTile(ctx, sl.ID)
+	must(err)
+	if done := waitJob(t, o, j.ID); done.State != "failed" || !strings.Contains(done.Error, "On remove: keep") {
+		t.Fatalf("delete %s: %s", done.State, done.Error)
+	}
+	c, err := o.Canvas(ctx, service.CanvasScope{Kind: "env", ID: tl.Env}, service.GraphShow{})
+	must(err)
+	card := ""
+	for _, n := range c.Nodes {
+		if n.ID == sl.ID {
+			card = n.Status
+		}
+	}
+	if card != "removing" {
+		t.Errorf("slice card %q, want removing", card)
+	}
+
+	// the way out the error names
+	_, err = o.SetSliceOnRemove(ctx, sl.ID, "keep")
+	must(err)
+	j, err = o.DeleteTile(ctx, sl.ID)
+	must(err)
+	if done := waitJob(t, o, j.ID); done.State != "done" {
+		t.Fatalf("keep %s: %s", done.State, done.Error)
+	}
+}
+
+func waitJob(t *testing.T, o *service.Orchestrator, id string) service.Job {
+	t.Helper()
+	var j service.Job
+	var err error
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && j.FinishedAt == nil; time.Sleep(20 * time.Millisecond) {
+		if j, err = o.GetJob(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return j
 }
