@@ -13,6 +13,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -707,4 +709,86 @@ func (l *Leaf) Slots(ctx context.Context, instanceID string) ([]store.OperatedSl
 // ReleaseSlot frees the slot holding dbName; the only way a slot goes.
 func (l *Leaf) ReleaseSlot(ctx context.Context, instanceID, dbName string) error {
 	return l.slots.DeleteByName(ctx, instanceID, dbName)
+}
+
+// keptData is what a volume carries of an instance that went.
+type keptData struct {
+	Instance string // who wrote it
+	Operator string
+	Kept     []store.KeptSlice
+	Slots    []store.OperatedSlot
+}
+
+// KeptData is m's kept data records and the slots they hold, for its volumes;
+// "" when nothing is kept.
+func (l *Leaf) KeptData(ctx context.Context, m store.OperatedInstance) (string, error) {
+	kept, err := l.kept.ListByInstance(ctx, m.ID)
+	if err != nil || len(kept) == 0 {
+		return "", err
+	}
+	slots, err := l.slots.ListByInstance(ctx, m.ID)
+	if err != nil {
+		return "", err
+	}
+	slots = slices.DeleteFunc(slots, func(s store.OperatedSlot) bool {
+		return !slices.ContainsFunc(kept, func(k store.KeptSlice) bool { return k.DBName == s.DBName })
+	})
+	b, err := json.Marshal(keptData{Instance: m.ID, Operator: m.Engine, Kept: kept, Slots: slots})
+	return string(b), err
+}
+
+// WroteKeptData says data is m's own record.
+func WroteKeptData(m store.OperatedInstance, data string) bool {
+	var d keptData
+	return json.Unmarshal([]byte(data), &d) == nil && d.Instance == m.ID
+}
+
+// ForeignKeptData says data is a record m cannot take: another operator's, or
+// unreadable.
+func ForeignKeptData(m store.OperatedInstance, data string) bool {
+	var d keptData
+	return data != "" && (json.Unmarshal([]byte(data), &d) != nil || d.Operator != m.Engine)
+}
+
+// TakeKeptData puts data, as KeptData wrote it, on m: the same slot ids and
+// numbers, which the engine holds as the owners. What is there stays, so a run
+// that stopped halfway can be repeated.
+func (l *Leaf) TakeKeptData(ctx context.Context, m store.OperatedInstance, data string) error {
+	var d keptData
+	if err := json.Unmarshal([]byte(data), &d); err != nil {
+		return fmt.Errorf("the kept data record could not be read: %w", err)
+	}
+	if d.Instance == m.ID {
+		return nil // its delete never ran: the rows it has are newer
+	}
+	if d.Operator != m.Engine {
+		return errs.Conflictf("The volume holds kept data of %s.", d.Operator)
+	}
+	slots, err := l.slots.ListByInstance(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	for _, s := range d.Slots {
+		if slices.ContainsFunc(slots, func(h store.OperatedSlot) bool { return h.DBName == s.DBName }) {
+			continue
+		}
+		s.InstanceID = m.ID
+		if err := l.slots.Create(ctx, s); err != nil {
+			return err
+		}
+	}
+	names, err := l.KeptNames(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	for _, k := range d.Kept {
+		if slices.Contains(names, k.DBName) {
+			continue
+		}
+		k.InstanceID = m.ID
+		if err := l.kept.Put(ctx, k); err != nil {
+			return err
+		}
+	}
+	return nil
 }

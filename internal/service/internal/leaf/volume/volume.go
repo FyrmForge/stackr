@@ -309,6 +309,11 @@ func (l *Leaf) Orphan(ctx context.Context, v store.Volume) (store.Volume, error)
 	return v, l.volumes.Update(ctx, v)
 }
 
+// SetKeptSlots records on v what its removed instance kept; "" clears it.
+func (l *Leaf) SetKeptSlots(ctx context.Context, v store.Volume, kept string) error {
+	return l.volumes.SetKeptSlots(ctx, v.ID, kept)
+}
+
 // Expired are the orphans older than retention: the daily job backs each up
 // (when HoldsData) and then deletes it.
 func (l *Leaf) Expired(ctx context.Context, retention time.Duration, now time.Time) ([]store.Volume, error) {

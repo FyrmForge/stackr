@@ -23,6 +23,7 @@ type kvWorld struct {
 	*world
 	kv      *servicetest.KV
 	running map[string]bool // exec ids docker says still run
+	rev     mflow.Outside
 }
 
 // kvSetup is setup with "db" made of the imported test engine.
@@ -34,7 +35,7 @@ func kvSetup(t *testing.T) *kvWorld {
 	must(t, err)
 	w.instance = m
 	w.f.RetryWaits = []time.Duration{time.Millisecond, time.Millisecond}
-	k := &kvWorld{world: w, kv: servicetest.NewKV(), running: map[string]bool{}}
+	k := &kvWorld{world: w, kv: servicetest.NewKV(), running: map[string]bool{}, rev: rev}
 	w.fake.OnAction = k.kv.Action
 	w.fake.OnActionRunning = func(id string) (bool, error) { return k.running[id], nil }
 	k.start("t1")
@@ -653,7 +654,8 @@ func TestOutsideKeepAfterLostDrop(t *testing.T) {
 // the drop is confirmed.
 func TestOutsideKeepNeverMade(t *testing.T) {
 	k := kvSetup(t)
-	k.kv.Answer("slice_ensure", servicetest.KVAnswer{Code: 1})
+	no := servicetest.KVAnswer{Code: 1}
+	k.kv.Answer("slice_ensure", no, no) // the provision, and the removal asking again
 	if _, err := k.f.Provision(ctx, k.db, k.orders); err == nil {
 		t.Fatal("provision answered")
 	}
@@ -664,7 +666,7 @@ func TestOutsideKeepNeverMade(t *testing.T) {
 		t.Fatalf("drop = %v, slots %+v", err, k.slots(t))
 	}
 	k = kvSetup(t)
-	k.kv.Answer("slice_ensure", servicetest.KVAnswer{Code: 1})
+	k.kv.Answer("slice_ensure", no, no)
 	if _, err := k.f.Provision(ctx, k.db, k.orders); err == nil {
 		t.Fatal("provision answered")
 	}

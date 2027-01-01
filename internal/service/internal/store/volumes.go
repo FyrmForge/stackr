@@ -25,6 +25,9 @@ type Volume struct {
 	// FromInstance is set when an operated instance owned the volume (stamped
 	// at orphaning, while InstanceID is still set; the FK clears it later).
 	FromInstance bool `db:"from_instance" json:"from_instance"`
+	// KeptSlots is the slots and kept data records of the removed instance
+	// that owned the volume, for the one that takes it back.
+	KeptSlots string `db:"kept_slots" json:"-" upd:"no"`
 }
 
 type VolumeStore interface {
@@ -37,6 +40,8 @@ type VolumeStore interface {
 	// ListByNode lists the orphans pinned to nodeID.
 	ListByNode(ctx context.Context, nodeID string) ([]Volume, error)
 	Update(ctx context.Context, v Volume) error
+	// SetKeptSlots writes that column only; Update leaves it alone.
+	SetKeptSlots(ctx context.Context, id, kept string) error
 	Delete(ctx context.Context, id string) error
 	// DeleteIfOrphaned deletes the row only while it is still orphaned since at;
 	// false when a restore (or a re-orphan) got there first.
@@ -76,6 +81,11 @@ func (s volumes) ListByNode(ctx context.Context, nodeID string) ([]Volume, error
 
 func (s volumes) RepointNode(ctx context.Context, from, to string) error {
 	_, err := s.q.ExecContext(ctx, `UPDATE volumes SET node_id = ? WHERE node_id = ? AND node_id != ''`, to, from)
+	return mapErr(err)
+}
+
+func (s volumes) SetKeptSlots(ctx context.Context, id, kept string) error {
+	_, err := s.q.ExecContext(ctx, "UPDATE volumes SET kept_slots = ? WHERE id = ?", kept, id)
 	return mapErr(err)
 }
 

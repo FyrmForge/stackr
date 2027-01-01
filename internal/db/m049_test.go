@@ -48,6 +48,11 @@ func TestMigrate049KeepsRowsFrom47(t *testing.T) {
 	must(db.QueryRow(`SELECT state FROM provisions WHERE id = 'p1'`).Scan(&provState))
 	must(db.QueryRow(`SELECT state, want_access FROM bindings WHERE id = 'b1'`).Scan(&bindState, &bindWant))
 	must(db.QueryRow(`SELECT slot_map FROM backup_runs WHERE id = 'r1'`).Scan(&slotMap))
+	var kept int
+	must(db.Get(&kept, `SELECT COUNT(*) FROM pragma_table_info('volumes') WHERE name = 'kept_slots'`))
+	if kept != 1 {
+		t.Fatalf("kept_slots columns = %d", kept)
+	}
 	if engine != "postgres" || replayed != "" || exec != "" || revision != nil || provState != "" || bindState != "" || bindWant != "" || slotMap != "" {
 		t.Fatalf("after 049: %q %q %q %v %q %q %q %q", engine, replayed, exec, revision, provState, bindState, bindWant, slotMap)
 	}

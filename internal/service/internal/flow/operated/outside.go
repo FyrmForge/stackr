@@ -140,7 +140,8 @@ func set(on bool) string {
 }
 
 // Abandon is Drop for a slice whose instance is being removed with it: one try
-// at each action, and a failure is logged, not returned. The rows go anyway:
+// at each action and a failure is logged, not returned. No data is dropped on
+// an engine that is not ready or not done restoring. The rows go anyway:
 // the logins die with the container and the data stays on the orphaned volume.
 func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io.Writer) error {
 	m, err := f.Instances.Get(ctx, p.InstanceID)
@@ -155,6 +156,14 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 	if err != nil {
 		return err
 	}
+	// On remove can be set to keep during the wait: the instance goes all the
+	// same, the data stays on its volume
+	wanted := false
+	if drop {
+		if wanted, err = f.dropWanted(ctx, p); err != nil {
+			return err
+		}
+	}
 	mu := f.poolerLock(m.ID)
 	mu.Lock()
 	defer mu.Unlock()
@@ -165,27 +174,57 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 	if err != nil {
 		return err
 	}
-	if !drop {
-		if drop, err = f.neverMade(ctx, p); err != nil {
+	nctx, err := f.Tiles.OnNode(ctx, it)
+	reach := cmp.Or(missing, err)
+	headErr := reach
+	if reach == nil {
+		_, _, headErr = f.outsideHead(nctx, it, m, o, true)
+	}
+	cur, err := f.Instances.GetProvision(ctx, p.ID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p = cur
+	if wanted {
+		if drop, err = f.dropWanted(ctx, p); err != nil {
 			return err
 		}
 	}
-	nctx, err := f.Tiles.OnNode(ctx, it)
-	if err = cmp.Or(missing, err); err == nil {
-		if drop {
-			err = f.dropSlice(nctx, it, m, o, p, true)
-		} else {
+	if !drop {
+		never, err := f.neverMade(ctx, p)
+		if err != nil {
+			return err
+		}
+		if never && headErr == nil {
+			drop = f.askNeverMade(nctx, it, m, o, p)
+			wanted = false // the engine's answer, not On remove
+		}
+	}
+	err = headErr
+	kept := false
+	if drop && err == nil {
+		kept, err = f.dropSlice(nctx, it, m, o, p, true, wanted)
+	} else if reach == nil {
+		// the logins go even when ready fails, not while a restore is owed
+		if held := f.loginsHeld(ctx, m.ID, headErr); held == nil {
 			var bs []store.Binding
 			bs, err = f.Instances.Bindings(ctx, p.ID)
 			for _, b := range bs {
 				err = errors.Join(err, f.dropGrant(nctx, it, m, o, p, b, true))
 			}
+			err = errors.Join(headErr, err)
 		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(log, "warning: %s: %v\n", p.DBName, err)
+	} else if kept {
+		logDropped(log, p.DBName, true)
+		return nil // dropSlice recorded it
 	} else if drop {
-		_, _ = fmt.Fprintf(log, "dropped %s\n", p.DBName)
+		logDropped(log, p.DBName, false)
 		return nil
 	}
 	// the data is still there: recorded, should the instance stay after all
@@ -219,7 +258,16 @@ func (f *Flow) Forsake(ctx context.Context, b store.Binding, log io.Writer) erro
 	o, _, missing := outsideOf(m)
 	nctx, err := f.Tiles.OnNode(ctx, it)
 	if err = cmp.Or(missing, err); err == nil {
-		err = f.dropGrant(nctx, it, m, o, p, b, true)
+		_, _, headErr := f.outsideHead(nctx, it, m, o, true)
+		if p, err = f.Instances.GetProvision(ctx, b.ProvisionID); errors.Is(err, errs.ErrNotFound) {
+			return nil // the head recorded its finished drop
+		}
+		if err == nil {
+			err = f.loginsHeld(ctx, m.ID, headErr)
+		}
+		if err == nil {
+			err = f.dropGrant(nctx, it, m, o, p, b, true)
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(log, "warning: unbind %s: %v\n", b.DBUser, err)

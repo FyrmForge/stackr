@@ -168,6 +168,7 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 	if m.PITRDays > 0 && def.ArchiveDir != "" {
 		vols = append(vols, vol{ArchiveSlug(t.Slug), def.ArchiveDir})
 	}
+	var declared []store.Volume
 	for _, vl := range vols {
 		sl, path := vl.slug, vl.path
 		v, _, err := f.Volumes.Declare(ctx, volume.Scope{Kind: "env", ID: t.EnvironmentID}, sl, &m.ID)
@@ -179,6 +180,13 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 			return c, err
 		}
 		c.Binds = append(c.Binds, name+":"+path)
+		declared = append(declared, v)
+	}
+	// looked at first: the lock can be held for as long as an action runs
+	if imported && slices.ContainsFunc(declared, func(v store.Volume) bool { return v.KeptSlots != "" }) {
+		if err := f.takeKept(ctx, m, declared); err != nil {
+			return c, err
+		}
 	}
 	net := operated.Network(m.ID)
 	if err := f.Envs.Shared(ctx, net); err != nil {
@@ -192,6 +200,38 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 	}
 	c.Networks = []docker.NetAttach{{Name: net, Aliases: aliases}}
 	return c, nil
+}
+
+// takeKept gives m the slots and kept data its volumes carry from a removed
+// instance, and only then clears them, so a crash is repeated.
+func (f *Flow) takeKept(ctx context.Context, m store.OperatedInstance, vols []store.Volume) error {
+	mu := f.poolerLock(m.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	return f.takeKeptLocked(ctx, m, vols)
+}
+
+func (f *Flow) takeKeptLocked(ctx context.Context, m store.OperatedInstance, vols []store.Volume) error {
+	var taken []store.Volume
+	for _, v := range vols {
+		v, err := f.Volumes.Get(ctx, v.ID) // again: another deploy may have cleared it
+		if err != nil {
+			return err
+		}
+		if v.KeptSlots == "" {
+			continue
+		}
+		if err := f.Instances.TakeKeptData(ctx, m, v.KeptSlots); err != nil {
+			return err
+		}
+		taken = append(taken, v)
+	}
+	for _, v := range taken {
+		if err := f.Volumes.SetKeptSlots(ctx, v, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkMajor refuses an image of another major than the instance's data, and
@@ -794,7 +834,47 @@ func (f *Flow) Teardown(ctx context.Context, it store.Tile, force bool, log io.W
 			logf(log, "drop %s: %v (the row goes anyway)\n", p.DBName, err)
 		}
 	}
+	if m.OperatorRevisionID != nil {
+		mu := f.poolerLock(m.ID)
+		mu.Lock()
+		defer mu.Unlock()
+		// before the rows go: the volume stays, and the engine's data in it
+		// is owned by these slot ids
+		if err := f.saveKept(ctx, it, m); err != nil {
+			return err
+		}
+	}
 	return f.Instances.Delete(ctx, m.ID)
+}
+
+// saveKept writes m's kept data records and their slots onto its volumes. A
+// record m cannot take stays as it is.
+func (f *Flow) saveKept(ctx context.Context, it store.Tile, m store.OperatedInstance) error {
+	all, err := f.Volumes.List(ctx, volume.Scope{Kind: "env", ID: it.EnvironmentID})
+	if err != nil {
+		return err
+	}
+	vs := slices.DeleteFunc(all, func(v store.Volume) bool {
+		return v.InstanceID == nil || *v.InstanceID != m.ID || operated.ForeignKeptData(m, v.KeptSlots)
+	})
+	// a deploy that stopped halfway through taking a record left fewer rows
+	// than it holds: finish that first, or they are written over it
+	if err := f.takeKeptLocked(ctx, m, vs); err != nil {
+		return err
+	}
+	data, err := f.Instances.KeptData(ctx, m)
+	if err != nil {
+		return err
+	}
+	for _, v := range vs {
+		// nothing kept: only an earlier try's own record goes
+		if data != "" || operated.WroteKeptData(m, v.KeptSlots) {
+			if err := f.Volumes.SetKeptSlots(ctx, v, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SliceWord is a slice tile's status word: its instance's (leaf/tile State)

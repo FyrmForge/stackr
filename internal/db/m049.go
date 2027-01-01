@@ -8,7 +8,7 @@ import (
 )
 
 // m049 runs the operator tables' SQL, then adds the columns that the
-// operated, provision, binding and backup tables gain. Each column is
+// operated, provision, binding, backup and volume tables gain. Each column is
 // checked before it is added, so a run that stops between two is finished
 // by the next one.
 type m049 struct{}
@@ -30,6 +30,7 @@ func (m049) Up(_ context.Context, m *Migrator) error {
 		{"bindings", "state_reason", "TEXT NOT NULL DEFAULT ''"},
 		{"bindings", "want_access", "TEXT NOT NULL DEFAULT ''"},
 		{"backup_runs", "slot_map", "TEXT NOT NULL DEFAULT ''"},
+		{"volumes", "kept_slots", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(m.db, c.table, c.column, c.def); err != nil {
 			return err
