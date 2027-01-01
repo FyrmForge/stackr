@@ -626,13 +626,6 @@ func TestCatalogGoneListIsNamedPlainly(t *testing.T) {
 func TestCatalogPickNamesTheListImage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	web := newWebLists()
-	w := newConnWorld(t, web.option("dev"))
-	w.orch.WaitMail() // the boot read is over
-	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
-	_, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
-	must(t, err)
-
 	cases := []struct {
 		name, image, want string
 		unauthorized      bool
@@ -641,15 +634,19 @@ func TestCatalogPickNamesTheListImage(t *testing.T) {
 		{"refused", "example-dns", "Acme names ghcr.io/acme/example:1.0.0. The registry refused the login, or the image is private.", true},
 		{"typed", "ghcr.io/acme/example:1.0.0@" + dg("e"), "The registry has no such image.", false},
 	}
-	read := w.orch.xinst.read
 	for _, c := range cases {
-		w.orch.xinst.read = read
-		if c.unauthorized {
-			w.orch.xinst.read = func(context.Context, string, string, string, string, func(string) bool) (*extmanifest.Manifest, error) {
-				return nil, lregistry.ErrUnauthorized
+		web := newWebLists()
+		web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
+		w := newConnWorld(t, web.option("dev"), withSetup(func(o *Orchestrator) {
+			if c.unauthorized {
+				o.xinst.read = func(context.Context, string, string, string, string, func(string) bool) (*extmanifest.Manifest, error) {
+					return nil, lregistry.ErrUnauthorized
+				}
 			}
-		}
-		_, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: c.image})
+		}))
+		_, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+		must(t, err)
+		_, err = w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: c.image})
 		bad, ok := errs.IsInvalid(err)
 		if !ok || bad.Field != "image" || bad.Msg != c.want {
 			t.Errorf("%s: got %v, want Invalid on image %q", c.name, err, c.want)
