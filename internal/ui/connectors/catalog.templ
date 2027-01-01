@@ -133,27 +133,27 @@ templ CatalogResults(v CatalogView) {
 								<input type="hidden" name="list" value={ r.ListID }/>
 								<input type="hidden" name="name" value={ r.Name }/>
 								<button type="submit" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors">
-									<span class="block text-rw-text font-medium">{ r.Label }</span>
-									<span class="block text-xs text-rw-faint">{ r.Hint }</span>
-									<span class="block text-xs text-rw-faint">{ r.Meta }</span>
+									<span class="block text-rw-text font-medium break-words">{ r.Label }</span>
+									<span class="block text-xs text-rw-faint break-words">{ r.Hint }</span>
+									<span class="block text-xs text-rw-faint break-words">{ r.Meta }</span>
 									if r.Why != "" {
-										<span class="block text-xs text-rw-muted">{ r.Why }</span>
+										<span class="block text-xs text-rw-muted break-words">{ r.Why }</span>
 									}
 									<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]/pick:flex" role="status">Reading</span>
 								</button>
 							</form>
 						} else {
 							<div class="w-full text-left rounded-lg border border-rw-border px-4 py-3 opacity-60">
-								<span class="block text-rw-muted font-medium">
+								<span class="block text-rw-muted font-medium break-words">
 									{ r.Label }
 									if r.Installed {
 										@c.Chip("installed", "accent")
 									}
 								</span>
-								<span class="block text-xs text-rw-faint">{ r.Hint }</span>
-								<span class="block text-xs text-rw-faint">{ r.Meta }</span>
+								<span class="block text-xs text-rw-faint break-words">{ r.Hint }</span>
+								<span class="block text-xs text-rw-faint break-words">{ r.Meta }</span>
 								if r.Why != "" {
-									<span class="block text-xs text-rw-muted">{ r.Why }</span>
+									<span class="block text-xs text-rw-muted break-words">{ r.Why }</span>
 								}
 							</div>
 						}

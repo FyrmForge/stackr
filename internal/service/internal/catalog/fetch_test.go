@@ -21,7 +21,9 @@ func TestFetch(t *testing.T) {
 		want     string // substring of the refusal; "" = accepted
 	}{
 		{"good", http.StatusOK, good, "", ""},
-		{"not found", http.StatusNotFound, "", "", "status 404"},
+		{"not found", http.StatusNotFound, "", "", "There is no file at that address."},
+		{"gone", http.StatusGone, "", "", "There is no file at that address."},
+		{"server error", http.StatusInternalServerError, "", "", "That address answered with an error (500)."},
 		{"too big", http.StatusOK, strings.Repeat("#", MaxSize+1), "", "larger than 512 KB"},
 		{"not a catalog", http.StatusOK, "catalog: 2\n", "", `must start with "catalog: 1"`},
 		{"aliases", http.StatusOK, "catalog: 1\nname: x\nbase: &b x\nentries:\n" + strings.Repeat("  - *b\n", 1000), "", "at most 500 entries"},

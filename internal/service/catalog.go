@@ -201,32 +201,33 @@ func (o *Orchestrator) tailscaleRef(ctx context.Context) string {
 	return ""
 }
 
-// catalogImage turns a bare word (no / : @) into the image a list names for
-// it, only of the list (id or name) when one is given. Anything else, and a
-// word no list has, comes back as it was.
-func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (string, error) {
+// catalogImage turns a bare word (no / : @) into the image a list names
+// for it, only of the list (id or name) when one is given. from is that list's
+// name when the image came from one. Anything else, and a word no list has,
+// comes back as it was.
+func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (img, from string, err error) {
 	word := strings.TrimSpace(image)
 	if word == "" || strings.ContainsAny(word, "/:@") {
-		return image, nil
+		return image, "", nil
 	}
 	// "tailscale" alone is stackr's own: another list cannot take it over
 	if word == TailscaleAlias && list == "" {
 		if ref := o.tailscaleRef(ctx); ref != "" {
-			return ref, nil
+			return ref, "", nil
 		}
-		return "", errs.Invalidf("image", "This server has no Tailscale connector image.")
+		return "", "", errs.Invalidf("image", "This server has no Tailscale connector image.")
 	}
 	copies, err := o.catalogCopies(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if list != "" {
 		copies = slices.DeleteFunc(copies, func(c catalogCopy) bool { return c.row.ID != list && !strings.EqualFold(c.row.Name, list) })
 		if len(copies) == 0 {
 			if _, err := uuid.Parse(list); err == nil { // the id of a list removed meanwhile
-				return "", errs.Invalidf("list", "That list is not there any more. Search again.")
+				return "", "", errs.Invalidf("list", "That list is not there any more. Search again.")
 			}
-			return "", errs.Invalidf("list", "There is no list called %s.", list)
+			return "", "", errs.Invalidf("list", "There is no list called %s.", list)
 		}
 	}
 	var found []catalog.Entry
@@ -240,17 +241,28 @@ func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (st
 	}
 	switch {
 	case len(found) > 1:
-		return "", errs.Invalidf("list", "%s is on more than one list: %s. Say which one.", word, strings.Join(names, ", "))
+		return "", "", errs.Invalidf("list", "%s is on more than one list: %s. Say which one.", word, strings.Join(names, ", "))
 	case len(found) == 1:
 		v, ok, why := o.bestVersion(found[0])
 		if !ok {
-			return "", errs.Invalidf("image", "%s", why)
+			return "", "", errs.Invalidf("image", "%s", why)
 		}
-		return v.Image, nil
+		return v.Image, names[0], nil
 	case list != "":
-		return "", errs.Invalidf("image", "%s is not on that list.", word)
+		return "", "", errs.Invalidf("image", "%s is not on that list.", word)
 	}
-	return image, nil
+	return image, "", nil
+}
+
+// fromList puts the list's name and the image in front of an image error on
+// a pick from a list: the reason is the registry's, the name says which entry.
+func fromList(err error, from, image string) error {
+	inv, ok := errs.IsInvalid(err)
+	if from == "" || !ok || inv.Field != "image" {
+		return err
+	}
+	name, _, _ := strings.Cut(image, "@")
+	return errs.Invalidf("image", "%s names %s. %s", from, name, inv.Msg)
 }
 
 // catalogEntryMatches says entry e of list cp is the one install in came from:

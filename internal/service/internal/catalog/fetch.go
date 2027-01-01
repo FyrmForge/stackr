@@ -76,7 +76,10 @@ func Fetch(ctx context.Context, client *http.Client, raw string) ([]byte, *Catal
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, refuse("The catalog address answered with status %d, not 200.", resp.StatusCode)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, nil, refuse("There is no file at that address.")
+		}
+		return nil, nil, refuse("That address answered with an error (%d).", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxSize+1))
 	if err != nil {

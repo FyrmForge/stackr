@@ -30,6 +30,15 @@ type CatalogRow struct {
 	Remove                         c.ConfirmView
 }
 
+// catalogError is a list's error, with a note when its last good copy is
+// still in use.
+func catalogError(r CatalogRow) string {
+	if r.Entries > 0 {
+		return r.Error + " Still using this copy."
+	}
+	return r.Error
+}
+
 // CatalogForm is an address input: the add form or an added list's edit.
 // Open shows it unfolded. Refused says this form's post was refused, so it
 // shows the reason and what was typed; the other forms of the page stay clean.
@@ -86,7 +95,7 @@ templ Catalogs(v CatalogsView) {
 templ catalogRow(r CatalogRow) {
 	<li class="py-3 text-sm space-y-2">
 		<div class="flex flex-wrap items-center gap-2">
-			<span class="text-rw-text font-medium">{ r.Name }</span>
+			<span class="min-w-0 text-rw-text font-medium break-words">{ r.Name }</span>
 			if r.Builtin {
 				@c.Chip("Built in", "accent")
 			}
@@ -110,7 +119,7 @@ templ catalogRow(r CatalogRow) {
 			<p class="font-mono text-xs text-rw-faint break-all">{ r.Address }</p>
 		}
 		if r.Error != "" {
-			<p class="text-xs text-rw-danger">{ r.Error }</p>
+			<p class="text-xs text-rw-danger">{ catalogError(r) }</p>
 		}
 		if r.Edit != nil {
 			@catalogFold(*r.Edit, "Edit", "Save")

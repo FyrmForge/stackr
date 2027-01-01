@@ -283,3 +283,32 @@ func TestCatalogsFindsTheSection(t *testing.T) {
 		t.Errorf("Find does not list Catalogs:\n%s", body)
 	}
 }
+
+// An action on a list removed in another tab draws the section again without
+// it, with the reason: not a 404.
+func TestCatalogActionsOnARemovedList(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	id := s.CatalogList(t, "Acme", "https://lists.example/acme.yml", catBody, "")
+	if err := s.Store.CatalogLists.Delete(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, a := range []struct {
+		name string
+		form url.Values
+		path string
+	}{
+		{"url", url.Values{"url": {"https://lists.example/new.yml"}}, "/url"},
+		{"on", nil, "/on"},
+		{"off", nil, "/off"},
+		{"refresh", nil, "/refresh"},
+		{"remove", nil, "/remove"},
+	} {
+		rec := s.As(t, root, "POST", "/-/admin/catalogs/"+id+a.path, a.form)
+		body := rec.Body.String()
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "That list is not there any more.") || strings.Contains(body, ">Acme<") {
+			t.Errorf("%s on a removed list = %d\n%s", a.name, rec.Code, body)
+		}
+	}
+}

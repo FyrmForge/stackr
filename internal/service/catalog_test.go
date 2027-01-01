@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
+	lregistry "github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -365,7 +367,7 @@ func TestCatalogFitsAndWhy(t *testing.T) {
 	if !older.Fits || older.Version != "1.0.0" || older.Why != "1.2.0 needs stackr >=0.9.0." {
 		t.Errorf("older = %+v", older)
 	}
-	if _, err := w.orch.catalogImage(ctx, "later", ""); !isInvalidOn(err, "image") {
+	if _, _, err := w.orch.catalogImage(ctx, "later", ""); !isInvalidOn(err, "image") {
 		t.Errorf("a word that does not fit: %v", err)
 	}
 }
@@ -613,8 +615,44 @@ func TestCatalogGoneListIsNamedPlainly(t *testing.T) {
 	ctx := context.Background()
 	w := newConnWorld(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "dev" }))
 	const gone = "0b6f3c1e-7a3e-4b8e-9f3a-2c1d5e6f7a8b"
-	_, err := w.orch.catalogImage(ctx, "example-dns", gone)
+	_, _, err := w.orch.catalogImage(ctx, "example-dns", gone)
 	if !isInvalidOn(err, "list") || strings.Contains(err.Error(), gone) || !strings.Contains(err.Error(), "not there any more") {
 		t.Fatalf("gone list: %v", err)
+	}
+}
+
+// A pick from a list whose image cannot be read names the list and the image
+// before the registry's sentence. A typed image keeps the sentence alone.
+func TestCatalogPickNamesTheListImage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
+	_, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+
+	cases := []struct {
+		name, image, want string
+		unauthorized      bool
+	}{
+		{"not found", "example-dns", "Acme names ghcr.io/acme/example:1.0.0. The registry has no such image.", false},
+		{"refused", "example-dns", "Acme names ghcr.io/acme/example:1.0.0. The registry refused the login, or the image is private.", true},
+		{"typed", "ghcr.io/acme/example:1.0.0@" + dg("e"), "The registry has no such image.", false},
+	}
+	read := w.orch.xinst.read
+	for _, c := range cases {
+		w.orch.xinst.read = read
+		if c.unauthorized {
+			w.orch.xinst.read = func(context.Context, string, string, string, string, func(string) bool) (*extmanifest.Manifest, error) {
+				return nil, lregistry.ErrUnauthorized
+			}
+		}
+		_, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: c.image})
+		bad, ok := errs.IsInvalid(err)
+		if !ok || bad.Field != "image" || bad.Msg != c.want {
+			t.Errorf("%s: got %v, want Invalid on image %q", c.name, err, c.want)
+		}
 	}
 }

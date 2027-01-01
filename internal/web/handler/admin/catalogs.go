@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/a-h/templ"
@@ -31,7 +32,7 @@ func (h *handler) mountCatalogs(g *echo.Group, a *middleware.Access) {
 	}), admin)
 	g.POST(catalogBase+"/:list/url", h.act("catalogs", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.SetCatalogListURL(c.Request().Context(), middleware.Principal(c), c.Param("list"), c.FormValue("url"))
-		return "Address saved.", nil, atURL(err)
+		return "Address saved.", nil, gone(atURL(err))
 	}), admin)
 	g.POST(catalogBase+"/:list/on", h.act("catalogs", h.switchCatalog(true)), admin)
 	g.POST(catalogBase+"/:list/off", h.act("catalogs", h.switchCatalog(false)), admin)
@@ -39,12 +40,12 @@ func (h *handler) mountCatalogs(g *echo.Group, a *middleware.Access) {
 		l, err := h.orch.RefreshCatalogList(c.Request().Context(), middleware.Principal(c), c.Param("list"))
 		if err != nil || l.Error != "" {
 			// a failed read is the row's error, not a refusal of the request
-			return "", nil, err
+			return "", nil, gone(err)
 		}
 		return "List read again.", nil, nil
 	}), admin)
 	g.POST(catalogBase+"/:list/remove", h.act("catalogs", func(c *echo.Context) (string, *service.Job, error) {
-		return "List removed.", nil, h.orch.RemoveCatalogList(c.Request().Context(), middleware.Principal(c), c.Param("list"))
+		return "List removed.", nil, gone(h.orch.RemoveCatalogList(c.Request().Context(), middleware.Principal(c), c.Param("list")))
 	}), admin)
 }
 
@@ -57,11 +58,20 @@ func atURL(err error) error {
 	return err
 }
 
+// gone answers an action on a list that was removed in another tab: the
+// section is drawn again without it, with the reason.
+func gone(err error) error {
+	if errors.Is(err, errs.ErrNotFound) {
+		return errs.Conflictf("That list is not there any more.")
+	}
+	return err
+}
+
 // switchCatalog switches a list on or off.
 func (h *handler) switchCatalog(on bool) func(*echo.Context) (string, *service.Job, error) {
 	return func(c *echo.Context) (string, *service.Job, error) {
 		if _, err := h.orch.EnableCatalogList(c.Request().Context(), middleware.Principal(c), c.Param("list"), on); err != nil {
-			return "", nil, err
+			return "", nil, gone(err)
 		}
 		if on {
 			return "List switched on.", nil, nil

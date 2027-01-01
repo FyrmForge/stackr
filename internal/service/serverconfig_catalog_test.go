@@ -95,7 +95,7 @@ func TestServerFileCatalogUnreadable(t *testing.T) {
 		last = p
 		return p.Status == "applied" || p.Status == "error"
 	})
-	if last.Status != "error" || !strings.Contains(last.Error, "status 404") {
+	if last.Status != "error" || !strings.Contains(last.Error, "There is no file at that address.") {
 		t.Errorf("status = %s, error = %q; want error with the 404 reason", last.Status, last.Error)
 	}
 }

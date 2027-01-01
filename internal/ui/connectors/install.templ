@@ -412,8 +412,8 @@ templ tsDetails(v ReviewView) {
 	</details>
 }
 
-// InstallFailed is the pick of the Tailscale connector when its install did
-// not work: one line and a retry, in the open dialog.
+// InstallFailed is the pick of a connector when its install did not work: one
+// line and, when retry is set, a retry, in the open dialog.
 templ InstallFailed(msg, retry, backURL string) {
 	<div id={ BodyID }>
 		<div class="modal-body">
@@ -421,7 +421,9 @@ templ InstallFailed(msg, retry, backURL string) {
 		</div>
 		<div class="modal-foot">
 			@back(backURL)
-			<button type="button" class="btn btn-primary btn-sm" hx-post={ retry } hx-target={ "#" + BodyID } hx-swap="outerHTML">Try again</button>
+			if retry != "" {
+				<button type="button" class="btn btn-primary btn-sm" hx-post={ retry } hx-target={ "#" + BodyID } hx-swap="outerHTML">Try again</button>
+			}
 		</div>
 	</div>
 }

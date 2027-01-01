@@ -689,13 +689,13 @@ func (o *Orchestrator) PlanConnectorInstall(ctx context.Context, by *Principal, 
 	if err := o.orgExists(ctx, in.OrgID); err != nil {
 		return ConnectorPlan{}, err
 	}
-	image, err := o.catalogImage(ctx, in.Image, in.List)
+	image, from, err := o.catalogImage(ctx, in.Image, in.List)
 	if err != nil {
 		return ConnectorPlan{}, err
 	}
 	p, _, err := o.planConnectorImage(ctx, in.OrgID, "", image, "", in.User, in.Password, in.SupportsLifecycle)
 	if err != nil {
-		return p, err
+		return p, fromList(err, from, image)
 	}
 	p.Nodes, err = o.nodeOptions(ctx, in.OrgID, "")
 	return p, err
@@ -952,14 +952,14 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	defer o.xinst.keep(in.Digest)()
-	image, err := o.catalogImage(ctx, in.Image, in.List)
+	image, from, err := o.catalogImage(ctx, in.Image, in.List)
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
 	in.Image = image // a list's image is what is kept as the source
 	row, m, n, err := o.prepareConnectorInstall(ctx, by, in)
 	if err != nil {
-		return ConnectorInstallView{}, err
+		return ConnectorInstallView{}, fromList(err, from, image)
 	}
 	if m.Lifecycle != nil {
 		run, err := o.queueConnectorInstallLifecycle(ctx, by, row, m)

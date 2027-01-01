@@ -183,7 +183,8 @@ func (p Panel) catalogTry(c *echo.Context) error {
 }
 
 // POST <base>/catalog/pick (list, name): the review of the entry, its image
-// resolved here. A refusal is in the dialog with Back and Try again.
+// resolved here. A refusal is in the dialog with Back, and Try again unless
+// the list itself is the problem.
 func (p Panel) catalogPick(c *echo.Context) error {
 	ctx, by, org := c.Request().Context(), middleware.Principal(c), p.Org(c)
 	list, name := strings.TrimSpace(c.FormValue("list")), strings.TrimSpace(c.FormValue("name"))
@@ -198,6 +199,9 @@ func (p Panel) catalogPick(c *echo.Context) error {
 			return middleware.HTTPError(err)
 		}
 		retry := p.Base(c) + "/catalog/pick?" + url.Values{"list": {from}, "name": {name}}.Encode()
+		if inv, ok := errs.IsInvalid(err); ok && inv.Field == "list" {
+			retry = "" // the list itself is the problem: the same pick cannot work
+		}
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallFailed(msg, retry, p.Back(c)))
 	}
 	v := p.reviewView(c, pl, pl.Image, "", false, nil, posted{}, "")

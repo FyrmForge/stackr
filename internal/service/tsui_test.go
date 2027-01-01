@@ -103,10 +103,10 @@ func TestTailscaleStatusUnbound(t *testing.T) {
 	if v, err = w.orch.TailscaleStatus(context.Background(), adminP()); err != nil || v.Installable {
 		t.Fatalf("built-in list off: %+v %v", v, err)
 	}
-	if _, err := w.orch.catalogImage(context.Background(), "tailscale", ""); !isInvalidOn(err, "image") {
+	if _, _, err := w.orch.catalogImage(context.Background(), "tailscale", ""); !isInvalidOn(err, "image") {
 		t.Fatalf("alias without an image: %v", err)
 	}
-	if got, _ := w.orch.catalogImage(context.Background(), "x/y@sha256:1", ""); got != "x/y@sha256:1" {
+	if got, _, _ := w.orch.catalogImage(context.Background(), "x/y@sha256:1", ""); got != "x/y@sha256:1" {
 		t.Fatalf("plain ref changed: %s", got)
 	}
 }

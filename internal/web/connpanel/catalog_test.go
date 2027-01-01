@@ -150,6 +150,22 @@ func TestCatalogPickRefusalShowsRetry(t *testing.T) {
 	})
 }
 
+// A pick whose list is gone is shown with Back only: the same pick cannot work.
+func TestCatalogPickGoneListHasNoRetry(t *testing.T) {
+	levels(t, func(t *testing.T, r *rig) {
+		const gone = "0b6f3c1e-7a3e-4b8e-9f3a-2c1d5e6f7a8b"
+		rec := r.do("POST", r.base+"/catalog/pick", url.Values{"list": {gone}, "name": {"example-dns"}})
+		body := rec.Body.String()
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("gone list pick = %d\n%s", rec.Code, body)
+		}
+		need(t, body, "That list is not there any more. Search again.", `hx-get="`+r.base+`/new?pick=1"`)
+		if strings.Contains(body, "Try again") {
+			t.Errorf("a pick on a gone list offers Try again:\n%s", body)
+		}
+	})
+}
+
 // Only the server admin reads and retries a list; a writer does not reach
 // the picker's search, and an owner gets refused the retry.
 func TestCatalogListActionsNeedAdmin(t *testing.T) {
