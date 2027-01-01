@@ -13,6 +13,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	comp "github.com/FyrmForge/stackr/internal/ui/components"
 	ui "github.com/FyrmForge/stackr/internal/ui/drawer/admin"
 )
@@ -27,11 +28,11 @@ func (h *handler) mountCatalogs(g *echo.Group, a *middleware.Access) {
 	stream.GET(g, catalogBase+"/live", wire.Flip, h.catalogsLive, admin)
 	g.POST(catalogBase, h.act("catalogs", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.AddCatalogList(c.Request().Context(), middleware.Principal(c), c.FormValue("url"))
-		return "List added.", nil, err
+		return "List added.", nil, atURL(err)
 	}), admin)
 	g.POST(catalogBase+"/:list/url", h.act("catalogs", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.SetCatalogListURL(c.Request().Context(), middleware.Principal(c), c.Param("list"), c.FormValue("url"))
-		return "Address saved.", nil, err
+		return "Address saved.", nil, atURL(err)
 	}), admin)
 	g.POST(catalogBase+"/:list/on", h.act("catalogs", h.switchCatalog(true)), admin)
 	g.POST(catalogBase+"/:list/off", h.act("catalogs", h.switchCatalog(false)), admin)
@@ -46,6 +47,15 @@ func (h *handler) mountCatalogs(g *echo.Group, a *middleware.Access) {
 	g.POST(catalogBase+"/:list/remove", h.act("catalogs", func(c *echo.Context) (string, *service.Job, error) {
 		return "List removed.", nil, h.orch.RemoveCatalogList(c.Request().Context(), middleware.Principal(c), c.Param("list"))
 	}), admin)
+}
+
+// atURL puts a taken name or address under the address field, where the other
+// refusals of a list show.
+func atURL(err error) error {
+	if no, ok := errs.IsConflict(err); ok {
+		return errs.Invalidf("url", "%s", no.Msg)
+	}
+	return err
 }
 
 // switchCatalog switches a list on or off.

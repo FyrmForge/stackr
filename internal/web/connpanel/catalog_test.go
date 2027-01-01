@@ -117,6 +117,14 @@ func TestCatalogPickResolvesAndInstalls(t *testing.T) {
 		if !strings.HasPrefix(form.Get("image"), "ghcr.io/acme/dns@sha256:") {
 			t.Fatalf("image = %q, want the pinned reference", form.Get("image"))
 		}
+		// a refused install keeps where it came from and the way back to the search
+		bad := shown(body)
+		bad.Set("digest", "sha256:"+strings.Repeat("9", 64))
+		refused := r.do("POST", r.base+"/install/apply", bad)
+		if refused.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("another digest = %d\n%s", refused.Code, refused.Body)
+		}
+		need(t, refused.Body.String(), "acme (lists.example)", `hx-get="`+r.base+`/new?pick=1"`)
 		if rec := r.do("POST", r.base+"/install/apply", form); rec.Code != http.StatusOK {
 			t.Fatalf("install = %d\n%s", rec.Code, rec.Body)
 		}

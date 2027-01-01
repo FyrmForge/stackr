@@ -121,7 +121,7 @@ templ catalogRow(r CatalogRow) {
 // catalogFold is an input behind a summary, closed at rest.
 templ catalogFold(f CatalogForm, summary, button string) {
 	<details data-form open?={ f.Open }>
-		<summary class="cursor-pointer text-sm text-rw-muted hover:text-rw-text">{ summary }</summary>
+		<summary class="cursor-pointer list-none text-sm text-rw-muted hover:text-rw-text [&::-webkit-details-marker]:hidden">{ summary }</summary>
 		<div class="mt-3">
 			@catalogForm(f, button)
 		</div>

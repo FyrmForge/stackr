@@ -421,7 +421,11 @@ func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch stri
 	if err != nil {
 		var ref *extmanifest.Refusal
 		if errors.As(err, &ref) {
-			return nil, errs.Invalidf("image", "%s", ref.Msg)
+			msg := ref.Msg
+			if ref.Key == "image" { // about the image, not a key of its manifest: a plain sentence
+				msg = sentence(strings.TrimPrefix(msg, "image: "))
+			}
+			return nil, errs.Invalidf("image", "%s", msg)
 		}
 		return nil, imageErr(err)
 	}

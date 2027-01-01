@@ -412,6 +412,9 @@ func (p Panel) installRefused(ctx context.Context, c *echo.Context, in service.C
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, false, cmp.Or(in.Source, in.Image), in.User, msg)))
 	}
 	v := p.reviewView(c, pl, cmp.Or(in.Source, in.Image), in.User, in.User != "" || in.Password != "", nil, got, msg)
+	if from := c.FormValue("from"); from != "" { // picked from a list: back to the search, not to a typed image
+		v.From, v.Back = from, p.Back(c)
+	}
 	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallReview(v))
 }
 
