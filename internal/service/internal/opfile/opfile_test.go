@@ -368,3 +368,22 @@ func TestArgvSecretsInCommand(t *testing.T) {
 		}
 	}
 }
+
+// A YAML error names the line when the parser gives one, and says a key is
+// there twice. It never echoes the file beyond a key name.
+func TestYAMLErrors(t *testing.T) {
+	tests := []struct {
+		text, want string
+	}{
+		{"name: [", "the YAML is wrong or a value has the wrong type near line 1"},
+		{"name: tinykv\nname: other\n", `the key "name" is there twice, at lines 1 and 2`},
+		{"name: tinykv\nlabel: &x 1\nversion: *y\n", "the YAML is wrong: an alias (*name) has no anchor (&name) before it"},
+		{"name: tinykv\nlabel: !!int x\n", "the YAML is wrong: a value has the wrong type"},
+	}
+	for _, tc := range tests {
+		_, err := Parse([]byte(tc.text), func(string) bool { return false })
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("Parse(%q) = %v, want %q", tc.text, err, tc.want)
+		}
+	}
+}

@@ -55,6 +55,7 @@ var (
 	outputRe    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	envHolderRe = regexp.MustCompile(`\{[a-z_]+\}`)
 	notFoundRe  = regexp.MustCompile(`line (\d+): field (\S+) not found`)
+	dupKeyRe    = regexp.MustCompile(`line (\d+): mapping key "([^"]*)" already defined at line (\d+)`)
 	lineRe      = regexp.MustCompile(`line (\d+)`)
 	// secretRef matches any expansion of exactly the variable PASSWORD, such as
 	// $PASSWORD, ${PASSWORD:-x} or ${PASSWORD%x}, and not $PASSWORD_FILE.
@@ -636,8 +637,22 @@ func yamlErr(err error) error {
 	if m := notFoundRe.FindStringSubmatch(s); m != nil {
 		return errs.Invalidf(show(m[2]), "this key is not known to this version of stackr (line %s), remove it", m[1])
 	}
+	var te *yaml.TypeError
+	if errors.As(err, &te) {
+		for _, e := range te.Errors {
+			if m := dupKeyRe.FindStringSubmatch(e); m != nil {
+				return errs.Invalidf("", "the key %s is there twice, at lines %s and %s", show(m[2]), m[3], m[1])
+			}
+		}
+	}
 	if m := lineRe.FindStringSubmatch(s); m != nil {
 		return errs.Invalidf("", "the YAML is wrong or a value has the wrong type near line %s", m[1])
+	}
+	if strings.Contains(s, "unknown anchor") {
+		return errs.Invalidf("", "the YAML is wrong: an alias (*name) has no anchor (&name) before it")
+	}
+	if strings.Contains(s, "cannot decode") {
+		return errs.Invalidf("", "the YAML is wrong: a value has the wrong type")
 	}
 	return errs.Invalidf("", "the YAML is wrong")
 }

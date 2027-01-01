@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -108,7 +109,7 @@ func (a *app) operatorRunner(update bool) func(*cobra.Command, []string) error {
 		}
 		v, err := a.call(POST, "/admin/operators/review", body)
 		if err != nil {
-			return err
+			return operatorErr(err)
 		}
 		rv := asMap(v)
 		name, version := showText(cell(rv["name"])), showText(cell(rv["version"]))
@@ -131,10 +132,28 @@ func (a *app) operatorRunner(update bool) func(*cobra.Command, []string) error {
 			"yaml": rv["yaml"], "hash": rv["hash"], "digest": rv["digest"], "source": rv["source"], "update": update,
 		})
 		if err != nil {
-			return err
+			return operatorErr(err)
 		}
 		return a.show(out, operatorCols...)
 	}
+}
+
+// operatorErr words a refused operator file for the command line. request puts
+// tile flag names on a refused field (--volumes, --yaml); those flags do not set
+// a file, so the field is named as the API named it. A refusal about the whole
+// file, named yaml or link, is its reason alone.
+func operatorErr(err error) error {
+	var e *apiErr
+	if !errors.As(err, &e) || e.Field == "" {
+		return err
+	}
+	if f := fieldFlags()[e.Field]; f != "" {
+		e.Msg = e.Field + ": " + strings.TrimPrefix(e.Msg, "--"+f+": ")
+	}
+	if e.Field == "yaml" || e.Field == "link" {
+		e.Msg = strings.TrimPrefix(e.Msg, e.Field+": ")
+	}
+	return err
 }
 
 // operatorSource is the request body for a review: a link, or the text of a

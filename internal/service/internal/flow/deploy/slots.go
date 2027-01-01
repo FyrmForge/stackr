@@ -7,6 +7,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -114,18 +115,25 @@ func (f *Flow) SlotRoom(ctx context.Context, m store.OperatedInstance, name stri
 	if held+adds <= limit {
 		return nil
 	}
-	info, _ := DescribeInstance(m)
-	noun := func(n int) string {
-		if n == 1 {
-			return info.Noun
-		}
-		return info.Noun + "s"
-	}
+	return slotsFull(name, limit, held, kept, adds)
+}
+
+// slotsFull is the refusal for a new slice on instance name, which has room for
+// limit slices and holds held of them, kept of those keep data.
+func slotsFull(name string, limit, held, kept, adds int) error {
 	switch {
 	case held < limit:
-		return errs.Conflictf("%s holds %d %s at most, and this would make %d.", name, limit, noun(limit), held+adds)
+		return errs.Conflictf("%s holds %s at most, and this would make %d.", name, sliceCount(limit), held+adds)
 	case kept > 0:
-		return errs.Conflictf("%s is full: it has %d %s, %d of them kept data. Remove one first.", name, held, noun(held), kept)
+		return errs.Conflictf("%s is full: it has %s, %d of them kept data that still holds its place. Remove one first.", name, sliceCount(held), kept)
 	}
-	return errs.Conflictf("%s is full: it has %d %s. Remove one first.", name, held, noun(held))
+	return errs.Conflictf("%s is full: it has %s. Remove one first.", name, sliceCount(held))
+}
+
+// sliceCount is n with the word slice in the right form: "1 slice", "2 slices".
+func sliceCount(n int) string {
+	if n == 1 {
+		return "1 slice"
+	}
+	return fmt.Sprintf("%d slices", n)
 }

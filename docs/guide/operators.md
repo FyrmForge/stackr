@@ -127,11 +127,11 @@ Each app that uses a slice gets read or write access. Set it in the app's tile d
 
 When the file sets `slices.max`, an instance holds that many slices at most. Each slice takes one slot. A new slice that would not fit is refused with one of these:
 
-- `<instance> holds 16 databases at most, and this would make 17.`
-- `<instance> is full: it has 16 databases. Remove one first.`
-- `<instance> is full: it has 16 databases, 2 of them kept data. Remove one first.`
+- `<instance> holds 16 slices at most, and this would make 17.`
+- `<instance> is full: it has 16 slices. Remove one first.`
+- `<instance> is full: it has 16 slices, 2 of them kept data that still holds its place. Remove one first.`
 
-Kept data counts against the limit. See the next section.
+Kept data counts against the limit, because its slot stays taken. See the next section for how to free it.
 
 ### Kept data and slots
 

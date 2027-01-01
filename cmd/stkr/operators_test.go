@@ -210,3 +210,34 @@ func TestOperatorFileText(t *testing.T) {
 		t.Errorf("no numbers text:\n%s", b.String())
 	}
 }
+
+// A refused file is worded as the file: a field is named as the API named it,
+// never as a flag, and a refusal about the whole file is its reason alone.
+func TestOperatorRefusalWording(t *testing.T) {
+	tests := []struct {
+		body, want string
+	}{
+		{`{"error":"volumes: list at least one volume","status":400,"field":"volumes"}`,
+			"error: volumes: list at least one volume"},
+		{`{"error":"yaml: Give the operator file or a link to it.","status":400,"field":"yaml"}`,
+			"error: Give the operator file or a link to it."},
+		{`{"error":"the YAML is wrong","status":400}`, "error: the YAML is wrong"},
+	}
+	for _, tc := range tests {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		useServer(t, srv.URL)
+		var out, errw strings.Builder
+		code := run(context.Background(), []string{"server", "operators", "import", opFile(t, "name: tinykv\n")}, strings.NewReader(""), &out, &errw, false)
+		srv.Close()
+		if code == 0 {
+			t.Fatalf("import of a refused file = 0")
+		}
+		got := strings.TrimSpace(errw.String())
+		if got != tc.want || strings.Contains(got, "--") {
+			t.Errorf("error = %q, want %q", got, tc.want)
+		}
+	}
+}
