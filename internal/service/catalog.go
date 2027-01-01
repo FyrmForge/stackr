@@ -214,6 +214,7 @@ func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (st
 		if ref := o.tailscaleRef(ctx); ref != "" {
 			return ref, nil
 		}
+		return "", errs.Invalidf("image", "This server has no Tailscale connector image.")
 	}
 	copies, err := o.catalogCopies(ctx)
 	if err != nil {
@@ -245,8 +246,6 @@ func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (st
 		return v.Image, nil
 	case list != "":
 		return "", errs.Invalidf("image", "%s is not on that list.", word)
-	case word == TailscaleAlias:
-		return "", errs.Invalidf("image", "This server has no Tailscale connector image.")
 	}
 	return image, nil
 }

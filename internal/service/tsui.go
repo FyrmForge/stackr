@@ -603,47 +603,6 @@ func (o *Orchestrator) endTSUpdate(id string, err error) {
 	o.ts.endUpdateWell(id)
 }
 
-// StartUpdateTailscale moves the bound install to the version on offer with no
-// review, the way the pick installs it. The update is marked running before
-// this returns and goes on in the background, whatever the client does.
-func (o *Orchestrator) StartUpdateTailscale(ctx context.Context, by *Principal) error {
-	if err := o.connAuth(by, nil); err != nil {
-		return err
-	}
-	st, b, image, err := o.tsUpdateState(ctx)
-	if err != nil {
-		return err
-	}
-	if st.Updating {
-		return errs.Conflictf("Tailscale is already updating.")
-	}
-	if !st.Available {
-		return errs.Conflictf("Tailscale is up to date.")
-	}
-	if err := o.startTSUpdate(b); err != nil {
-		return err
-	}
-	ctx = context.WithoutCancel(ctx)
-	go func() { o.endTSUpdate(b.InstallID, o.updateTailscaleTo(ctx, by, b.InstallID, image)) }()
-	return nil
-}
-
-func (o *Orchestrator) updateTailscaleTo(ctx context.Context, by *Principal, installID, ref string) error {
-	pl, err := o.PlanConnectorUpdate(ctx, by, nil, installID, ConnectorPlanIn{Image: ref, SupportsLifecycle: true})
-	if err != nil {
-		return err
-	}
-	req := ConnectorUpdateIn{Image: pl.Image, Digest: pl.Digest, Source: ref, SupportsLifecycle: true, SettingsRevision: pl.SettingsRevision}
-	if pl.Change != nil && len(pl.Change.PermissionsAdded) != 0 {
-		return errs.Conflictf("Review this update in the connector installation settings to approve its new permissions.")
-	}
-	for _, x := range pl.Permissions {
-		req.Approved = append(req.Approved, x.Name)
-	}
-	_, err = o.updateConnectorInstall(ctx, by, nil, installID, req)
-	return err
-}
-
 // TailscaleModalView is what the Tailscale connection's dialog shows; it is
 // comparable, so a live stream can send on any change.
 type TailscaleModalView struct {

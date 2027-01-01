@@ -203,6 +203,13 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 		Connections: x.v.Connections,
 		ListURL:     x.list,
 	}
+	// an update on offer is reviewed at once; the typed step stays for another image
+	if m := x.v.Catalog; m != nil {
+		v.UpdateWarn = m.Warning
+		if m.UpdateImage != "" {
+			v.UpdateReview, v.UpdateTo = x.panel+"/installs/"+x.id+"/update/review", m.Update
+		}
+	}
 	if ns, err := h.orch.ConnectorNodes(ctx, x.p, x.org, x.id); err == nil {
 		for _, n := range ns {
 			v.Nodes = append(v.Nodes, xui.NodeChoice{ID: n.ID, Name: n.Name, Why: n.Why, Current: n.ID == x.v.NodeID})

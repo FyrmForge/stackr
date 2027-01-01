@@ -83,31 +83,26 @@ func (h *handler) panel() connpanel.Panel {
 				Target:  ui.Target,
 			}
 		},
-		Back:    func(*echo.Context) string { return connBase + "/new?pick=1" },
-		Refresh: refresh,
-		Live:    h.connectorsStream,
+		Back:        func(*echo.Context) string { return connBase + "/new?pick=1" },
+		Refresh:     refresh,
+		Live:        h.connectorsStream,
+		CatalogsURL: ui.Href("catalogs"),
 	}
 }
 
 // GET /-/admin/connectors/new: the add dialog on its kind picker. Its Back
 // (?pick=1) answers only the picker, into the open dialog.
+// Tailscale is one of the lists' entries: the search shows it, and its
+// install goes through the same review as any other.
 func (h *handler) newConnector(c *echo.Context) error {
-	live := h.connectorsStream(c) // before the reads below: what changes after it draws the picker anew
-	kinds := h.panel().Kinds(c, "")
-	if t, err := h.orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c)); err == nil && t.Installable {
-		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Serves private sites over your tailnet or Headscale.", URL: connBase + "/tailscale", Post: true})
-	} else if err == nil && t.Installed && (t.Removing || t.Working) {
-		// the old one is still going: the dialog says so and draws again when the list changes
-		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Being removed. You can add it when that is done.", Disabled: true, Stream: live, Again: connBase + "/new?pick=1"})
-	} else if err == nil && !t.Installed {
-		// not bound and not installable means no image in this build
-		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Not available in this build.", Disabled: true})
+	pv, err := h.panel().Picker(c, h.panel().Kinds(c, ""), true)
+	if err != nil {
+		return middleware.HTTPError(err)
 	}
-	kinds = append(kinds, h.panel().InstallKind(c))
 	if c.QueryParam("pick") != "" {
-		return respond.HTML(c, http.StatusOK, connectors.Picker(kinds))
+		return respond.HTML(c, http.StatusOK, connectors.PickerCatalog(pv))
 	}
-	return respond.HTML(c, http.StatusOK, connectors.Modal("Add a connector", refresh(c), connectors.Picker(kinds)))
+	return respond.HTML(c, http.StatusOK, connectors.Modal("Add a connector", refresh(c), connectors.PickerCatalog(pv)))
 }
 
 // connectorRows is the list's rows: every server connector, each summed up

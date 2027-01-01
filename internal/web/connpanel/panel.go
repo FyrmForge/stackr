@@ -49,6 +49,8 @@ type Panel struct {
 	Drawer  func(c *echo.Context, conn service.Connector) string
 	Live    func(c *echo.Context) string // the list's stream, ?was= the state it is in now (nil = Refresh + "/live", no mark)
 	Only    string                       // the capability the level lists ("" = every connector)
+	// CatalogsURL is the server's Catalogs settings section; the server level only.
+	CatalogsURL string
 }
 
 // joinLive is what a Joining dialog watches: the list's stream and the GET that
@@ -631,6 +633,13 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	// what the lists say about the installs here; a viewer who may not manage gets none
+	installs := map[string]service.ConnectorInstallView{}
+	if ins, err := p.Orch.ConnectorInstalls(ctx, middleware.Principal(c), org); err == nil {
+		for _, in := range ins {
+			installs[service.ConnectorKindName(in.ID)] = in
+		}
+	}
 	var out []connectors.Row
 	for _, k := range cs {
 		if p.Only != "" && !slices.Contains(k.Capabilities, p.Only) {
@@ -675,11 +684,17 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		default:
 			r.Actions = []connectors.Action{{Label: "Settings", URL: settings}}
 		}
+		held := false
 		if org == nil && p.Orch.TailscaleRowSub(ctx, k.ID) != "" {
 			st, _ := p.Orch.TailscaleUpdateState(ctx)
 			r.Updating, r.UpdateErr = st.Updating, st.Err
-			if st.Available && !st.Updating && !st.Blocked {
-				r.UpdateURL = p.Base(c) + "/" + k.ID + "/tailscale/update"
+			held = st.Updating || st.Blocked
+		}
+		// the update is the review of the list's version, never a button that installs
+		if in := installs[k.Kind]; in.Catalog != nil {
+			r.UpdateWarn = in.Catalog.Warning
+			if in.Catalog.UpdateImage != "" && !held {
+				r.UpdateURL, r.UpdateTo = p.Base(c)+"/installs/"+in.ID+"/update/review", in.Catalog.Update
 			}
 		}
 		if org == nil && r.Idle == "" {

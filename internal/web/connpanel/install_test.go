@@ -237,8 +237,8 @@ lifecycle:
 func TestInstallPickerAndStepOne(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		body := r.do("GET", r.base+"/new?pick=1", nil).Body.String()
-		need(t, body, "Install a connector", "Run one somebody else wrote.", `hx-get="`+r.base+`/install"`)
-		if strings.LastIndex(body, "Install a connector") < strings.LastIndex(body, `class="block text-rw-text font-medium"`) {
+		need(t, body, "Install from an image", "Type the image of a connector somebody else wrote.", `hx-get="`+r.base+`/install"`)
+		if strings.LastIndex(body, "Install from an image") < strings.LastIndex(body, "Search connectors") {
 			t.Errorf("the install row is not last:\n%s", body)
 		}
 		b := r.do("GET", r.base+"/install", nil).Body.String()
@@ -584,9 +584,9 @@ func TestInstallAccess(t *testing.T) {
 	}
 	// a writer who is no owner sees the picker without the row
 	if rec := s.As(t, member, "GET", orgBase+"/new", nil); rec.Code == http.StatusOK {
-		lack(t, rec.Body.String(), "Install a connector")
+		lack(t, rec.Body.String(), "Install from an image")
 	}
-	need(t, s.Do(t, "GET", orgBase+"/new", nil).Body.String(), "Install a connector")
+	need(t, s.Do(t, "GET", orgBase+"/new", nil).Body.String(), "Install from an image")
 	// state changing routes answer only POST, behind the cross site guard
 	if rec := s.Do(t, "GET", orgBase+"/install/apply", nil); rec.Code == http.StatusOK {
 		t.Errorf("GET apply = %d", rec.Code)

@@ -31,7 +31,6 @@ import (
 func (p Panel) MountTailscale(g *echo.Group, prefix string, gate, switchGate echo.MiddlewareFunc) {
 	g.GET(prefix+"/:connector/tailscale", p.tsLines, gate, p.Alive)
 	stream.GET(g, prefix+"/:connector/tailscale/live", wire.Flip, p.tsLive, gate)
-	g.POST(prefix+"/:connector/tailscale/update", p.tsUpdate, gate, p.Alive)
 	g.POST(prefix+"/:connector/tailscale/retry", p.tsRetry, gate, p.Alive)
 	g.POST(prefix+"/:connector/tailscale/force", p.tsForce, gate, p.Alive)
 	g.POST(prefix+"/:connector/tailscale/panel", p.tsPanel, switchGate, p.Alive)
@@ -48,6 +47,8 @@ func (p Panel) tsView(ctx context.Context, c *echo.Context, id, msg string) (con
 		return connectors.TailscaleView{}, err
 	}
 	base := p.Base(c) + "/" + id + "/tailscale"
+	// the update is the review of the list's version, never a button that installs
+	review := p.Base(c) + "/installs/" + p.Orch.TailscaleConnectionInstallID(ctx, id) + "/update/review"
 	var status, tone string
 	if k, err := p.Orch.ConnectorKnown(ctx, nil, id); err == nil {
 		status, tone = statusChip(k, m.Chip)
@@ -57,7 +58,7 @@ func (p Panel) tsView(ctx context.Context, c *echo.Context, id, msg string) (con
 		ID: id, Name: m.Name, Device: m.Device, Update: m.Update.Available && !m.Update.Updating && !m.Update.Blocked, Updating: m.Update.Updating, PanelOn: m.PanelOn, Held: m.Held || m.PausedNote != "", Switch: m.Connected,
 		Joining: m.Joining, Saved: m.Saved,
 		HeldNote: cmp.Or(m.PausedNote, service.PanelHeldNote), Hint: service.PanelTailscaleHint, Error: cmp.Or(msg, m.JoinError, m.Update.Err),
-		Section: base, Live: base + "/live?was=" + stream.Mark(fmt.Sprintf("%+v", m)), UpdateURL: base + "/update", PanelURL: base + "/panel",
+		Section: base, Live: base + "/live?was=" + stream.Mark(fmt.Sprintf("%+v", m)), UpdateURL: review, PanelURL: base + "/panel",
 		Headscale: m.Headscale, Records: m.Records, Hash: m.Hash, Check: m.Check, Applied: m.Applied, NoRecords: m.NoRecords, AppliedURL: base + "/applied",
 	}, nil
 }
@@ -81,19 +82,6 @@ func (p Panel) tsAnswer(c *echo.Context, actErr error) error {
 
 // GET <base>/:connector/tailscale: the lines.
 func (p Panel) tsLines(c *echo.Context) error { return p.tsAnswer(c, nil) }
-
-// POST <base>/:connector/tailscale/update: the bundled connector version, no review.
-func (p Panel) tsUpdate(c *echo.Context) error {
-	ctx := applyCtx(c)
-	if _, err := p.tsView(ctx, c, c.Param("connector"), ""); err != nil {
-		return middleware.HTTPError(err)
-	}
-	err := p.Orch.StartUpdateTailscale(ctx, middleware.Principal(c)) // answers at once: the row shows Updating
-	if c.FormValue("row") != "" {
-		return p.rowAnswer(c, err)
-	}
-	return p.tsAnswer(c, err)
-}
 
 // POST <base>/:connector/tailscale/retry: the cleanup of a removal asked again
 // and waited for; the row again, or nothing once the removal is done.

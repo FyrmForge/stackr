@@ -42,7 +42,7 @@ func tsModalX(t *testing.T) (s *webtest.Site, do func(method, path string, form 
 		rec := s.As(t, root, method, path, form)
 		return rec.Code, rec.Body.String()
 	}
-	if code, body := do("POST", "/-/admin/connectors/tailscale", url.Values{}); code != http.StatusOK {
+	if code, body := tsPick(t, do); code != http.StatusOK {
 		t.Fatalf("pick: %d %s", code, body)
 	}
 	ctx := context.Background()
@@ -110,12 +110,13 @@ func reportPanelPreflight(t *testing.T, s *webtest.Site, host string) {
 // version with no review; the line is gone after, and nothing says "Tailscale
 // Tailscale".
 func TestAdminTailscaleModalUpdate(t *testing.T) {
-	_, do, base := tsModal(t)
+	s, do, base := tsModal(t)
 	_, dlg := do("GET", base+"/settings", nil)
-	tsHas(t, dlg, "Update available", ">Update</button>", `hx-post="`+base+`/tailscale/update"`, `name="panel_tailscale"`, "Panel access", `sse-connect="`+base+`/tailscale/live?was=`)
-	tsLacks(t, dlg, "Tailscale <span", "Tailscale Tailscale")
+	review := tsReviewPath(t, s, base)
+	tsHas(t, dlg, "Update available", ">Update</button>", `hx-get="`+review+`"`, `name="panel_tailscale"`, "Panel access", `sse-connect="`+base+`/tailscale/live?was=`)
+	tsLacks(t, dlg, "Tailscale <span", "Tailscale Tailscale", `/tailscale/update"`)
 
-	code, body := do("POST", base+"/tailscale/update", url.Values{})
+	code, body := tsUpdate(t, s, do, base)
 	if code != http.StatusOK {
 		t.Fatalf("update: %d %s", code, body)
 	}
@@ -123,10 +124,10 @@ func TestAdminTailscaleModalUpdate(t *testing.T) {
 	_, dlg = do("GET", base+"/settings", nil)
 	tsLacks(t, dlg, "Update available")
 
-	code, body = do("POST", base+"/tailscale/update", url.Values{})
-	tsHas(t, body, "already updating")
-	if code != http.StatusUnprocessableEntity {
-		t.Errorf("second update = %d", code)
+	// nothing is on offer any more: the update dialog asks for an image, as before
+	code, body = do("GET", "/-/admin/connectors/installs/"+tsInstall(t, s, base)+"/update/review", nil)
+	if code != http.StatusOK || !strings.Contains(body, "Step 1 of 3: Image") {
+		t.Errorf("update with nothing on offer = %d %s", code, body)
 	}
 }
 
@@ -155,22 +156,23 @@ func TestAdminTailscaleModalSwitch(t *testing.T) {
 // while an update is available; the button posts to the dialog's update route
 // and answers with the row.
 func TestAdminTailscaleRowUpdate(t *testing.T) {
-	_, do, base := tsModal(t)
+	s, do, base := tsModal(t)
+	review := tsReviewPath(t, s, base)
 	_, list := do("GET", "/-/admin/connectors", nil)
-	tsHas(t, list, "Update available", `hx-post="`+base+`/tailscale/update"`, ">Update</button>")
+	tsHas(t, list, "Update available", `hx-get="`+review+`"`, ">Update</button>")
 
-	code, body := do("POST", base+"/tailscale/update", url.Values{"row": {"1"}})
+	code, body := tsUpdate(t, s, do, base)
 	if code != http.StatusOK {
 		t.Fatalf("update: %d %s", code, body)
 	}
 	tsLacks(t, body, "Update available", "alert")
 	_, list = do("GET", "/-/admin/connectors", nil)
-	tsLacks(t, list, "Update available", "/tailscale/update")
+	tsLacks(t, list, "Update available", "/update/review")
 
-	code, body = do("POST", base+"/tailscale/update", url.Values{"row": {"1"}})
-	tsHas(t, body, "already updating") // the job holds the row until the new device reports
-	if code != http.StatusUnprocessableEntity {
-		t.Errorf("second update = %d", code)
+	// nothing is on offer any more: the update dialog asks for an image, as before
+	code, body = do("GET", "/-/admin/connectors/installs/"+tsInstall(t, s, base)+"/update/review", nil)
+	if code != http.StatusOK || !strings.Contains(body, "Step 1 of 3: Image") {
+		t.Errorf("update with nothing on offer = %d %s", code, body)
 	}
 }
 
@@ -186,7 +188,7 @@ func TestAdminTailscaleUpdatingRerender(t *testing.T) {
 	})
 	done := make(chan int, 1)
 	go func() {
-		code, body := do("POST", base+"/tailscale/update", url.Values{"row": {"1"}})
+		code, body := tsUpdate(t, s, do, base)
 		if code != http.StatusOK {
 			t.Log(code, body)
 		}
@@ -199,11 +201,11 @@ func TestAdminTailscaleUpdatingRerender(t *testing.T) {
 	}
 	_, list := do("GET", "/-/admin/connectors", nil)
 	tsHas(t, list, "Updating")
-	tsLacks(t, list, "Update available", "/tailscale/update")
+	tsLacks(t, list, "Update available", "/update/review")
 	_, lines := do("GET", base+"/tailscale", nil)
 	tsHas(t, lines, "Updating")
-	tsLacks(t, lines, "Update available", "/tailscale/update")
-	if code, body := do("POST", base+"/tailscale/update", url.Values{}); code != http.StatusUnprocessableEntity || !strings.Contains(body, "already updating") {
+	tsLacks(t, lines, "Update available", "/update/review")
+	if code, body := tsUpdate(t, s, do, base); code != http.StatusUnprocessableEntity || !strings.Contains(body, "already updating") {
 		t.Errorf("second click = %d %s", code, body)
 	}
 	// the dialog's status chip follows the same busy state, not a green Working

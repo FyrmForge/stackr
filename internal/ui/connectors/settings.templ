@@ -189,11 +189,10 @@ templ Tailscale(v TailscaleView) {
 			<p class="flex items-center gap-2 text-xs text-rw-muted" role="status">Updating. This can take a few minutes.</p>
 		}
 		if v.Update {
-			<form hx-post={ v.UpdateURL } hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML" class="group flex flex-wrap items-center gap-2">
-				<span class="text-sm text-rw-text group-[.htmx-request]:hidden">Update available</span>
-				<button type="submit" class="btn btn-primary btn-sm group-[.htmx-request]:hidden">Update</button>
-				<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:inline-flex" role="status">Updating. This can take a few minutes.</span>
-			</form>
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="text-sm text-rw-text">Update available</span>
+				<button type="button" class="btn btn-primary btn-sm" hx-get={ v.UpdateURL } hx-target={ "#" + SlotID }>Update</button>
+			</div>
 		}
 		if v.Headscale {
 			@headscaleRecords(v)

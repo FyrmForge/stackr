@@ -1,0 +1,188 @@
+package connpanel
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/FyrmForge/hamr/pkg/respond"
+	"github.com/labstack/echo/v5"
+
+	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/ui/connectors"
+)
+
+// The add dialog's catalog search: the results come from the lists' copies
+// (never the network), the lists are read once when the dialog draws, and a
+// pick sends the list id and the entry's name: the server resolves the image.
+
+// builtinList is the id of the built-in list. Only an own list shows its host.
+const builtinList = "default"
+
+// Picker is the add dialog's first screen at this level: the kinds given and,
+// with catalog set (the viewer may install and search), the search and the
+// install row last.
+func (p Panel) Picker(c *echo.Context, kinds []connectors.Kind, catalog bool) (connectors.PickerView, error) {
+	v := connectors.PickerView{Kinds: kinds}
+	if !catalog {
+		return v, nil
+	}
+	cv, err := p.catalogView(c, "")
+	if err != nil {
+		return v, err
+	}
+	v.Catalog = &cv
+	install := p.InstallKind(c)
+	v.Install = &install
+	return v, nil
+}
+
+// catalogView is the search block for q, the results as the cache has them.
+func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, error) {
+	ctx, by, org := c.Request().Context(), middleware.Principal(c), p.Org(c)
+	base := p.Base(c)
+	s, err := p.Orch.SearchCatalog(ctx, by, org, q)
+	if err != nil {
+		return connectors.CatalogView{}, err
+	}
+	v := connectors.CatalogView{
+		Search: base + "/catalog/results", Refresh: base + "/catalog/refresh", Pick: base + "/catalog/pick", Q: q,
+	}
+	if org == nil {
+		v.Catalogs = p.CatalogsURL
+		lists, err := p.Orch.CatalogLists(ctx, by)
+		if err != nil {
+			return v, err
+		}
+		on := false
+		for _, l := range lists {
+			on = on || l.Enabled
+			if l.Enabled && l.Error != "" {
+				v.Notes = append(v.Notes, connectors.CatalogNote{Text: staleNote(l), Try: base + "/catalog/retry?" + url.Values{"list": {l.ID}}.Encode()})
+			}
+		}
+		v.Off = !on
+	} else {
+		for _, n := range s.Notes {
+			v.Notes = append(v.Notes, connectors.CatalogNote{Text: n})
+		}
+	}
+	// Tailscale being removed is kept as it is: muted, and the picker draws again when the list moves
+	removing := false
+	if org == nil {
+		if t, err := p.Orch.TailscaleStatus(ctx, by); err == nil {
+			removing = t.Removing
+		}
+	}
+	for _, r := range s.Results {
+		row := connectors.CatalogRow{
+			ListID: r.ListID, Name: r.Name, Label: r.Label, Hint: r.Hint,
+			Meta: catalogMeta(r), Fits: r.Fits, Installed: r.Installed, Why: r.Why,
+		}
+		if removing && r.Name == service.TailscaleAlias && r.ListID == builtinList {
+			row.Fits, row.Installed, row.Why = false, false, "Being removed. You can add it when that is done."
+			v.Stream, v.Again = p.joinLive(c).Stream, base+"/new?pick=1"
+		}
+		v.Rows = append(v.Rows, row)
+	}
+	return v, nil
+}
+
+// staleNote says a list could not be read and which copy is shown instead.
+func staleNote(l service.CatalogList) string {
+	used := "that came with stackr"
+	if !l.BakedIn && l.FetchedAt != nil {
+		used = "from " + l.Age
+	}
+	return fmt.Sprintf("%s could not be refreshed. Showing the copy %s. %s", l.Name, used, l.Error)
+}
+
+// listFrom is where an entry comes from: the list's name, with its host for an own list.
+func listFrom(r service.CatalogResult) string {
+	if r.ListID == builtinList || r.ListHost == "" {
+		return r.List
+	}
+	return r.List + " (" + r.ListHost + ")"
+}
+
+// catalogMeta is the small line under a result: publisher, version, the list.
+func catalogMeta(r service.CatalogResult) string {
+	var parts []string
+	if r.Publisher != "" {
+		parts = append(parts, r.Publisher)
+	}
+	if r.Version != "" {
+		parts = append(parts, r.Version)
+	}
+	return strings.Join(append(parts, "from "+listFrom(r)), ", ")
+}
+
+// GET <base>/catalog/results?q=: the results region for the words typed.
+func (p Panel) catalogResults(c *echo.Context) error {
+	v, err := p.catalogView(c, c.FormValue("q"))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	return respond.HTML(c, http.StatusOK, connectors.CatalogResults(v))
+}
+
+// GET <base>/catalog/refresh: the dialog opened, so the lists are read (the
+// ones due). The answer is the event that makes the search field ask again.
+func (p Panel) catalogRefresh(c *echo.Context) error {
+	p.Orch.RefreshCatalogs(c.Request().Context(), middleware.Principal(c), p.Org(c))
+	c.Response().Header().Set("HX-Trigger", "catalogs-read")
+	return c.NoContent(http.StatusNoContent)
+}
+
+// POST <base>/catalog/retry?list=&q=: the server admin's retry of one list now.
+func (p Panel) catalogTry(c *echo.Context) error {
+	if p.Org(c) != nil {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	if _, err := p.Orch.RefreshCatalogList(c.Request().Context(), middleware.Principal(c), c.FormValue("list")); err != nil {
+		return middleware.HTTPError(err)
+	}
+	return p.catalogResults(c)
+}
+
+// POST <base>/catalog/pick (list, name): the review of the entry, its image
+// resolved here. A refusal is in the dialog with Back and Try again.
+func (p Panel) catalogPick(c *echo.Context) error {
+	ctx, by, org := c.Request().Context(), middleware.Principal(c), p.Org(c)
+	list, name := strings.TrimSpace(c.FormValue("list")), strings.TrimSpace(c.FormValue("name"))
+	from := list
+	if name == service.TailscaleAlias && list == builtinList {
+		list = "" // the server's own Tailscale image, the dev override first
+	}
+	pl, err := p.Orch.PlanConnectorInstall(ctx, by, service.ConnectorPlanIn{OrgID: org, Image: name, List: list, SupportsLifecycle: true})
+	if err != nil {
+		msg, ok := refusal(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		retry := p.Base(c) + "/catalog/pick?" + url.Values{"list": {from}, "name": {name}}.Encode()
+		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallFailed(msg, retry, p.Back(c)))
+	}
+	v := p.reviewView(c, pl, pl.Image, "", false, nil, posted{}, "")
+	v.From = p.fromList(ctx, by, org, from, name)
+	v.Back = p.Back(c)
+	return respond.HTML(c, http.StatusOK, connectors.InstallReview(v))
+}
+
+// fromList is the "From" line of the review: the list the entry was picked from.
+func (p Panel) fromList(ctx context.Context, by *service.Principal, org *string, list, name string) string {
+	s, err := p.Orch.SearchCatalog(ctx, by, org, name)
+	if err != nil {
+		return ""
+	}
+	for _, r := range s.Results {
+		if r.ListID == list && r.Name == name {
+			return listFrom(r)
+		}
+	}
+	return ""
+}

@@ -212,9 +212,6 @@ func TestTailscaleLifecycleForcePreservesTailnetOnlyPanel(t *testing.T) {
 	if st, err := w.orch.TailscaleUpdateState(ctx); err != nil || !st.Blocked {
 		t.Fatalf("update during removal: %+v %v", st, err)
 	}
-	if err := w.orch.StartUpdateTailscale(ctx, adminP()); !isConflict(err) {
-		t.Fatalf("async update during removal: %v", err)
-	}
 	if _, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, in.ID, ConnectorUpdateIn{Digest: dg("b"), SupportsLifecycle: true}); !isConflict(err) {
 		t.Fatalf("update during removal: %v", err)
 	}

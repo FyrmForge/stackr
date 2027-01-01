@@ -85,7 +85,7 @@ func (h *handler) mountDNS(site *echo.Group, a *middleware.Access) {
 	site.GET(conn+"/new", h.newOrgConnector, write)
 }
 
-// kinds is the add dialog's picker, by what the viewer may add.
+// kinds is the add dialog's built-in kinds, by what the viewer may add.
 func (h *handler) kinds(c *echo.Context) []connectors.Kind {
 	s := middleware.ScopeOf(c)
 	var out []connectors.Kind
@@ -96,23 +96,36 @@ func (h *handler) kinds(c *echo.Context) []connectors.Kind {
 		for _, k := range h.panel().KindsFor(c, service.CapDNS) {
 			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: connBase(c) + "/new/" + k.Name})
 		}
-		out = append(out, h.panel().InstallKind(c))
 	}
 	return out
 }
 
+// picker is the add dialog's first screen: the kinds, then, for a viewer who
+// may manage, the catalog search and the install row.
+func (h *handler) picker(c *echo.Context) (connectors.PickerView, error) {
+	return h.panel().Picker(c, h.kinds(c), can(c, middleware.ScopeOf(c), "connector.manage"))
+}
+
 // addDialog is the add dialog on its kind picker.
-func (h *handler) addDialog(c *echo.Context) templ.Component {
-	return connectors.Modal("Add a connector", orgRefresh(c), connectors.Picker(h.kinds(c)))
+func (h *handler) addDialog(c *echo.Context) (templ.Component, error) {
+	pv, err := h.picker(c)
+	if err != nil {
+		return nil, err
+	}
+	return connectors.Modal("Add a connector", orgRefresh(c), connectors.PickerCatalog(pv)), nil
 }
 
 // GET /:org/-/drawer/connectors/new: the add dialog. Its Back (?pick=1)
 // answers only the picker, into the open dialog.
 func (h *handler) newOrgConnector(c *echo.Context) error {
-	if c.QueryParam("pick") != "" {
-		return respond.HTML(c, http.StatusOK, connectors.Picker(h.kinds(c)))
+	pv, err := h.picker(c)
+	if err != nil {
+		return middleware.HTTPError(err)
 	}
-	return respond.HTML(c, http.StatusOK, h.addDialog(c))
+	if c.QueryParam("pick") != "" {
+		return respond.HTML(c, http.StatusOK, connectors.PickerCatalog(pv))
+	}
+	return respond.HTML(c, http.StatusOK, connectors.Modal("Add a connector", orgRefresh(c), connectors.PickerCatalog(pv)))
 }
 
 // connectorsTab is the list: the org's own connectors (a git one opens its
@@ -126,7 +139,7 @@ func (h *handler) connectorsTab(c *echo.Context, og *service.Org) (templ.Compone
 		Synced: h.panel().Synced(c),
 		Moved:  h.panel().Moved(c),
 	}
-	if len(h.kinds(c)) > 0 {
+	if len(h.kinds(c)) > 0 || can(c, middleware.ScopeOf(c), "connector.manage") {
 		v.Add = connBase(c) + "/new"
 	}
 	rows, err := h.panel().Rows(c)
@@ -165,7 +178,9 @@ func (h *handler) connectorsTab(c *echo.Context, og *service.Org) (templ.Compone
 	}
 	var open templ.Component
 	if c.QueryParam("add") != "" {
-		open = h.addDialog(c)
+		if open, err = h.addDialog(c); err != nil {
+			return nil, err
+		}
 	} else if can(c, middleware.ScopeOf(c), "dns.manage") {
 		// the Managed DNS tab links a domain's Change scope and records here
 		if open, err = h.panel().OpenDomain(c); err != nil {

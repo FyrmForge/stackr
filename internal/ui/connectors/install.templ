@@ -59,6 +59,7 @@ type ReviewView struct {
 	Error      string // a refusal of the last try, over the review
 
 	Label, Hint, Version string
+	From                 string // the list the entry came from, with the host of an own list; "" = none
 	Jobs                 []string
 	Perms                []Perm
 	Hosts                []Host
@@ -255,6 +256,11 @@ templ Review(v ReviewView) {
 				}
 				@fact("Version") {
 					{ v.Version }
+				}
+				if v.From != "" {
+					@fact("From") {
+						{ v.From }
+					}
 				}
 			</div>
 		</div>

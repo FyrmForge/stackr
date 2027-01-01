@@ -75,13 +75,13 @@ func TestAdminTailscaleIsPickedNotInstalledByButton(t *testing.T) {
 	list := do("GET", "/-/admin/connectors", nil)
 	tsLacks(t, list, "Install Tailscale")
 	picker := do("GET", "/-/admin/connectors/new", nil)
-	tsHas(t, picker, `hx-post="/-/admin/connectors/tailscale"`, "Serves private sites over your tailnet or Headscale.")
+	tsHas(t, picker, `name="name" value="tailscale"`, "Serves private sites over your tailnet or Headscale.")
 
 	if rec := s.Do(t, "GET", "/-/admin/connectors/new", nil); rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "/connectors/tailscale") {
 		t.Error("picker shown to a non-admin")
 	}
 
-	// no image set and the built-in list off: no entry
+	// the built-in list off: Tailscale is not listed, and the dialog says no list is on
 	s2 := webtest.New(t)
 	l, err := s2.Store.CatalogLists.Get(context.Background(), "default")
 	if err != nil {
@@ -93,15 +93,15 @@ func TestAdminTailscaleIsPickedNotInstalledByButton(t *testing.T) {
 	}
 	root := s2.Session(t, s2.User(t, "root@y.test", true))
 	body := s2.As(t, root, "GET", "/-/admin/connectors/new", nil).Body.String()
-	tsLacks(t, body, `/connectors/tailscale"`)
-	tsHas(t, body, "Tailscale", "Not available in this build.", "disabled")
+	tsLacks(t, body, `name="name" value="tailscale"`, "Not available in this build.")
+	tsHas(t, body, "No list is switched on.")
 }
 
 // A legacy bundled image opens setup in the same dialog.
 func TestAdminLegacyTailscalePickOpensSetup(t *testing.T) {
 	_, do := tsSite(t)
 
-	setup := do("POST", "/-/admin/connectors/tailscale", url.Values{})
+	setup := tsPickBody(t, do)
 	tsHas(t, setup, `name="mode"`, "/-/admin/connectors/new/x-", "Joining your tailnet. This can take a minute.",
 		"<details><summary", ">Details</summary>", "Can see your addresses", "your Headscale address if you use Headscale", `name="memory"`, `name="cpu"`, "Runs on controller.", `name="pick"`)
 	tsLacks(t, setup, "/tailscale/cancel", `name="node"`, "Step 2 of", "Review what it may do", "Install</button>", "warnings.write", "addresses.read",
@@ -114,7 +114,8 @@ func TestAdminLegacyTailscalePickOpensSetup(t *testing.T) {
 
 	// installed, not connected: no entry to install again, a row in the list
 	picker := do("GET", "/-/admin/connectors/new", nil)
-	tsLacks(t, picker, `hx-post="/-/admin/connectors/tailscale"`)
+	tsLacks(t, picker, `name="name" value="tailscale"`)
+	tsHas(t, picker, "installed")
 	list := do("GET", "/-/admin/connectors", nil)
 	tsHas(t, list, "Tailscale", "Setup not finished", ">Finish setup</button>", "/connectors/new/x-", "?modal=1")
 
@@ -129,7 +130,7 @@ func TestAdminLegacyTailscalePickOpensSetup(t *testing.T) {
 // nothing is wired to the dialog's close.
 func TestAdminTailscaleCloseKeepsPickInstall(t *testing.T) {
 	s, do := tsSite(t)
-	do("POST", "/-/admin/connectors/tailscale", url.Values{})
+	tsPickBody(t, do)
 	rows, err := s.Store.ConnectorInstalls.ListAll(context.Background())
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("installs: %v %v", rows, err)
@@ -142,12 +143,12 @@ func TestAdminTailscaleCloseKeepsPickInstall(t *testing.T) {
 func TestAdminTailscalePickFailureOffersRetry(t *testing.T) {
 	s := webtest.NewWith(t, nil, func(c *service.Config) { c.TailscaleImage = tsRef })
 	root := s.Session(t, s.User(t, "root@z.test", true))
-	rec := s.As(t, root, "POST", "/-/admin/connectors/tailscale", url.Values{})
+	rec := s.As(t, root, "POST", "/-/admin/connectors/catalog/pick", url.Values{"list": {"default"}, "name": {"tailscale"}})
 	body := rec.Body.String()
 	if rec.Code == http.StatusOK {
-		t.Fatalf("unreadable image installed: %s", body)
+		t.Fatalf("unreadable image reviewed: %s", body)
 	}
-	tsHas(t, body, "Try again", `hx-post="/-/admin/connectors/tailscale"`)
+	tsHas(t, body, "Try again", `hx-post="/-/admin/connectors/catalog/pick?`)
 	if rows, err := s.Store.ConnectorInstalls.ListAll(context.Background()); err != nil || len(rows) != 0 {
 		t.Fatalf("installs: %v %v", rows, err)
 	}
@@ -185,7 +186,7 @@ func TestAdminTailscaleJoiningDialogStreamHasAMark(t *testing.T) {
 	do := func(method, path string, form url.Values) string {
 		return s.As(t, root, method, path, form).Body.String()
 	}
-	do("POST", "/-/admin/connectors/tailscale", url.Values{})
+	tsPickBody(t, do)
 	ctx := context.Background()
 	rows, err := s.Store.ConnectorInstalls.ListAll(ctx)
 	if err != nil || len(rows) != 1 {
@@ -207,7 +208,7 @@ func TestAdminTailscalePickRequiresLifecycleApproval(t *testing.T) {
 	s := webtest.NewWith(t, nil, func(c *service.Config) { c.TailscaleImage = tsRef })
 	s.Connectors(t).Release(tsRef, servicetest.Digest("a"), bundledTSManifest(t))
 	root := s.Session(t, s.User(t, "root@x.test", true))
-	rec := s.As(t, root, "POST", "/-/admin/connectors/tailscale", url.Values{})
+	rec := s.As(t, root, "POST", "/-/admin/connectors/catalog/pick", url.Values{"list": {"default"}, "name": {"tailscale"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("pick: %d %s", rec.Code, rec.Body)
 	}

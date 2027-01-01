@@ -66,7 +66,8 @@ type Row struct {
 	Drawer, Push            string // GET into #drawer-body, and the URL it pushes
 	Actions                 []Action
 	Updating                bool          // the Tailscale update runs now: the server says so
-	UpdateURL, UpdateErr    string        // the Tailscale row with an update: POST that; UpdateErr is why an action on the row was refused or failed
+	UpdateURL, UpdateErr    string        // the row with an update on offer: GET the update review; UpdateErr is why an action on the row was refused or failed
+	UpdateTo, UpdateWarn    string        // the version on offer; the list's warning about this install's image
 	Busy                    string        // a job on the row runs now (held by the server): the words next to the spinner, no actions
 	Retry                   string        // POST: retry a removal whose cleanup failed
 	Force                   c.ConfirmView // the removal without the cleanup, behind a confirm; Action "" = none
@@ -253,6 +254,9 @@ templ row(r Row) {
 					<span class="[li:has(.htmx-request)_&]:hidden">
 						@c.Chip("Update available", "accent")
 					</span>
+					if r.UpdateTo != "" {
+						<span class="text-xs text-rw-faint">{ r.UpdateTo }</span>
+					}
 				}
 				if r.Updating && r.Idle == "" {
 					@c.Chip("Updating", "accent")
@@ -261,6 +265,9 @@ templ row(r Row) {
 		</div>
 		if r.Detail != "" {
 			<p class="font-mono text-xs text-rw-faint break-all">{ r.Detail }</p>
+		}
+		if r.UpdateWarn != "" {
+			<p class="text-xs text-rw-faint">{ r.UpdateWarn }</p>
 		}
 		if r.bar() {
 		<div class="flex flex-wrap items-center gap-2">
@@ -280,10 +287,7 @@ templ row(r Row) {
 				<button type="button" class="btn btn-ghost btn-sm" hx-get={ r.Drawer } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push) }>Manage</button>
 			}
 			if r.UpdateURL != "" {
-				<form hx-post={ r.UpdateURL } hx-vals='{"row":"1"}' hx-target="closest li" hx-swap="outerHTML" class="group inline-flex items-center gap-2">
-					<button type="submit" class="btn btn-primary btn-sm group-[.htmx-request]:hidden">Update</button>
-					<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:inline-flex" role="status">Updating. This can take a few minutes.</span>
-				</form>
+				<button type="button" class="btn btn-primary btn-sm" hx-get={ r.UpdateURL } hx-target={ "#" + SlotID }>Update</button>
 			}
 			if r.Updating {
 				<span class="inline-flex items-center text-xs text-rw-muted" role="status">Updating. This can take a few minutes.</span>

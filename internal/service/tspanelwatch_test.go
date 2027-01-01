@@ -89,9 +89,6 @@ func TestUpdateAndJobsExcludeEachOther(t *testing.T) {
 		if up, _ := w.orch.TailscaleUpdate(ctx); up {
 			t.Errorf("%s: TailscaleUpdate says yes", name)
 		}
-		if err := w.orch.StartUpdateTailscale(ctx, adminP()); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: StartUpdateTailscale = %v", name, err)
-		}
 		if err := updateTS(w); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: UpdateConnectorInstall = %v", name, err)
 		}
@@ -149,7 +146,7 @@ func TestFirstJoinHoldBlocksUpdate(t *testing.T) {
 		if !want {
 			return
 		}
-		err1, err2 := w.orch.StartUpdateTailscale(ctx, adminP()), updateTS(w)
+		err1, err2 := updateTS(w), updateTS(w)
 		if err1 == nil || !strings.Contains(err1.Error(), "still joining") || err2 == nil || !strings.Contains(err2.Error(), "still joining") {
 			t.Fatalf("%s: update paths %v / %v", why, err1, err2)
 		}

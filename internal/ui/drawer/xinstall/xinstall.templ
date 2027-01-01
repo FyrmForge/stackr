@@ -95,7 +95,10 @@ type SettingsView struct {
 	Image        string
 	Source       string // what the admin installed from; "" on older installs
 	Digest       string
-	UpdateURL    string
+	UpdateURL    string // the typed step of an update: the image is asked for
+	UpdateReview string // the review of the list's newer version; "" = none on offer
+	UpdateTo     string // the version on offer, "" for the dev override
+	UpdateWarn   string // the list names another image for the running version
 	Perms        []Perm
 	Hosts        []Host
 	Connections  int
@@ -437,7 +440,19 @@ templ version(v SettingsView) {
 			<span class="font-mono text-xs" title={ v.Digest }>{ short(v.Digest) }</span>
 		}
 	</div>
-	if v.UpdateURL != "" {
+	if v.UpdateWarn != "" {
+		<p class="mt-3 text-xs text-rw-faint">{ v.UpdateWarn }</p>
+	}
+	if v.UpdateReview != "" {
+		<div class="mt-3 flex flex-wrap items-center gap-2">
+			<span class="text-sm text-rw-text">Update available</span>
+			if v.UpdateTo != "" {
+				<span class="text-xs text-rw-faint">{ v.UpdateTo }</span>
+			}
+			<button type="button" class="btn btn-primary btn-sm" hx-get={ v.UpdateReview } hx-target={ "#" + ModalID } hx-swap="innerHTML">Update</button>
+		</div>
+		<div id={ ModalID }></div>
+	} else if v.UpdateURL != "" {
 		<div class="mt-3">
 			<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.UpdateURL } hx-target={ "#" + ModalID } hx-swap="innerHTML">Update</button>
 		</div>

@@ -1,0 +1,173 @@
+package connectors
+
+import c "github.com/FyrmForge/stackr/internal/ui/components"
+
+// The add dialog's first screen with the catalog search: the built-in
+// kinds, the search over the connector lists, then the row that installs
+// from an image. Every text from a list is untrusted: templ escaping only,
+// and a pick posts the list id and the entry name, never an image.
+
+const (
+	CatalogBoxID     = "catalog-box"
+	CatalogQueryID   = "catalog-q"
+	CatalogResultsID = "catalog-results"
+)
+
+// PickerView is the add dialog's first screen. Catalog nil: a level that
+// may not search gets the kinds and no install row.
+type PickerView struct {
+	Kinds   []Kind
+	Catalog *CatalogView
+	Install *Kind
+}
+
+// CatalogView is the search block: where its requests go and what the
+// results region shows.
+type CatalogView struct {
+	Search, Refresh, Pick string // GET the results for ?q=, GET the reading of the lists, POST a pick
+	Catalogs              string // the server's Catalogs section; "" = none
+	Q                     string
+	Rows                  []CatalogRow
+	Notes                 []CatalogNote
+	Off                   bool   // no list is switched on
+	Stream, Again         string // Tailscale being removed: GET Again when the list moves
+}
+
+// CatalogRow is one connector a list names. Meta is "publisher, version,
+// from <list>" with the host of an own list.
+type CatalogRow struct {
+	ListID, Name, Label, Hint, Meta string
+	Fits, Installed                 bool
+	Why                             string
+}
+
+// CatalogNote is a list that could not be read; Try is its retry, "" = none.
+type CatalogNote struct{ Text, Try string }
+
+// PickerCatalog is the add dialog's first screen.
+templ PickerCatalog(v PickerView) {
+	<div id={ BodyID }>
+		<div class="modal-body">
+			<p>Pick what to connect.</p>
+			<ul class="space-y-2">
+				for _, k := range v.Kinds {
+					<li>
+						@kindItem(k)
+					</li>
+				}
+			</ul>
+			if v.Catalog != nil {
+				@catalogBox(*v.Catalog)
+			}
+			if v.Install != nil {
+				<ul class="space-y-2">
+					<li>
+						@kindItem(*v.Install)
+					</li>
+				</ul>
+			}
+		</div>
+		<div class="modal-foot">
+			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>
+		</div>
+	</div>
+}
+
+// kindItem is one row of the picker that opens a screen (GET its URL).
+templ kindItem(k Kind) {
+	if k.Disabled {
+		<button type="button" disabled aria-disabled="true" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 opacity-60 cursor-not-allowed">
+			<span class="block text-rw-muted font-medium">{ k.Name }</span>
+			<span class="block text-xs text-rw-faint">{ k.Hint }</span>
+		</button>
+	} else {
+		<button type="button" class="group w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors" hx-get={ k.URL } hx-target={ "#" + BodyID } hx-swap="outerHTML">
+			<span class="block text-rw-text font-medium">
+				{ k.Name }
+				if k.Installed {
+					@c.Chip("installed", "accent")
+				}
+			</span>
+			<span class="block text-xs text-rw-faint">{ k.Hint }</span>
+		</button>
+	}
+}
+
+// catalogBox is the search field and the results. The reading of the lists
+// is one request on load that answers nothing but "catalogs-read": the field
+// then asks for the words it holds by now, so typing meanwhile is not lost.
+templ catalogBox(v CatalogView) {
+	<div id={ CatalogBoxID } class="group/lists space-y-2">
+		<label for={ CatalogQueryID } class="sr-only">Search connectors</label>
+		<input id={ CatalogQueryID } type="search" name="q" value={ v.Q } placeholder="Search connectors" autocomplete="off" class="input w-full" hx-get={ v.Search } hx-trigger="input changed delay:300ms, search, catalogs-read from:body" hx-sync="this:replace" hx-target={ "#" + CatalogResultsID } hx-swap="outerHTML"/>
+		<span hidden hx-get={ v.Refresh } hx-trigger="load" hx-indicator={ "#" + CatalogBoxID } hx-swap="none"></span>
+		<p class="hidden items-center text-xs text-rw-muted group-[.htmx-request]/lists:flex" role="status">Checking the lists</p>
+		@CatalogResults(v)
+	</div>
+}
+
+// CatalogResults is the results region: the notes, the rows, and the words
+// when there are none.
+templ CatalogResults(v CatalogView) {
+	<div id={ CatalogResultsID } class="space-y-2">
+		for _, n := range v.Notes {
+			<p class="text-xs text-rw-muted" role="status">
+				{ n.Text }
+				if n.Try != "" {
+					<button type="button" class="btn btn-ghost btn-sm" hx-post={ n.Try } hx-include={ "#" + CatalogQueryID } hx-target={ "#" + CatalogResultsID } hx-swap="outerHTML">Try again</button>
+				}
+			</p>
+		}
+		if len(v.Rows) > 0 {
+			<ul class="space-y-2">
+				for _, r := range v.Rows {
+					<li>
+						if r.Fits && !r.Installed {
+							<form hx-post={ v.Pick } hx-target={ "#" + BodyID } hx-swap="outerHTML" class="group/pick">
+								<input type="hidden" name="list" value={ r.ListID }/>
+								<input type="hidden" name="name" value={ r.Name }/>
+								<button type="submit" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors">
+									<span class="block text-rw-text font-medium">{ r.Label }</span>
+									<span class="block text-xs text-rw-faint">{ r.Hint }</span>
+									<span class="block text-xs text-rw-faint">{ r.Meta }</span>
+									if r.Why != "" {
+										<span class="block text-xs text-rw-muted">{ r.Why }</span>
+									}
+									<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]/pick:flex" role="status">Reading</span>
+								</button>
+							</form>
+						} else {
+							<div class="w-full text-left rounded-lg border border-rw-border px-4 py-3 opacity-60">
+								<span class="block text-rw-muted font-medium">
+									{ r.Label }
+									if r.Installed {
+										@c.Chip("installed", "accent")
+									}
+								</span>
+								<span class="block text-xs text-rw-faint">{ r.Hint }</span>
+								<span class="block text-xs text-rw-faint">{ r.Meta }</span>
+								if r.Why != "" {
+									<span class="block text-xs text-rw-muted">{ r.Why }</span>
+								}
+							</div>
+						}
+					</li>
+				}
+			</ul>
+		} else {
+			if v.Off {
+				<p class="text-sm text-rw-muted">No list is switched on.</p>
+				if v.Catalogs != "" {
+					<p class="text-xs text-rw-faint">Switch one on in <a href={ templ.SafeURL(v.Catalogs) } hx-get={ v.Catalogs } hx-target="#main" hx-push-url="true" class="link">Catalogs</a>.</p>
+				}
+			} else if v.Q != "" {
+				<p class="text-sm text-rw-muted">Nothing matches "{ v.Q }".</p>
+			} else {
+				<p class="text-sm text-rw-muted">Nothing matches.</p>
+			}
+		}
+		if v.Stream != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-retry="sse:connectors" hx-get={ v.Again } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
+		}
+	</div>
+}
