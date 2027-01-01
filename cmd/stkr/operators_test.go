@@ -134,6 +134,35 @@ func TestOperatorImportLinkIsSent(t *testing.T) {
 	}
 }
 
+// An update sends back the revision the review said runs now.
+func TestOperatorUpdateSendsCurrentRevision(t *testing.T) {
+	review := strings.Replace(opReviewJSON, `"current_revision":0`, `"current_revision":2`, 1)
+	r := &recorder{}
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		r.reqs = append(r.reqs, req.Method+" "+req.URL.RequestURI()+" "+string(b))
+		mu.Unlock()
+		if req.URL.Path == "/api/v1/admin/operators/review" {
+			_, _ = io.WriteString(w, review)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"tinykv","label":"TinyKV","version":"1.0.0","revision":3,"all_orgs":false,"org_ids":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv.URL)
+	var out, errw strings.Builder
+	code := run(context.Background(), []string{"server", "operators", "update", opFile(t, "contract: 1\n")},
+		strings.NewReader("y\n"), &out, &errw, true)
+	if code != 0 {
+		t.Fatalf("update = %d %s", code, errw.String())
+	}
+	if len(r.reqs) != 2 || !strings.Contains(r.reqs[1], `"current_revision":2`) || !strings.Contains(r.reqs[1], `"update":true`) {
+		t.Fatalf("update request = %q", r.reqs)
+	}
+}
+
 func TestOperatorShowText(t *testing.T) {
 	r := opsrv(t, http.StatusNoContent, "")
 	var out, errw strings.Builder

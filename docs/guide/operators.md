@@ -65,6 +65,8 @@ Stopping a share does not touch running instances. They keep running and can sti
 
 Import the new file with Update: Admin, Operators, "+ Import", give the new file and click Review. The name is the same as the operator's, so the review offers Update. The review shows "What changes". Click Update. The screen says `Existing instances stay on their revision. New ones use this one.`
 
+If another admin updated the operator after you reviewed the file, Update is refused. Review the file again.
+
 CLI: `stkr server operators update <file|link|->`. It asks `Update <name> to <version>? Instances keep the revision they run; new ones use this one.`
 
 - An instance keeps the revision it was made with. It keeps that revision's file, image and scripts until it is removed.

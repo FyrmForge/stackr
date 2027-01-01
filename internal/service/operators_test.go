@@ -322,7 +322,7 @@ func TestOperatorImportRefusals(t *testing.T) {
 		if _, ok := errs.IsConflict(err); !ok {
 			t.Fatalf("import without update = %v, want a conflict", err)
 		}
-		v, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true})
+		v, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true, Current: rv.CurrentRevision})
 		must(t, err)
 		if v.Revision != 2 || v.Version != "1.1.0" || !strings.HasPrefix(v.Label, "New ") {
 			t.Fatalf("update = %+v", v)
@@ -519,10 +519,52 @@ func TestOperatorStaleCurrentRevisionCanBeUpdated(t *testing.T) {
 	if rv.CurrentRevision != 2 || !slices.Equal(rv.Changes, []string{staleRevisionChange}) {
 		t.Fatalf("review over a stale current revision = %+v", rv)
 	}
-	v, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true})
+	v, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true, Current: rv.CurrentRevision})
 	must(t, err)
 	if v.Revision != 3 || v.Version != "1.1.0" {
 		t.Fatalf("repair = %+v", v)
+	}
+}
+
+// Two admins review revision 1. The first approves revision 2; the second
+// must not supersede it with a review of revision 1.
+func TestOperatorUpdateNeedsCurrentReview(t *testing.T) {
+	t.Parallel()
+	w, g := opRegWorld(t)
+	ctx := context.Background()
+	opImport(t, w, g, "1.0.0", dg("a"))
+	g.set("docker.io/example/tinykv:1.1.0", dg("b"))
+	g.set("docker.io/example/tinykv:1.2.0", dg("c"))
+	revA, err := w.orch.ReviewOperator(ctx, OperatorInput{Source: "cli", YAML: opTinyYAML("1.1.0")})
+	must(t, err)
+	revB, err := w.orch.ReviewOperator(ctx, OperatorInput{Source: "cli", YAML: opTinyYAML("1.2.0")})
+	must(t, err)
+	imp := func(rv OperatorReview, current int) error {
+		_, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{
+			YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true, Current: current,
+		})
+		return err
+	}
+	if err := imp(revA, revA.CurrentRevision); err != nil {
+		t.Fatalf("first approval = %v", err)
+	}
+	for _, cur := range []int{0, revB.CurrentRevision} {
+		err := imp(revB, cur)
+		if _, ok := errs.IsConflict(err); !ok {
+			t.Fatalf("update with current %d after another update = %v, want a conflict", cur, err)
+		}
+	}
+	revB, err = w.orch.ReviewOperator(ctx, OperatorInput{Source: "cli", YAML: opTinyYAML("1.2.0")})
+	must(t, err)
+	if revB.CurrentRevision != 2 {
+		t.Fatalf("second review current = %d, want 2", revB.CurrentRevision)
+	}
+	v, err := w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{
+		YAML: revB.YAML, Hash: revB.Hash, Digest: revB.Digest, Source: revB.Source, Update: true, Current: revB.CurrentRevision,
+	})
+	must(t, err)
+	if v.Revision != 3 || v.Version != "1.2.0" {
+		t.Fatalf("second approval = %+v, want revision 3", v)
 	}
 }
 
@@ -602,7 +644,7 @@ func TestOperatorShowsFiles(t *testing.T) {
 	g.set("docker.io/example/tinykv:1.1.0", dg("b"))
 	rv, err := w.orch.ReviewOperator(ctx, OperatorInput{Source: "cli", YAML: opTinyYAML("1.1.0")})
 	must(t, err)
-	_, err = w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true})
+	_, err = w.orch.ImportOperator(ctx, opAdmin(), OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source, Update: true, Current: rv.CurrentRevision})
 	must(t, err)
 
 	det, err := w.orch.Operator(ctx, "tinykv", 0)
@@ -676,7 +718,7 @@ func TestOperatorMovedTagSameFileUpdates(t *testing.T) {
 	if _, err := w.orch.ImportOperator(ctx, opAdmin(), imp); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("moved tag without update = %v", err)
 	}
-	imp.Update = true
+	imp.Update, imp.Current = true, rv.CurrentRevision
 	if _, err := w.orch.ImportOperator(ctx, opAdmin(), imp); err != nil {
 		t.Fatalf("moved tag update = %v", err)
 	}

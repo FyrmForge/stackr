@@ -187,7 +187,7 @@ A slice is one database, or one unit, cut from the instance. When `slices.max` i
 - `noun` is the word people see, such as `database`. It is required, up to 32 characters.
 - `note` is one line of up to 200 characters. It is optional. The panel shows it where a slice is added and in the slice drawer.
 - `first` is the first slot number, from 0 to 100000. Default 1. It needs `max`.
-- `max` is how many slots there are, from 1 to 100000. Leave it out and the engine has no slot numbers. Then `STACKR_SLOT` is not set, and no output may use `{slot}`.
+- `max` is how many slots there are, from 1 to 100000. Leave it out and the engine has no slot numbers. Then `STACKR_SLOT` is not set, and no output may use `{slot}`. `max: 0` is refused.
 - `first + max - 1` must not go past 100000.
 
 Kept data takes a slot. When a slice is removed with `on_remove: keep`, which is the default, its data stays on the instance and its slot stays taken. Add the same slice back, with the same stack, env and name, and it gets the same slot and the same `STACKR_SLICE_ID`. When `on_remove: drop` is set, `slice_drop` runs and the slot is freed. See [Operators](operators.md#kept-data-and-slots).

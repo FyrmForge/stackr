@@ -17,13 +17,15 @@ type OperatorReviewIn struct {
 }
 
 // OperatorImportIn is an import or an update: the reviewed text with the hash,
-// digest and source the review gave back.
+// digest, source and current_revision the review gave back. An update is
+// refused unless current_revision is the revision that runs now.
 type OperatorImportIn struct {
-	YAML   string `json:"yaml"`
-	Hash   string `json:"hash"`
-	Digest string `json:"digest"`
-	Source string `json:"source"`
-	Update bool   `json:"update"`
+	YAML    string `json:"yaml"`
+	Hash    string `json:"hash"`
+	Digest  string `json:"digest"`
+	Source  string `json:"source"`
+	Update  bool   `json:"update"`
+	Current int    `json:"current_revision,omitempty"`
 }
 
 // OperatorShareIn is who may use an operator: every org, or the listed ones.
@@ -58,7 +60,7 @@ func (h *H) ReviewOperator() Endpoint {
 func (h *H) ImportOperator() Endpoint {
 	return JSON(200, func(c *echo.Context, in OperatorImportIn) (service.OperatorView, error) {
 		return h.Orch.ImportOperator(rc(c), middleware.Principal(c), service.OperatorImport{
-			YAML: in.YAML, Hash: in.Hash, Digest: in.Digest, Source: in.Source, Update: in.Update,
+			YAML: in.YAML, Hash: in.Hash, Digest: in.Digest, Source: in.Source, Update: in.Update, Current: in.Current,
 		})
 	})
 }

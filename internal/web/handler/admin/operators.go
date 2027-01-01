@@ -108,12 +108,15 @@ func readUpload(fh *multipart.FileHeader) (string, error) {
 // lands on the operator's page, where sharing is.
 func (h *handler) importOperator(c *echo.Context) error {
 	update := c.FormValue("update") == "1"
+	// a missing or bad number reads as 0, which an update refuses
+	current, _ := strconv.Atoi(c.FormValue("current"))
 	op, err := h.orch.ImportOperator(c.Request().Context(), middleware.Principal(c), service.OperatorImport{
-		YAML:   c.FormValue("yaml"),
-		Hash:   c.FormValue("hash"),
-		Digest: c.FormValue("digest"),
-		Source: c.FormValue("source"),
-		Update: update,
+		YAML:    c.FormValue("yaml"),
+		Hash:    c.FormValue("hash"),
+		Digest:  c.FormValue("digest"),
+		Source:  c.FormValue("source"),
+		Update:  update,
+		Current: current,
 	})
 	if err != nil {
 		c.Response().Header().Set("HX-Reswap", fromTop)

@@ -8266,6 +8266,9 @@
       },
       "OperatorImportIn": {
         "properties": {
+          "current_revision": {
+            "type": "integer"
+          },
           "digest": {
             "type": "string"
           },
@@ -11813,6 +11816,9 @@
           "state": {
             "type": "string"
           },
+          "status": {
+            "type": "string"
+          },
           "target": {
             "type": "string"
           },
@@ -11843,6 +11849,7 @@
           "on_remove",
           "url",
           "provisioned",
+          "status",
           "engine",
           "name",
           "network",

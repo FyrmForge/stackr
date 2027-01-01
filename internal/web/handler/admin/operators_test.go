@@ -177,6 +177,28 @@ func TestOperatorUpdateShowsChanges(t *testing.T) {
 	}
 }
 
+// An update's approve form carries the revision the review compared with, and
+// an update that does not carry it is refused.
+func TestOperatorUpdateFormCarriesReviewedRevision(t *testing.T) {
+	s, root := operatorSite(t)
+	if rec := approve(t, s, root, tinyKV("6390", "exec tinykv-ping"), "paste", false); rec.Code != http.StatusOK {
+		t.Fatalf("import = %d\n%s", rec.Code, rec.Body.String())
+	}
+	text := tinyKV("6391", "exec tinykv-ping")
+	rec := s.As(t, root, "POST", "/-/admin/operators/review", url.Values{"yaml": {text}})
+	if !strings.Contains(rec.Body.String(), `name="current" value="1"`) {
+		t.Fatalf("update form has no current revision\n%s", rec.Body.String())
+	}
+	f := url.Values{"yaml": {text}, "hash": {hashOf(text)}, "digest": {tinyDigest}, "source": {"paste"}, "update": {"1"}}
+	if rec := s.As(t, root, "POST", "/-/admin/operators", f); !strings.Contains(rec.Body.String(), "was updated since this review") {
+		t.Fatalf("update without current = %d, want a refusal\n%s", rec.Code, rec.Body.String())
+	}
+	f.Set("current", "1")
+	if rec := s.As(t, root, "POST", "/-/admin/operators", f); rec.Code != http.StatusOK && rec.Code != http.StatusSeeOther && rec.Code != http.StatusFound {
+		t.Fatalf("update with current = %d\n%s", rec.Code, rec.Body.String())
+	}
+}
+
 // Script text with HTML in it is shown as text.
 func TestOperatorScriptIsEscaped(t *testing.T) {
 	s, root := operatorSite(t)
@@ -291,7 +313,9 @@ func TestOperatorOlderRevisionReplacesCurrentFile(t *testing.T) {
 	if rec := approve(t, s, root, tinyKV("6390", "exec tinykv-ping"), "paste", false); rec.Code != http.StatusOK {
 		t.Fatalf("import = %d", rec.Code)
 	}
-	if rec := approve(t, s, root, tinyKV("6391", "exec tinykv-ping"), "paste", true); rec.Code != http.StatusOK {
+	text := tinyKV("6391", "exec tinykv-ping")
+	f := url.Values{"yaml": {text}, "hash": {hashOf(text)}, "digest": {tinyDigest}, "source": {"paste"}, "update": {"1"}, "current": {"1"}}
+	if rec := s.As(t, root, "POST", "/-/admin/operators", f); rec.Code != http.StatusOK && rec.Code != http.StatusSeeOther && rec.Code != http.StatusFound {
 		t.Fatalf("update = %d\n%s", rec.Code, rec.Body.String())
 	}
 	b := s.As(t, root, "GET", "/-/admin/operators/tinykv?revision=1", nil).Body.String()

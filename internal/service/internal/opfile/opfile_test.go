@@ -159,6 +159,8 @@ func TestParseRefusals(t *testing.T) {
 		{"restart bad", with(t, "restart: unless-stopped", "restart: sometimes"), nil, "restart"},
 		{"first negative", with(t, "first: 1", "first: -1"), nil, "slices.first"},
 		{"max negative", with(t, "max: 63", "max: -1"), nil, "slices.max"},
+		{"max zero", with(t, "max: 63", "max: 0"), nil, "slices.max"},
+		{"max zero no first", with(t, "  first: 1\n", "", "max: 63", "max: 0"), nil, "slices.max"},
 		{"slices missing", with(t, "slices:\n  noun: database\n  first: 1\n  max: 63\n", ""), nil, "slices"},
 		{"first without max", with(t, "  max: 63\n", ""), nil, "slices.first"},
 		{"slots past limit", with(t, "first: 1", "first: 2", "max: 63", "max: 100000"), nil, "slices.max"},

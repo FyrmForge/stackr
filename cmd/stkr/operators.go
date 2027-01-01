@@ -130,6 +130,7 @@ func (a *app) operatorRunner(update bool) func(*cobra.Command, []string) error {
 		}
 		out, err := a.call(POST, "/admin/operators", map[string]any{
 			"yaml": rv["yaml"], "hash": rv["hash"], "digest": rv["digest"], "source": rv["source"], "update": update,
+			"current_revision": cur,
 		})
 		if err != nil {
 			return operatorErr(err)

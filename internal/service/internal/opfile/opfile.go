@@ -364,7 +364,7 @@ type rawSlices struct {
 	Noun  string `yaml:"noun"`
 	Note  string `yaml:"note"`
 	First *int   `yaml:"first"`
-	Max   int    `yaml:"max"`
+	Max   *int   `yaml:"max"` // nil = left out: no slot numbers
 }
 
 type rawOutput struct {
@@ -479,19 +479,23 @@ func check(raw *rawFile, builtin func(string) bool) (*File, error) {
 	if raw.Slices.First != nil {
 		first = *raw.Slices.First
 	}
-	if raw.Slices.Max == 0 && raw.Slices.First != nil {
-		return nil, errs.Invalidf("slices.first", "first needs max, the engine uses no slot numbers without it")
+	maxSlots := 0
+	if raw.Slices.Max != nil {
+		maxSlots = *raw.Slices.Max
+		if maxSlots < 1 || maxSlots > MaxSlot {
+			return nil, errs.Invalidf("slices.max", "use a count from 1 to %d, or leave it out", MaxSlot)
+		}
 	}
-	if raw.Slices.Max < 0 || raw.Slices.Max > MaxSlot {
-		return nil, errs.Invalidf("slices.max", "use a count from 1 to %d, or leave it out", MaxSlot)
+	if raw.Slices.Max == nil && raw.Slices.First != nil {
+		return nil, errs.Invalidf("slices.first", "first needs max, the engine uses no slot numbers without it")
 	}
 	if first < 0 || first > MaxSlot {
 		return nil, errs.Invalidf("slices.first", "use a slot number from 0 to %d", MaxSlot)
 	}
-	if raw.Slices.Max > 0 && first+raw.Slices.Max-1 > MaxSlot {
+	if maxSlots > 0 && first+maxSlots-1 > MaxSlot {
 		return nil, errs.Invalidf("slices.max", "the slots run past %d, lower first or max", MaxSlot)
 	}
-	f.Slices = Slices{Noun: raw.Slices.Noun, Note: raw.Slices.Note, First: first, Max: raw.Slices.Max}
+	f.Slices = Slices{Noun: raw.Slices.Noun, Note: raw.Slices.Note, First: first, Max: maxSlots}
 
 	f.Actions = map[string]Action{}
 	for _, n := range slices.Sorted(maps.Keys(raw.Actions)) {

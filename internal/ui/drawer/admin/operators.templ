@@ -232,6 +232,7 @@ templ operatorReview(r OperatorReview, home string) {
 			<input type="hidden" name="source" value={ r.Source }/>
 			if r.Update {
 				<input type="hidden" name="update" value="1"/>
+				<input type="hidden" name="current" value={ r.Current }/>
 				<p class="text-sm text-rw-muted">Existing instances stay on their revision. New ones use this one.</p>
 			}
 			<div class="flex flex-wrap items-center gap-2">

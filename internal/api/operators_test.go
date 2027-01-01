@@ -98,3 +98,68 @@ func decode(t *testing.T, body string) map[string]any {
 	}
 	return m
 }
+
+// Two admins review different revisions of one operator. Only the one that
+// reviewed the revision that runs now may approve the next one.
+func TestOperatorUpdateNeedsReviewedRevision(t *testing.T) {
+	digest := func(v string) string {
+		return "sha256:" + strings.Repeat(map[string]string{"1.0.0": "a", "1.1.0": "b", "1.2.0": "c"}[v], 64)
+	}
+	w := newWorld(t, service.WithOutsideRegistry(func(_ context.Context, ref, _, _ string) (string, error) {
+		for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+			if ref == "docker.io/example/tinykv:"+v {
+				return digest(v), nil
+			}
+		}
+		return "", errors.New("not found")
+	}))
+	file := func(v string) string {
+		return strings.Join([]string{
+			"contract: 1", "name: tinykv", "label: TinyKV", "description: A small key value store.", `version: "` + v + `"`,
+			"image: docker.io/example/tinykv:" + v, "port: 6390", "volumes:", "  - /data", "restart: unless-stopped",
+			"slices:", "  noun: database", "  first: 1", "  max: 63",
+			"actions:", "  ready:", "    script: |", "      exec tinykv-ping",
+			"  slice_ensure:", "    command: [tinykv-op, slice-ensure]",
+			"  slice_drop:", "    command: [tinykv-op, slice-drop]",
+			"  grant_ensure:", "    command: [tinykv-op, grant-ensure]", "    secrets: stdin",
+			"  grant_drop:", "    command: [tinykv-op, grant-drop]",
+			"outputs:", "  url:", "    value: tinykv://{user}:{password}@{host}:{port}/{slot}", "",
+		}, "\n")
+	}
+	review := func(v string) map[string]any {
+		t.Helper()
+		code, body := w.do(t, w.admin, http.MethodPost, "/admin/operators/review", mustJSON(t, map[string]string{"yaml": file(v), "source": "paste"}))
+		if code != http.StatusOK {
+			t.Fatalf("review %s = %d %s", v, code, body)
+		}
+		return decode(t, body)
+	}
+	importIn := func(rv map[string]any, update bool, current any) (int, string) {
+		t.Helper()
+		imp := map[string]any{"yaml": rv["yaml"], "hash": rv["hash"], "digest": rv["digest"], "source": rv["source"], "update": update}
+		if current != nil {
+			imp["current_revision"] = current
+		}
+		return w.do(t, w.admin, http.MethodPost, "/admin/operators", mustJSON(t, imp))
+	}
+
+	if code, body := importIn(review("1.0.0"), false, nil); code != http.StatusOK {
+		t.Fatalf("import = %d %s", code, body)
+	}
+	a, b := review("1.1.0"), review("1.2.0")
+	if a["current_revision"] != float64(1) || b["current_revision"] != float64(1) {
+		t.Fatalf("reviews current = %v, %v, want 1", a["current_revision"], b["current_revision"])
+	}
+	if code, body := importIn(a, true, a["current_revision"]); code != http.StatusOK || decode(t, body)["revision"] != float64(2) {
+		t.Fatalf("first approval = %d %s", code, body)
+	}
+	for _, cur := range []any{b["current_revision"], nil} {
+		if code, body := importIn(b, true, cur); code != http.StatusConflict {
+			t.Fatalf("update with current %v = %d %s, want 409", cur, code, body)
+		}
+	}
+	b = review("1.2.0")
+	if code, body := importIn(b, true, b["current_revision"]); code != http.StatusOK || decode(t, body)["revision"] != float64(3) {
+		t.Fatalf("second approval = %d %s", code, body)
+	}
+}

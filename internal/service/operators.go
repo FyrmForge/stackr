@@ -117,6 +117,9 @@ type OperatorImport struct {
 	Digest string
 	Source string
 	Update bool
+	// Current is the revision number the review said runs now. An update is
+	// refused unless it still runs.
+	Current int
 }
 
 // OperatorView is an operator as the list and the share show it. OrgIDs and
@@ -254,6 +257,7 @@ func (o *Orchestrator) ImportOperator(ctx context.Context, by *Principal, in Ope
 		case err != nil:
 			return err
 		}
+		running := 0
 		if cur.CurrentRevisionID != nil {
 			run, err := l.Revision(ctx, *cur.CurrentRevisionID)
 			if err != nil {
@@ -262,9 +266,15 @@ func (o *Orchestrator) ImportOperator(ctx context.Context, by *Principal, in Ope
 			if run.Hash == f.Hash && run.ImageDigest == digest {
 				return errs.Conflictf("This is the file %s already runs.", f.Name)
 			}
+			running = run.Number
 		}
 		if !in.Update {
 			return errs.Conflictf("%s already exists. Use update to make it run this file.", f.Name)
+		}
+		// the review compared with the revision it named; another admin may
+		// have approved a newer one since
+		if in.Current != running {
+			return errs.Conflictf("%s was updated since this review. Review the file again.", f.Name)
 		}
 		op = cur
 		rev, err := l.AddRevision(ctx, cur.ID, f.Label, d)
