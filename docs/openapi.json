@@ -8551,10 +8551,14 @@
           },
           "noun": {
             "type": "string"
+          },
+          "numbered": {
+            "type": "boolean"
           }
         },
         "required": [
           "noun",
+          "numbered",
           "first",
           "last"
         ],

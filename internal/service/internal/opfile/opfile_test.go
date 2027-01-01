@@ -347,3 +347,24 @@ func TestSliceNote(t *testing.T) {
 		t.Errorf("Changes = %q", got)
 	}
 }
+
+func TestArgvSecretsInCommand(t *testing.T) {
+	tests := []struct {
+		command []string
+		want    bool
+	}{
+		{[]string{"sh", "-c", `tinykv-cli -a "$PASSWORD" ping`}, true},
+		{[]string{"/bin/bash", "-eu", "-c", "tinykv-cli -a $PASSWORD"}, true},
+		{[]string{"sh", "-ec", `tinykv-cli -a "${PASSWORD}"`}, true},
+		{[]string{"sh", "-c", `printf '%s' "$PASSWORD" | tinykv-cli --stdin`}, false},
+		{[]string{"sh", "-c"}, false},
+		{[]string{"tinykv-cli", "-a", "$PASSWORD"}, false},
+		{[]string{"tinykv-op", "grant-ensure"}, false},
+	}
+	for _, tc := range tests {
+		f := &File{Actions: map[string]Action{"grant_ensure": {Command: tc.command}}}
+		if got := len(f.ArgvSecrets()) == 1; got != tc.want {
+			t.Errorf("ArgvSecrets(%q) flagged = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}

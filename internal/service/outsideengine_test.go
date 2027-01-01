@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -682,4 +683,158 @@ func healthyContainers(env *servicetest.Env, envIDs ...string) {
 			env.Docker.Details[id] = d
 		}
 	})
+}
+
+// A downgrade is on the row, and on screen, even when it cannot be applied yet:
+// the engine is stopped, or something else holds the instance.
+func TestImportedEngineDowngradeWaits(t *testing.T) {
+	ctx := context.Background()
+	env := servicetest.New(t)
+	o := env.Orch
+	rev := servicetest.SeedKV(t, env.Store)
+	kv := servicetest.NewKV()
+	env.Docker.OnAction = kv.Action
+	env.Docker.ListRuns = true
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tl := env.Tile(t, env.Org(t, "acme"))
+	healthyContainers(env, tl.Env)
+	inst, err := o.CreateOperatedTile(ctx, service.Tile{EnvironmentID: tl.Env, Name: "store"}, rev.File.Name, 0)
+	must(err)
+	j, err := o.Deploy(ctx, inst.ID)
+	must(err)
+	deployed(t, o, j)
+	sl, err := o.CreateSliceTile(ctx, tl.Env, "cut", "shop:dev:store", "", nil)
+	must(err)
+	other, err := o.CreateTile(ctx, service.Tile{
+		StackID: tl.Stack, EnvironmentID: tl.Env, Name: "worker", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80,
+	})
+	must(err)
+	for _, id := range []string{tl.ID, other.ID} {
+		_, _, err = o.UpdateTile(ctx, id, func(x *service.Tile) error { x.EnvJSON = `{"STORE":"${{ tile.cut.url }}"}`; return nil })
+		must(err)
+		j, err = o.Deploy(ctx, id)
+		must(err)
+		deployed(t, o, j)
+	}
+	login := func(consumer string) (servicetest.KVLogin, string) {
+		t.Helper()
+		bs, err := o.Bindings(ctx, sl.ID)
+		must(err)
+		words, err := o.SliceWords(ctx, sl.ID)
+		must(err)
+		i := slices.IndexFunc(bs, func(b service.SliceBinding) bool { return b.ConsumerID == consumer })
+		var l servicetest.KVLogin
+		kv.Locked(func() {
+			if have, ok := kv.Logins[bs[i].User]; ok {
+				l = have
+			}
+		})
+		return l, words.Logins[consumer].State
+	}
+	until := func(consumer, access string) {
+		t.Helper()
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			l, state := login(consumer)
+			if l.Access == access && state == "" {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("login is %q, %q on screen; want %s", l.Access, state, access)
+			}
+		}
+	}
+
+	// something else holds the instance, and the request gives up waiting
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	kv.On = func(c servicetest.KVCall) {
+		if c.Action == "grant_ensure" && strings.Contains(c.Env["STACKR_USER"], "worker") {
+			once.Do(func() { close(held) })
+			<-release
+		}
+	}
+	slow := make(chan error, 1)
+	go func() {
+		_, err := o.SetSliceAccess(ctx, other.ID, "cut", "read")
+		slow <- err
+	}()
+	<-held
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, err = o.SetSliceAccess(short, tl.ID, "cut", "read")
+	if err == nil {
+		t.Error("the request outlived its context")
+	}
+	if _, state := login(tl.ID); state != "pending" {
+		t.Errorf("a waiting downgrade reads %q, want pending", state)
+	}
+	close(release)
+	must(<-slow)
+	until(tl.ID, "read")
+	_, err = o.SetSliceAccess(ctx, tl.ID, "cut", "write")
+	must(err)
+	until(tl.ID, "write")
+
+	// stopped engine: the call fails, the change is still owed at the next start
+	env.Docker.Locked(func() { // a stop leaves the container exited
+		env.Docker.StopExits = map[string]bool{}
+		for id := range env.Docker.Details {
+			env.Docker.StopExits[id] = true
+		}
+	})
+	j, err = o.StopTile(ctx, inst.ID)
+	must(err)
+	deployed(t, o, j)
+	if _, err := o.SetSliceAccess(ctx, tl.ID, "cut", "read"); err == nil {
+		t.Error("a downgrade on a stopped engine answered")
+	}
+	m, err := env.Store.OperatedInstances.GetByTile(ctx, inst.ID)
+	must(err)
+	ps, err := env.Store.Provisions.ListByInstance(ctx, m.ID)
+	must(err)
+	bs, err := env.Store.Bindings.ListByProvision(ctx, ps[0].ID)
+	must(err)
+	for _, b := range bs {
+		if b.ConsumerTileID == tl.ID && (b.State != "pending" || b.WantAccess != "read") {
+			t.Errorf("row %s, access %s, wants %q; want pending with read wanted", b.State, b.Access, b.WantAccess)
+		}
+	}
+	kv.Restart()
+	env.Docker.Locked(func() { // whichever container starts, it is a new start
+		for id, d := range env.Docker.Details {
+			d.Started = "again"
+			env.Docker.Details[id] = d
+		}
+	})
+	j, err = o.StartTile(ctx, inst.ID)
+	must(err)
+	deployed(t, o, j)
+	until(tl.ID, "read")
+}
+
+// A slice ref with a wrong name does not list engines the org cannot use.
+func TestImportedEngineNotNamedByABadRef(t *testing.T) {
+	ctx := context.Background()
+	g := servicetest.NewGit(t)
+	env := servicetest.NewWith(t, []service.Option{g.Option()})
+	rev := servicetest.SeedKV(t, env.Store)
+	op, err := env.Store.Operators.GetByName(ctx, rev.File.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.Operators.SetAllOrgs(ctx, op.ID, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, plan := kvStack(t, env, g, "postgres")
+	_, p := plan(kvInstance("pg") + kvSlice("cut", "pg", "keep") +
+		"    web:\n      image: nginx:1\n      port: 80\n      env:\n        A: ${{ tile.cut.nosuch }}\n")
+	got := blockers(p)
+	if !strings.Contains(got, "nosuch") || strings.Contains(got, rev.File.Name) {
+		t.Errorf("blockers %q", got)
+	}
 }

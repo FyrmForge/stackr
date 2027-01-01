@@ -40,3 +40,14 @@ func TestSharedText(t *testing.T) {
 		}
 	}
 }
+
+// Slot 0 is a slot: a numbered engine shows its range, and only an engine with
+// no slot numbers says so.
+func TestSlicesTextNumbering(t *testing.T) {
+	if got := slicesText(service.OperatorSlices{Noun: "database", Numbered: true}); got != "database, slots 0 to 0" {
+		t.Errorf("slot 0 only = %q", got)
+	}
+	if got := slicesText(service.OperatorSlices{Noun: "database"}); got != "database, no slot numbers" {
+		t.Errorf("no numbers = %q", got)
+	}
+}

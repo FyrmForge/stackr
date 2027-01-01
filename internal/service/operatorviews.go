@@ -62,7 +62,13 @@ func (o *Orchestrator) SliceWords(ctx context.Context, sliceTileID string) (Slic
 	}
 	w.Logins = map[string]RowState{}
 	for _, b := range bs {
-		w.Logins[b.ConsumerTileID] = RowState{b.State, b.StateReason}
+		state := b.State
+		if owed, err := o.engines.OwedRead(ctx, p, b); err != nil {
+			return w, err
+		} else if owed {
+			state = "pending"
+		}
+		w.Logins[b.ConsumerTileID] = RowState{state, b.StateReason}
 	}
 	// a branch is a throwaway copy: no backup is taken of it
 	if str(s.OnRemove) == tile.Drop && s.BranchOf == nil {

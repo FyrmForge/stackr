@@ -19,7 +19,7 @@ const opReviewJSON = `{"name":"tinykv","label":"TinyKV","description":"A small k
 	`{"name":"ready","script":"exec tinykv-ping\n","timeout_seconds":5,"password":""},` +
 	`{"name":"grant_ensure","command":["tinykv-op","grant-ensure"],"timeout_seconds":30,"password":"stdin"}],` +
 	`"outputs":[{"name":"url","template":"tinykv://{user}:{password}@{host}:{port}/{slot}","secret":true}],` +
-	`"slices":{"noun":"database","first":1,"last":63},"warnings":["The action restored puts the password on a command line, where other programs on the machine can read it."],` +
+	`"slices":{"noun":"database","numbered":true,"first":1,"last":63},"warnings":["The action restored puts the password on a command line, where other programs on the machine can read it."],` +
 	`"source":"cli","hash":"abc123","yaml":"contract: 1\nname: tinykv\n","current_revision":0,"changes":[]}`
 
 // opsrv answers the review and import calls, and records every request.
@@ -180,5 +180,33 @@ func TestShowTextDropsUnprintable(t *testing.T) {
 	got := showText("echo \x1b[31mred\x1b[0m\r\n\tnext\x07 a\u202eb\u200e\u2066c")
 	if got != "echo [31mred[0m\n\tnext abc" {
 		t.Fatalf("showText = %q", got)
+	}
+}
+
+// The CLI review and show print slots, the note to users and quoted commands the
+// way the panel does; slot 0 is a slot.
+func TestOperatorFileText(t *testing.T) {
+	var b strings.Builder
+	a := &app{out: &b, errw: &b}
+	a.sayOperatorFile(map[string]any{
+		"name": "tinykv", "label": "TinyKV", "version": "1.0.0", "image": "docker.io/example/tinykv:1.0.0",
+		"pinned": "docker.io/example/tinykv@sha256:aa", "port": 6390, "hash": "h", "source": "cli",
+		"slices": map[string]any{"noun": "database", "note": "Slices are per tenant.", "numbered": true, "first": 0, "last": 0},
+		"actions": []any{map[string]any{
+			"name": "grant_ensure", "command": []any{"tool", "a b", "", `say "hi"`}, "timeout_seconds": 30, "password": "stdin",
+		}},
+	})
+	for _, want := range []string{
+		"  slices: database, slots 0 to 0", "  Note to users: Slices are per tenant.",
+		`      tool "a b" "" "say \"hi\""`,
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("file text lacks %q:\n%s", want, b.String())
+		}
+	}
+	b.Reset()
+	a.sayOperatorFile(map[string]any{"name": "tinykv", "slices": map[string]any{"noun": "database"}})
+	if !strings.Contains(b.String(), "  slices: database, no slot numbers") {
+		t.Errorf("no numbers text:\n%s", b.String())
 	}
 }

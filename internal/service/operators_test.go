@@ -657,3 +657,52 @@ func TestOperatorRefreshIsSerialized(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A file whose text did not change still moves to the build its tag now points
+// at: the review says the image changes, and only an update takes it.
+func TestOperatorMovedTagSameFileUpdates(t *testing.T) {
+	t.Parallel()
+	w, g := opRegWorld(t)
+	ctx := context.Background()
+	opImport(t, w, g, "1.0.0", dg("a"))
+	g.set("docker.io/example/tinykv:1.0.0", dg("b"))
+
+	rv, err := w.orch.ReviewOperator(ctx, OperatorInput{Source: "cli", YAML: opTinyYAML("1.0.0")})
+	must(t, err)
+	if !slices.Equal(rv.Changes, []string{imageMovedChange}) || rv.CurrentRevision != 1 {
+		t.Fatalf("moved tag review = %+v", rv)
+	}
+	imp := OperatorImport{YAML: rv.YAML, Hash: rv.Hash, Digest: rv.Digest, Source: rv.Source}
+	if _, err := w.orch.ImportOperator(ctx, opAdmin(), imp); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("moved tag without update = %v", err)
+	}
+	imp.Update = true
+	if _, err := w.orch.ImportOperator(ctx, opAdmin(), imp); err != nil {
+		t.Fatalf("moved tag update = %v", err)
+	}
+	det, err := w.orch.Operator(ctx, "tinykv", 0)
+	must(t, err)
+	if len(det.Revisions) != 2 || det.Revisions[1].Digest != dg("b") || !det.Revisions[1].Current {
+		t.Fatalf("revisions after the update = %+v", det.Revisions)
+	}
+}
+
+// Slot 0 is a real slot: a file with first 0 and max 1 is numbered.
+func TestOperatorSlotZeroIsNumbered(t *testing.T) {
+	t.Parallel()
+	w, g := opRegWorld(t)
+	g.set("docker.io/example/tinykv:1.0.0", dg("a"))
+	text := strings.Replace(opTinyYAML("1.0.0"), "  first: 1\n  max: 63", "  first: 0\n  max: 1", 1)
+	rv, err := w.orch.ReviewOperator(context.Background(), OperatorInput{Source: "cli", YAML: text})
+	must(t, err)
+	if !rv.Slices.Numbered || rv.Slices.First != 0 || rv.Slices.Last != 0 {
+		t.Fatalf("slices = %+v", rv.Slices)
+	}
+	none := strings.Replace(opTinyYAML("1.0.0"), "  first: 1\n  max: 63\n", "", 1)
+	none = strings.Replace(none, "/{slot}", "", 1)
+	rv, err = w.orch.ReviewOperator(context.Background(), OperatorInput{Source: "cli", YAML: none})
+	must(t, err)
+	if rv.Slices.Numbered {
+		t.Fatalf("an engine without slots is numbered: %+v", rv.Slices)
+	}
+}

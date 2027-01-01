@@ -116,6 +116,13 @@ func (k *KV) Answer(action string, a ...KVAnswer) {
 	k.Next[action] = append(k.Next[action], a...)
 }
 
+// Locked reads or changes the engine's state while nothing else does.
+func (k *KV) Locked(f func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	f()
+}
+
 // Reset forgets every queued answer.
 func (k *KV) Reset() {
 	k.mu.Lock()

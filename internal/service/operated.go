@@ -440,9 +440,34 @@ func (o *Orchestrator) SetSliceAccess(ctx context.Context, consumerTileID, slice
 	if err != nil {
 		return out, err
 	}
-	_, err = o.engines.Bind(ctx, p, out, access)
-	return out, err
+	m, err := o.operated.Get(ctx, p.InstanceID)
+	if err != nil {
+		return out, err
+	}
+	if m.OperatorRevisionID == nil {
+		_, err = o.engines.Bind(ctx, p, out, access)
+		return out, err
+	}
+	// an imported engine's change may wait for a backup: it runs on its own,
+	// and the login reads pending until it is through
+	done := make(chan error, 1)
+	o.detach(ctx, func(ctx context.Context) {
+		_, err := o.engines.Bind(ctx, p, out, access)
+		done <- err
+	})
+	select {
+	case err = <-done:
+		return out, err
+	case <-ctx.Done():
+		return out, ctx.Err()
+	case <-time.After(accessWait):
+		return out, nil
+	}
 }
+
+// accessWait is how long an access change is waited for before the screen
+// shows it as pending.
+const accessWait = 3 * time.Second
 
 // SetSliceOnRemove is what removing slice tile sliceTileID does to its
 // database or bucket: keep | drop. An ephemeral env always drops.

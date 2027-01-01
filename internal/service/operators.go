@@ -33,6 +33,10 @@ const (
 // revision can no longer be read, so nothing can be compared with it.
 const staleRevisionChange = "The current file can no longer be read, so nothing can be compared."
 
+// imageMovedChange is the change line for a file that names the same image, when
+// its tag now points at another build: new instances would run that build.
+const imageMovedChange = "The image changes: the tag now points at another build."
+
 // OperatorInput is what a review reads: the text of the file with where it came
 // from (paste, upload or cli), or a link to it. Give one of the two.
 type OperatorInput struct {
@@ -93,13 +97,15 @@ type OperatorOutput struct {
 	Secret   bool   `json:"secret"`
 }
 
-// OperatorSlices is what the engine's slices are called and numbered. First and
-// Last are 0 when the engine uses no slot numbers.
+// OperatorSlices is what the engine's slices are called and numbered. Numbered
+// is false when the engine uses no slot numbers; First and Last count only when
+// it is true, and 0 is a real slot.
 type OperatorSlices struct {
-	Noun  string `json:"noun"`
-	Note  string `json:"note,omitempty"`
-	First int    `json:"first"`
-	Last  int    `json:"last"`
+	Noun     string `json:"noun"`
+	Note     string `json:"note,omitempty"`
+	Numbered bool   `json:"numbered"`
+	First    int    `json:"first"`
+	Last     int    `json:"last"`
 }
 
 // OperatorImport is an import or an update: the text and the hash, image digest
@@ -184,7 +190,7 @@ func (o *Orchestrator) ReviewOperator(ctx context.Context, in OperatorInput) (Op
 	if err != nil {
 		return OperatorReview{}, err
 	}
-	if run.Hash == f.Hash {
+	if run.Hash == f.Hash && run.ImageDigest == digest {
 		return OperatorReview{}, errs.Conflictf("This is the file %s already runs.", f.Name)
 	}
 	rv.CurrentRevision = run.Number
@@ -195,6 +201,9 @@ func (o *Orchestrator) ReviewOperator(ctx context.Context, in OperatorInput) (Op
 		return rv, nil
 	}
 	rv.Changes = opfile.Changes(prev, f)
+	if prev.Image == f.Image && run.ImageDigest != digest {
+		rv.Changes = append(rv.Changes, imageMovedChange)
+	}
 	return rv, nil
 }
 
@@ -250,7 +259,7 @@ func (o *Orchestrator) ImportOperator(ctx context.Context, by *Principal, in Ope
 			if err != nil {
 				return err
 			}
-			if run.Hash == f.Hash {
+			if run.Hash == f.Hash && run.ImageDigest == digest {
 				return errs.Conflictf("This is the file %s already runs.", f.Name)
 			}
 		}
@@ -267,7 +276,7 @@ func (o *Orchestrator) ImportOperator(ctx context.Context, by *Principal, in Ope
 	if err != nil {
 		return OperatorView{}, err
 	}
-	if err := o.refreshOutside(ctx); err != nil {
+	if err := o.refreshOutside(context.WithoutCancel(ctx)); err != nil {
 		return OperatorView{}, err
 	}
 	op, err = o.operators.GetByName(ctx, f.Name)
@@ -394,7 +403,7 @@ func (o *Orchestrator) ShareOperator(ctx context.Context, by *Principal, name st
 	if err != nil {
 		return OperatorView{}, err
 	}
-	if err := o.refreshOutside(ctx); err != nil {
+	if err := o.refreshOutside(context.WithoutCancel(ctx)); err != nil {
 		return OperatorView{}, err
 	}
 	op, err = o.operators.GetByName(ctx, name)
@@ -436,7 +445,7 @@ func (o *Orchestrator) RemoveOperator(ctx context.Context, by *Principal, name s
 	if err != nil {
 		return err
 	}
-	return o.refreshOutside(ctx)
+	return o.refreshOutside(context.WithoutCancel(ctx))
 }
 
 // operatorText is the file's text and where it came from: the source as given
@@ -495,7 +504,7 @@ func reviewOf(f *opfile.File, digest, source string) OperatorReview {
 		rv.Outputs = append(rv.Outputs, OperatorOutput{Name: n, Template: t, Secret: strings.Contains(t, "{password}")})
 	}
 	if first, last, ok := f.Slots(); ok {
-		rv.Slices.First, rv.Slices.Last = first, last
+		rv.Slices.Numbered, rv.Slices.First, rv.Slices.Last = true, first, last
 	}
 	for _, n := range f.ArgvSecrets() {
 		rv.Warnings = append(rv.Warnings, fmt.Sprintf("The action %s puts the password on a command line, where other programs on the machine can read it.", n))

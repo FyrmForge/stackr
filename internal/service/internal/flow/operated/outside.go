@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/opfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -64,17 +65,6 @@ func (s outsideSet) everyName() []string {
 		names[r.File.Name] = true
 	}
 	return slices.Sorted(maps.Keys(names))
-}
-
-// Published says any revision of any imported engine has output name field:
-// an instance keeps its own revision, so an older name is still real.
-func Published(field string) bool {
-	for _, r := range outsideNow().byRev {
-		if _, ok := r.File.Outputs[field]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // named is the engine a new instance of name would run.
@@ -239,6 +229,32 @@ func (f *Flow) Forsake(ctx context.Context, b store.Binding, log io.Writer) erro
 		return f.Instances.Unbind(ctx, b.ID)
 	}
 	return nil
+}
+
+// OwedRead says login b on slice p can still write while its consumer asks for
+// read. The consumer's tile is saved before the engine is asked, so it is the
+// one record a change has while it waits for the instance, and it outlives the
+// request and the panel.
+func (f *Flow) OwedRead(ctx context.Context, p store.Provision, b store.Binding) (bool, error) {
+	if b.State == "deleting" || cmp.Or(b.WantAccess, b.Access) != tile.Write {
+		return false, nil
+	}
+	s, err := f.Tiles.Get(ctx, p.TileID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	c, err := f.Tiles.Get(ctx, b.ConsumerTileID)
+	if err != nil {
+		return false, err
+	}
+	// deploy's own rule: the consumer's entry, else the slice's default
+	if i := slices.IndexFunc(c.SliceAccess, func(a store.SliceAccess) bool { return a.From == s.Slug }); i >= 0 {
+		return c.SliceAccess[i].Access == tile.Read, nil
+	}
+	return s.DefaultAccess != nil && *s.DefaultAccess == tile.Read, nil
 }
 
 // outside is an imported engine. Its actions run through Tools.Act; the order

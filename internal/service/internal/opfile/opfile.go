@@ -45,6 +45,8 @@ var (
 	// builtins run inside the shell, so a secret handed to them never reaches
 	// the argv of a process.
 	builtins = []string{"printf", "echo", "read", "export", "test", "[", "true", "false", ":", "cd", "set", "shift", "exit", "return", "local", "unset", "for", "case"}
+	// shells run a -c body as a script.
+	shells = []string{"sh", "bash", "dash", "ash", "ksh", "zsh"}
 	// keywords only shape a command, they never run one.
 	keywords = []string{"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
 
@@ -165,11 +167,29 @@ func (f *File) Render(v Values) []Output {
 func (f *File) ArgvSecrets() []string {
 	var out []string
 	for _, n := range slices.Sorted(maps.Keys(f.Actions)) {
-		if a := f.Actions[n]; a.Script != "" && argvSecret(a.Script) {
+		if argvSecretAction(f.Actions[n]) {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// argvSecretAction is argvSecret for an action. A script is shell text. A
+// command runs without a shell, so a literal $PASSWORD in it is not expanded;
+// only the -c body of a shell is a script that can put the password in argv.
+func argvSecretAction(a Action) bool {
+	if a.Script != "" {
+		return argvSecret(a.Script)
+	}
+	if len(a.Command) == 0 || !slices.Contains(shells, path.Base(a.Command[0])) {
+		return false
+	}
+	for i := 1; i+1 < len(a.Command); i++ {
+		if w := a.Command[i]; strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
+			return argvSecret(a.Command[i+1])
+		}
+	}
+	return false
 }
 
 // Changes says in plain sentences what differs between two checked files.

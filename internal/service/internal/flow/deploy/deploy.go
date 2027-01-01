@@ -1097,9 +1097,6 @@ func HasPITR(name string) bool {
 // a built-in.
 func RevisionOf(engine string) string { return mflow.RevisionOf(engine) }
 
-// ImportedPublishes says some imported engine revision has output field.
-func ImportedPublishes(field string) bool { return mflow.Published(field) }
-
 // ImportedNames are the imported operator engines, sorted.
 func ImportedNames() []string { return mflow.OutsideNames() }
 

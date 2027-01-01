@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
@@ -616,5 +618,54 @@ func TestOutsideAbandon(t *testing.T) {
 	must(t, k.f.Abandon(ctx, p, true, &log))
 	if len(k.kv.Calls) != n+1 || len(k.provisions(t)) != 0 || len(k.slots(t)) != 1 {
 		t.Errorf("after abandon: %v, rows %v, slots %v", k.kv.Actions()[n:], k.provisions(t), k.slots(t))
+	}
+}
+
+// A change that never reached its row, the panel dying while it waited, is
+// read off the consumer: the replay does not hand write back.
+func TestOutsideOwedDowngrade(t *testing.T) {
+	k := kvSetup(t)
+	p, b := k.bound(t)
+	must(t, k.f.Ready(ctx, k.db))
+	row := k.api
+	row.SliceAccess = []store.SliceAccess{{From: k.orders.Slug, Access: "read"}}
+	must(t, k.st.Tiles.Update(ctx, row))
+	k.restart("t2")
+	k.tick()
+	if got := k.bindings(t, p)[0]; got.Access != "read" || got.State != "" || k.kv.Logins[b.DBUser].Access != "read" {
+		t.Errorf("binding %+v, logins %+v", got, k.kv.Logins)
+	}
+}
+
+// One slice or login the engine says no to does not lock the others out.
+func TestOutsideOneRefusedSlice(t *testing.T) {
+	for _, action := range []string{"slice_ensure", "grant_ensure"} {
+		k := kvSetup(t)
+		k.bound(t)
+		for _, name := range []string{"carts", "mail"} {
+			s := k.orders
+			s.ID, s.Name, s.Slug = uuid.NewString(), name, name
+			must(t, k.st.Tiles.Create(ctx, s))
+			p, err := k.f.Provision(ctx, k.db, s)
+			must(t, err)
+			_, err = k.f.Bind(ctx, p, k.api, "write")
+			must(t, err)
+		}
+		must(t, k.f.Ready(ctx, k.db))
+		k.restart("t2")
+		k.kv.Answer(action, servicetest.KVAnswer{Code: 20, Stderr: "no"})
+		k.tick()
+		if got := k.kv.Users(); len(got) != 2 {
+			t.Errorf("%s refused once: logins %v, want the other two", action, got)
+		}
+		w, err := k.f.SliceWord(ctx, k.orders)
+		must(t, err)
+		if w != "starting" {
+			t.Errorf("%s: word %q with a login missing", action, w)
+		}
+		k.tick()
+		if got := k.kv.Users(); len(got) != 3 {
+			t.Errorf("%s: logins %v after the next pass", action, got)
+		}
 	}
 }

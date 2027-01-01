@@ -1256,11 +1256,14 @@ func checkRefs(env string, re ResolvedEnv) error {
 // engine publishes (an old uppercase one, a typo) is a plan error. The slice's
 // engine is its target's, resolved later; here it is any engine's.
 func checkSliceField(env, name, body, field string) error {
-	var valid []string
-	if deploy.ImportedPublishes(field) {
+	// the file is read before anyone knows its org, so a message here would name
+	// imported engines to every org: the plan checks each ref against its own
+	// target's outputs instead (sliceRefs)
+	if len(deploy.ImportedNames()) > 0 {
 		return nil
 	}
-	for _, e := range append(deploy.EngineNames(), deploy.ImportedNames()...) {
+	var valid []string
+	for _, e := range deploy.EngineNames() {
 		names := deploy.OutputNames(e)
 		if slices.Contains(names, field) {
 			return nil

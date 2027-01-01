@@ -210,10 +210,13 @@ func (a *app) sayOperatorFile(rv map[string]any) {
 		a.say("  output %s: %s%s", showText(cell(o["name"])), showText(cell(o["template"])), secret)
 	}
 	sl := asMap(rv["slices"])
-	if num(sl["last"]) == 0 {
-		a.say("  slices: %s, no slot numbers", showText(cell(sl["noun"])))
-	} else {
+	if sl["numbered"] == true {
 		a.say("  slices: %s, slots %v to %v", showText(cell(sl["noun"])), num(sl["first"]), num(sl["last"]))
+	} else {
+		a.say("  slices: %s, no slot numbers", showText(cell(sl["noun"])))
+	}
+	if note := cell(sl["note"]); note != "(none)" {
+		a.say("  Note to users: %s", showText(note))
 	}
 	for _, w := range asList(rv["warnings"]) {
 		a.say("  warning: %s", showText(cell(w)))
@@ -263,9 +266,24 @@ func (a *app) sayRun(name string, r map[string]any) {
 	}
 	var argv []string
 	for _, w := range asList(r["command"]) {
-		argv = append(argv, showText(cell(w)))
+		word, _ := w.(string) // a command word is text, and "" is an empty word
+		argv = append(argv, showText(word))
 	}
-	a.say("      %s", strings.Join(argv, " "))
+	a.say("      %s", quoteWords(argv))
+}
+
+// quoteWords is a command's argv as one line, quoted the way the panel quotes
+// it (quoteArgs in internal/web/handler/admin/operators.go): a word with a space
+// or tab, or an empty word, is in double quotes so the line shows where it ends.
+func quoteWords(argv []string) string {
+	out := make([]string, 0, len(argv))
+	for _, a := range argv {
+		if a == "" || strings.ContainsAny(a, " \t") {
+			a = `"` + strings.ReplaceAll(a, `"`, `\"`) + `"`
+		}
+		out = append(out, a)
+	}
+	return strings.Join(out, " ")
 }
 
 // sayOperatorDetail prints an operator with its shares, revisions and users.

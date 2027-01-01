@@ -273,11 +273,15 @@ func (f *Flow) outsideReconcile(ctx context.Context, it store.Tile, m store.Oper
 			}
 		}
 	}
+	var held error // settled rows the engine said no to: no marker, the rest go on
 	for _, p := range live {
 		if stale || p.State == "pending" {
 			if err := f.ensureSlice(ctx, it, m, o, p, once || p.State != ""); err != nil {
-				if p.State == "" || !isAnswer(err) {
+				if !isAnswer(err) {
 					return err
+				}
+				if p.State == "" {
+					held = errors.Join(held, err)
 				}
 				continue // its logins need the slice
 			}
@@ -287,19 +291,37 @@ func (f *Flow) outsideReconcile(ctx context.Context, it store.Tile, m store.Oper
 			return err
 		}
 		for _, b := range bs {
-			if b.State == "deleting" || !stale && b.State == "" || b.ID == own {
+			if b.State == "deleting" || b.ID == own {
 				continue
 			}
-			err := f.ensureGrant(ctx, it, m, o, p, b, once || b.State != "")
+			owed, err := f.OwedRead(ctx, p, b)
+			if err != nil {
+				return err
+			}
+			if owed { // a downgrade still waiting is never replayed as write
+				if b, err = f.Instances.SetBindingState(ctx, b, "pending", b.StateReason, tile.Read); err != nil {
+					return err
+				}
+			}
+			if !stale && b.State == "" {
+				continue
+			}
+			err = f.ensureGrant(ctx, it, m, o, p, b, once || b.State != "")
 			// a refused access change went back to the old access, which still
 			// has to be replayed
-			if err != nil && (b.State == "" || !isAnswer(err) || b.WantAccess != "" && refused(err)) {
-				return err
+			if err != nil && !isAnswer(err) {
+				return err // the engine does not answer, or may have done it
+			}
+			if err != nil && (b.State == "" || b.WantAccess != "" && refused(err) && !owed) {
+				held = errors.Join(held, err)
 			}
 		}
 	}
 	if err := f.sweepSlots(ctx, m.ID); err != nil {
 		return err
+	}
+	if held != nil {
+		return held
 	}
 	if !stale {
 		return nil
@@ -619,6 +641,13 @@ func (f *Flow) outsideBind(ctx context.Context, it store.Tile, m store.OperatedI
 	own, ok, err := f.binding(ctx, provisionID, mine)
 	if err != nil {
 		return none, err
+	}
+	// on the row before anything can fail, so the loop finishes it. Only under
+	// the lock: before it, this could bring a 'deleting' login back
+	if ok && own.State != "deleting" && (own.State != "" || own.Access != access) {
+		if own, err = f.Instances.SetBindingState(ctx, own, "pending", own.StateReason, access); err != nil {
+			return none, err
+		}
 	}
 	if !ok || own.State != "pending" {
 		own.ID = ""

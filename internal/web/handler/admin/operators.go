@@ -408,7 +408,7 @@ func passwordWords(how string) string {
 
 // slicesText is the slice word and its slot range.
 func slicesText(s service.OperatorSlices) string {
-	if s.First == 0 && s.Last == 0 {
+	if !s.Numbered {
 		return s.Noun + ", no slot numbers"
 	}
 	return fmt.Sprintf("%s, slots %d to %d", s.Noun, s.First, s.Last)
