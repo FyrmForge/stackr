@@ -490,7 +490,8 @@ func (f *Flow) prepare(
 		if def, err = f.Engines.Container(ctx, t); err != nil {
 			return resolved{}, e, "", err
 		}
-		if ref == "" {
+		// a reviewed engine runs its revision's image, whatever a release pinned
+		if ref == "" || def.Reviewed {
 			ref = def.Image
 		}
 	}
@@ -866,6 +867,7 @@ func (f *Flow) resolve(
 	}
 	r.env = append(r.env, def.Env...)
 	r.restart = def.Restart
+	r.entrypoint = def.Entrypoint
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		v, err := rr.Expand(params.InEnv, env[k])
 		if err != nil {
@@ -1081,15 +1083,49 @@ func RepoOf(ref string) string {
 // KnownEngine reports whether flow/operated runs the engine; promote checks
 // the file with it (promote may not import flow/operated).
 func KnownEngine(name string) bool {
-	_, ok := mflow.Engines[name]
+	_, ok := mflow.Describe(name)
 	return ok
 }
 
 // HasPITR reports whether the engine archives WAL for point-in-time restore.
 func HasPITR(name string) bool {
-	e, ok := mflow.Engines[name]
-	return ok && e.Definition().ArchiveDir != ""
+	i, _ := mflow.Describe(name)
+	return i.PITR
 }
+
+// RevisionOf is the revision a new instance of an imported engine runs, "" for
+// a built-in.
+func RevisionOf(engine string) string { return mflow.RevisionOf(engine) }
+
+// ImportedPublishes says some imported engine revision has output field.
+func ImportedPublishes(field string) bool { return mflow.Published(field) }
+
+// ImportedNames are the imported operator engines, sorted.
+func ImportedNames() []string { return mflow.OutsideNames() }
+
+// DescribeInstance is DescribeEngine for an existing instance.
+func DescribeInstance(m store.OperatedInstance) (EngineInfo, bool) { return mflow.DescribeInstance(m) }
+
+// InstanceImage is the image instance m runs when its tile names none.
+func InstanceImage(m store.OperatedInstance) string {
+	e, err := mflow.EngineOf(m)
+	if err != nil {
+		return ""
+	}
+	return e.Definition().Image
+}
+
+// InstanceOutputNames are the outputs a slice of instance m publishes, sorted.
+func InstanceOutputNames(m store.OperatedInstance) []string {
+	var out []string
+	for _, b := range mflow.OutputsOf(m) {
+		out = append(out, b.Name)
+	}
+	return out
+}
+
+// RefuseOverrides refuses what an instance of an imported engine may not set.
+func RefuseOverrides(t store.Tile) error { return mflow.RefuseOverrides(t) }
 
 // The phases a deploy of an operated tile reports through PhaseError.
 const (
@@ -1164,13 +1200,7 @@ func PGPick(major int, image string) (string, int, error) {
 }
 
 // EngineImage is the image an operated tile with no image of its own runs.
-func EngineImage(engine string) string {
-	e, ok := mflow.Engines[engine]
-	if !ok {
-		return ""
-	}
-	return e.Definition().Image
-}
+func EngineImage(engine string) string { return InstanceImage(store.OperatedInstance{Engine: engine}) }
 
 // OutputNames are the output names an engine publishes on a slice, sorted.
 func OutputNames(engine string) []string { return mflow.OutputNames(engine) }

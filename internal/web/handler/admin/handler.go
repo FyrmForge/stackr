@@ -156,6 +156,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	h.mountRegistry(g, a)
 	h.mountObserve(g, a)
 	h.mountExtensions(g, a)
+	h.mountOperators(g, a)
 	g.POST(b+"/dests/:dest/delete", h.act("backups", func(c *echo.Context) (string, *service.Job, error) {
 		return "Destination removed.", nil, h.orch.DeleteBackupDest(c.Request().Context(), "", c.Param("dest"))
 	}), dests)
@@ -200,6 +201,8 @@ type extra struct {
 	ingress *ui.IngressPreview
 	// placements is what a placements answer opens above the list
 	placements plOpen
+	// review is the checked operator file an import answer shows
+	review *service.OperatorReview
 }
 
 // GET /-/admin/:section: the page, or for an htmx request aimed anywhere
@@ -477,6 +480,8 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		return ui.Knobs("", s), err
 	case "extensions":
 		return h.extensionsTab(c)
+	case "operators":
+		return h.operatorsTab(c, x)
 	case "metrics":
 		return h.observeTab(c)
 	case "alerts":

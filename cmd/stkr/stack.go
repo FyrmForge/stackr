@@ -854,6 +854,27 @@ func (a *app) tileJob(method, use, op, short, sub, what, q string) *cobra.Comman
 	}))), true)
 }
 
+// tileRm asks the server's own question for a slice whose data is dropped
+// after a backup.
+func (a *app) tileRm() *cobra.Command {
+	return scoped(waits(leaf("rm [tile]", "tile.delete,slice.get", "Remove a tile", upTo(1),
+		a.at(atTile, func(c *cobra.Command, p string, _ []string) error {
+			if !a.yes {
+				q := "Remove tile " + last(p) + " and its containers? Its volumes are kept until removed."
+				// refused for any tile that is not a slice: the usual question
+				if v, err := a.call(GET, p+"/slice", nil); err == nil {
+					if m, _ := v.(map[string]any); cell(m["remove_confirm"]) != "" {
+						q = cell(m["remove_confirm"])
+					}
+				}
+				if err := a.confirm(q); err != nil {
+					return err
+				}
+			}
+			return a.orgJob(c, DELETE, p, nil, "removal")
+		}))), true)
+}
+
 func (a *app) deploy() *cobra.Command {
 	return a.tileJob(POST, "deploy [tile]", "tile.deploy", "Deploy the tile and follow it", "/deploy", "deploy", "")
 }
@@ -1155,15 +1176,7 @@ func (a *app) tiles() *cobra.Command {
 		create,
 		set,
 		a.rename("rename <tile> <name>", "tile.update", "Rename a tile", atTile),
-		a.tileJob(
-			DELETE,
-			"rm [tile]",
-			"tile.delete",
-			"Remove a tile",
-			"",
-			"removal",
-			"Remove tile %s and its containers? Its volumes are kept until removed.",
-		),
+		a.tileRm(),
 		a.deploy(),
 		a.tileJob(POST, "rebuild [tile]", "tile.rebuild", "Build the running commit without the build cache and deploy it", "/rebuild", "rebuild", ""),
 		a.restart(),

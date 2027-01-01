@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // Exec runs argv inside the instance's container (leaf/tile.Exec).
@@ -44,6 +45,9 @@ type Tools struct {
 	// password) goes here.
 	ExecIn func(ctx context.Context, cmd []string, stdin string) (string, error)
 	S3     S3Admin
+	// Act runs one action of an imported engine; vars are its STACKR_ env and
+	// password is the login's, grant_ensure only.
+	Act func(ctx context.Context, action string, vars []string, password string) error
 }
 
 // OperatedTile is one engine.
@@ -90,7 +94,9 @@ type Features struct {
 
 // Info is what screens and CLIs may know about an engine.
 type Info struct {
+	Label      string // an imported engine's, as people read it; "" = the name
 	Name, Noun string
+	Note       string // an imported engine's line about its slices
 	Features
 	// Versioned, PITR, Seed (loads a dump) and Branch (dumps one slice) are
 	// read off the engine itself, so they cannot drift from the code.
@@ -105,14 +111,27 @@ func Names() []string { return slices.Sorted(maps.Keys(Engines)) }
 
 // Describe is the named engine's Info, false for one that is not registered.
 func Describe(name string) (Info, bool) {
-	e, ok := Engines[name]
+	e, ok := named(name)
 	if !ok {
 		return Info{}, false
 	}
+	return describe(name, e), true
+}
+
+// DescribeInstance is Describe for an existing instance.
+func DescribeInstance(m store.OperatedInstance) (Info, bool) {
+	e, err := EngineOf(m)
+	if err != nil {
+		return Info{}, false
+	}
+	return describe(m.Engine, e), true
+}
+
+func describe(name string, e OperatedTile) Info {
 	d := e.Definition()
 	_, seed := e.(seeder)
 	_, branch := e.(sliceDumper)
-	return Info{
+	i := Info{
 		Name:      name,
 		Noun:      d.SliceNoun,
 		Features:  d.Features,
@@ -120,7 +139,11 @@ func Describe(name string) (Info, bool) {
 		PITR:      d.ArchiveDir != "",
 		Seed:      seed,
 		Branch:    branch,
-	}, true
+	}
+	if o, ok := e.(outside); ok {
+		i.Label, i.Note = o.r.File.Label, o.r.File.Slices.Note
+	}
+	return i
 }
 
 // features are the named engine's, none for one that is not registered.
@@ -132,8 +155,10 @@ func features(name string) Features {
 // Definition is what flow/deploy needs to run the instance as a tile.
 type Definition struct {
 	Image   string
-	Command []string                  // nil = the image's entrypoint
-	Start   func(i Instance) []string // the command when the engine builds it per instance; wins over Command
+	Command []string // nil = the image's entrypoint
+	// Entrypoint replaces the image's ENTRYPOINT; nil keeps it.
+	Entrypoint []string
+	Start      func(i Instance) []string // the command when the engine builds it per instance; wins over Command
 	// Versioned: the data layout follows the image's major, which the instance
 	// row records (Instance.Major) and an image may not change. Today it means
 	// postgres majors (PGPick); a second versioned engine needs its own pick.
@@ -165,6 +190,7 @@ type Definition struct {
 
 // Instance is the running engine, as facts.
 type Instance struct {
+	ID            string
 	Slug          string
 	Engine        string
 	AdminUser     string
@@ -200,6 +226,11 @@ type Instance struct {
 // Slice is one slice tile's unit, a logical db or a bucket, with its owner
 // cred.
 type Slice struct {
+	// ID and Slot are an imported engine's: the slot row, which a kept slice
+	// added again gets back. HasSlot is false for one without slot numbers.
+	ID       string
+	Slot     int
+	HasSlot  bool
 	Name     string
 	User     string
 	Password string
@@ -217,6 +248,7 @@ type Slice struct {
 
 // Grant is one consumer's own cred on a slice.
 type Grant struct {
+	ID       string // an imported engine's: the binding row
 	User     string
 	Password string
 	Access   string // read | write
@@ -233,15 +265,30 @@ type Binding struct {
 // OutputNames are the output names an engine publishes on a slice, sorted: what
 // ${{ tile.<slice>.<name> }} may read, for plan-time ref checks.
 func OutputNames(engine string) []string {
-	e, ok := Engines[engine]
+	e, ok := named(engine)
 	if !ok {
 		return nil
 	}
 	var out []string
-	for _, b := range e.Bindings(Instance{PublicBase: "x"}, Slice{Public: true}) {
+	for _, b := range sample(e) {
 		out = append(out, b.Name)
 	}
-	slices.Sort(out)
+	return out
+}
+
+// OutputsOf are the outputs a slice of instance m publishes, sorted by name,
+// without real values.
+func OutputsOf(m store.OperatedInstance) []Binding {
+	e, err := EngineOf(m)
+	if err != nil {
+		return nil
+	}
+	return sample(e)
+}
+
+func sample(e OperatedTile) []Binding {
+	out := e.Bindings(Instance{PublicBase: "x"}, Slice{Public: true})
+	slices.SortFunc(out, func(a, b Binding) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 

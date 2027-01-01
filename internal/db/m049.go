@@ -23,6 +23,7 @@ func (m049) Up(_ context.Context, m *Migrator) error {
 		{"operated_instances", "operator_revision_id", "TEXT REFERENCES operator_revisions (id)"},
 		{"operated_instances", "replayed_start", "TEXT NOT NULL DEFAULT ''"},
 		{"operated_instances", "action_exec", "TEXT NOT NULL DEFAULT ''"},
+		{"operated_instances", "restore_owed", "INTEGER NOT NULL DEFAULT 0"},
 		{"provisions", "state", "TEXT NOT NULL DEFAULT '' CHECK (state IN ('', 'pending', 'deleting'))"},
 		{"provisions", "state_reason", "TEXT NOT NULL DEFAULT ''"},
 		{"bindings", "state", "TEXT NOT NULL DEFAULT '' CHECK (state IN ('', 'pending', 'deleting'))"},

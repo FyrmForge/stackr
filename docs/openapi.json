@@ -8100,6 +8100,16 @@
           "major": {
             "type": "integer"
           },
+          "operator_revision_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pitr_days": {
             "type": "integer"
           },
@@ -8161,6 +8171,448 @@
         "required": [
           "tile",
           "job"
+        ],
+        "type": "object"
+      },
+      "OperatorDetail": {
+        "properties": {
+          "all_orgs": {
+            "type": "boolean"
+          },
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OperatorReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "org_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorRevisionView"
+            },
+            "type": "array"
+          },
+          "shown": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OperatorReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorUser"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revisions",
+          "users",
+          "name",
+          "label",
+          "version",
+          "revision",
+          "all_orgs",
+          "org_ids",
+          "org_slugs"
+        ],
+        "type": "object"
+      },
+      "OperatorEnv": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "OperatorImportIn": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "update": {
+            "type": "boolean"
+          },
+          "yaml": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml",
+          "hash",
+          "digest",
+          "source",
+          "update"
+        ],
+        "type": "object"
+      },
+      "OperatorOutput": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "boolean"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "template",
+          "secret"
+        ],
+        "type": "object"
+      },
+      "OperatorReview": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorRun"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "current_revision": {
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "env": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorEnv"
+            },
+            "type": "array"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorOutput"
+            },
+            "type": "array"
+          },
+          "pinned": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "restart": {
+            "type": "string"
+          },
+          "slices": {
+            "$ref": "#/components/schemas/OperatorSlices"
+          },
+          "source": {
+            "type": "string"
+          },
+          "start": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OperatorRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "yaml": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "description",
+          "version",
+          "image",
+          "pinned",
+          "digest",
+          "port",
+          "volumes",
+          "env",
+          "restart",
+          "actions",
+          "outputs",
+          "slices",
+          "warnings",
+          "source",
+          "hash",
+          "yaml",
+          "current_revision",
+          "changes"
+        ],
+        "type": "object"
+      },
+      "OperatorReviewIn": {
+        "properties": {
+          "link": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "yaml": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml",
+          "source",
+          "link"
+        ],
+        "type": "object"
+      },
+      "OperatorRevisionView": {
+        "properties": {
+          "approved_by": {
+            "type": "string"
+          },
+          "approved_by_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "uses": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "version",
+          "digest",
+          "source",
+          "approved_by",
+          "approved_by_name",
+          "created_at",
+          "current",
+          "uses"
+        ],
+        "type": "object"
+      },
+      "OperatorRun": {
+        "properties": {
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "script": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "timeout_seconds",
+          "password"
+        ],
+        "type": "object"
+      },
+      "OperatorShareIn": {
+        "properties": {
+          "all": {
+            "type": "boolean"
+          },
+          "org_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "org_ids",
+          "all"
+        ],
+        "type": "object"
+      },
+      "OperatorSlices": {
+        "properties": {
+          "first": {
+            "type": "integer"
+          },
+          "last": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string"
+          },
+          "noun": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "noun",
+          "first",
+          "last"
+        ],
+        "type": "object"
+      },
+      "OperatorUser": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "OperatorView": {
+        "properties": {
+          "all_orgs": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "org_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "version",
+          "revision",
+          "all_orgs",
+          "org_ids",
+          "org_slugs"
         ],
         "type": "object"
       },
@@ -11304,6 +11756,86 @@
         ],
         "type": "object"
       },
+      "SliceDetail": {
+        "properties": {
+          "blocker": {
+            "type": "string"
+          },
+          "cors_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_access": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "on_remove": {
+            "type": "string"
+          },
+          "provision_from": {
+            "type": "string"
+          },
+          "provisioned": {
+            "type": "boolean"
+          },
+          "quota_gb": {
+            "type": "integer"
+          },
+          "remove_confirm": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_tile_id": {
+            "type": "string"
+          },
+          "tile_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "version_days": {
+            "type": "integer"
+          },
+          "waiting": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_id",
+          "slug",
+          "provision_from",
+          "target",
+          "target_tile_id",
+          "blocker",
+          "default_access",
+          "on_remove",
+          "url",
+          "provisioned",
+          "engine",
+          "name",
+          "network",
+          "version_days",
+          "quota_gb",
+          "cors_origins"
+        ],
+        "type": "object"
+      },
       "SliceExtIn": {
         "properties": {
           "extensions": {
@@ -11429,80 +11961,6 @@
         },
         "required": [
           "url"
-        ],
-        "type": "object"
-      },
-      "SliceView": {
-        "properties": {
-          "blocker": {
-            "type": "string"
-          },
-          "cors_origins": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "default_access": {
-            "type": "string"
-          },
-          "engine": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "network": {
-            "type": "string"
-          },
-          "on_remove": {
-            "type": "string"
-          },
-          "provision_from": {
-            "type": "string"
-          },
-          "provisioned": {
-            "type": "boolean"
-          },
-          "quota_gb": {
-            "type": "integer"
-          },
-          "slug": {
-            "type": "string"
-          },
-          "target": {
-            "type": "string"
-          },
-          "target_tile_id": {
-            "type": "string"
-          },
-          "tile_id": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          },
-          "version_days": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "tile_id",
-          "slug",
-          "provision_from",
-          "target",
-          "target_tile_id",
-          "blocker",
-          "default_access",
-          "on_remove",
-          "url",
-          "provisioned",
-          "engine",
-          "name",
-          "network",
-          "version_days",
-          "quota_gb",
-          "cors_origins"
         ],
         "type": "object"
       },
@@ -19501,6 +19959,242 @@
           }
         },
         "x-verb": "admin.read"
+      }
+    },
+    "/api/v1/admin/operators": {
+      "get": {
+        "description": "Lists the imported operators with their current revision and who may use them.",
+        "operationId": "admin.operator-list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OperatorView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "admin.read"
+      },
+      "post": {
+        "description": "Imports the file that was reviewed as a new operator, or as a new revision with update set.",
+        "operationId": "admin.operator-import",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorImportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "serverdefaults.set"
+      }
+    },
+    "/api/v1/admin/operators/review": {
+      "post": {
+        "description": "Reads an operator file, given as text with its source (paste, upload or cli) or as a link, and says what it does. Stores nothing.",
+        "operationId": "admin.operator-review",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorReviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorReview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "serverdefaults.set"
+      }
+    },
+    "/api/v1/admin/operators/{name}": {
+      "delete": {
+        "description": "Removes an operator and its revisions; refused while an instance runs one, and lists those instances.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "admin.operator-remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "serverdefaults.set"
+      },
+      "get": {
+        "description": "Shows an operator: its current file in full, its revisions, how many instances run each, and which instances run it. ?revision=N adds that revision's file.",
+        "operationId": "admin.operator-show",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "admin.read"
+      }
+    },
+    "/api/v1/admin/operators/{name}/sharing": {
+      "put": {
+        "description": "Sets which orgs may use the operator: all of them, or the listed ones.",
+        "operationId": "admin.operator-share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorShareIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "serverdefaults.set"
       }
     },
     "/api/v1/admin/orgs": {
@@ -33573,7 +34267,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SliceView"
+                  "$ref": "#/components/schemas/SliceDetail"
                 }
               }
             },

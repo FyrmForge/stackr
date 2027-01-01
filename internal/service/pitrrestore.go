@@ -17,8 +17,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
-	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -101,7 +101,7 @@ func (o *Orchestrator) pitrSourceOf(ctx context.Context, tileID string) (pitrSou
 	if err != nil {
 		return pitrSource{}, err
 	}
-	if mflow.Engines[m.Engine].Definition().ArchiveDir == "" {
+	if info, _ := DescribeInstance(m); !info.PITR {
 		return pitrSource{}, errs.Invalidf("engine", "%s has no point-in-time recovery", m.Engine)
 	}
 	if m.PITRDays <= 0 {
@@ -214,7 +214,7 @@ func slugWith(src, tail string) string {
 // no slices, no expiry. Nothing runs.
 func (o *Orchestrator) newCandidate(ctx context.Context, src pitrSource, label time.Time, atStr string, temp bool) (Tile, error) {
 	return o.newCandidateAs(ctx, src, restoredSlug(src.tile.Slug, label, temp),
-		cmp.Or(src.tile.ImageRef, mflow.Engines[src.inst.Engine].Definition().Image), src.inst.Major,
+		cmp.Or(src.tile.ImageRef, deploy.InstanceImage(src.inst)), src.inst.Major,
 		&candidate{Source: src.tile.ID, At: atStr, Temp: temp, Created: time.Now().UTC()})
 }
 

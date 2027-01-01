@@ -38,7 +38,8 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 	}
 	// the postgres Overview bundle goes on Replicas, as in instance: split it
 	// before an engine wants only part of it
-	eng, _ := service.DescribeEngine(m.Engine)
+	eng, _ := service.DescribeInstance(m)
+	v.Imported = m.OperatorRevisionID != nil
 	regions := []struct {
 		name string
 		part func(instance.View, instance.OverviewView) templ.Component
@@ -162,10 +163,36 @@ func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) (i
 		if m, ps, err := h.orch.InstanceSlices(ctx, s.Tile.ID); err != nil {
 			o.Unread["overview"], o.Unread["slices"] = unreadReason(err), unreadReason(err)
 		} else {
-			o.Endpoint, o.AdminUser, o.Slices = m.Endpoint, m.AdminUser, sliceRows(s, ps)
+			nouns, err := h.orch.InstanceNouns(ctx, s.Tile.ID)
+			if err != nil {
+				o.Unread["slices"] = unreadReason(err)
+			}
+			o.Endpoint, o.AdminUser, o.Slices = m.Endpoint, m.AdminUser, sliceRows(s, ps, nouns)
 		}
 	}
 	return o, nil
+}
+
+// sliceWordLive is SliceLive for an imported engine's slice: one event,
+// "word", when the header word is no longer the one drawn.
+func (h *handler) sliceWordLive(c *echo.Context, was string) error {
+	id := scope(c).Tile.ID
+	var last time.Time
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		if time.Since(last) < LiveEvery {
+			return nil, nil
+		}
+		last = time.Now()
+		sv, err := h.orch.SliceOf(ctx, id)
+		if errors.Is(err, errs.ErrNotFound) {
+			return nil, stream.ErrEnd
+		}
+		if err != nil || sliceWord(sv) == was { // a failed read is asked again
+			return nil, nil
+		}
+		was = sliceWord(sv)
+		return []stream.Msg{{Name: "word", Body: stream.HTML(was)}}, nil
+	})
 }
 
 // GET …/-/slices/:tile/live: a postgres slice's open drawer stream (Overview
@@ -174,6 +201,9 @@ func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) (i
 // read keeps the last good markup until it has failed unreadAfter times
 // running.
 func (h *handler) SliceLive(c *echo.Context) error {
+	if was := c.QueryParam("was"); was != "" {
+		return h.sliceWordLive(c, was)
+	}
 	id := scope(c).Tile.ID
 	var sent stream.HTML
 	var last time.Time

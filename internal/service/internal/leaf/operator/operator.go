@@ -75,9 +75,11 @@ func (l *Leaf) Create(ctx context.Context, name, label string, d Draft) (store.O
 }
 
 // AddRevision stores a new revision of the operator and makes it the one it
-// runs. The numbers go on from the last one; nothing is edited.
-func (l *Leaf) AddRevision(ctx context.Context, operatorID string, d Draft) (store.OperatorRevision, error) {
-	if _, err := l.ops.Get(ctx, operatorID); err != nil {
+// runs, under the new file's label. The numbers go on from the last one; no
+// older revision is edited. Build the leaf on a store.Tx's tables.
+func (l *Leaf) AddRevision(ctx context.Context, operatorID, label string, d Draft) (store.OperatorRevision, error) {
+	op, err := l.ops.Get(ctx, operatorID)
+	if err != nil {
 		return store.OperatorRevision{}, err
 	}
 	revs, err := l.revs.ListByOperator(ctx, operatorID)
@@ -93,7 +95,8 @@ func (l *Leaf) AddRevision(ctx context.Context, operatorID string, d Draft) (sto
 	if err := l.revs.Create(ctx, rev); err != nil {
 		return rev, err
 	}
-	return rev, l.ops.SetCurrent(ctx, operatorID, rev.ID, now)
+	op.Label, op.CurrentRevisionID, op.UpdatedAt = label, &rev.ID, now
+	return rev, l.ops.Update(ctx, op)
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.Operator, error) {

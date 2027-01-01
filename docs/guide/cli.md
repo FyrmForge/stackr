@@ -3861,6 +3861,67 @@ Send a test email now
 stkr server mail test <to>
 ```
 
+### `stkr server operators`
+
+Engines defined by an operator file, and who may use them (admin)
+
+#### `stkr server operators import`
+
+Import an operator from a file, a link or stdin: shows what it does, then imports it
+
+```
+stkr server operators import <file|link|->
+```
+
+#### `stkr server operators list`
+
+List the imported operators, their revision and who may use them
+
+```
+stkr server operators list
+```
+
+#### `stkr server operators remove`
+
+Remove an operator and its revisions; refused while an instance runs one
+
+```
+stkr server operators remove <name>
+```
+
+#### `stkr server operators share`
+
+Set who may use an operator: --org slugs or ids (repeatable), --all-orgs, or neither to stop sharing
+
+```
+stkr server operators share <name> [flags]
+```
+
+```
+      --all-orgs[=true|false]   share with every organization
+      --org stringArray         share with this organization, by slug or id (repeatable)
+```
+
+#### `stkr server operators show`
+
+Show an operator's file, its revisions and the instances that run each
+
+```
+stkr server operators show <name> [flags]
+```
+
+```
+      --revision int   show this revision's file (default: the one that runs)
+```
+
+#### `stkr server operators update`
+
+Make an imported operator run a new file: shows what changes, then updates it
+
+```
+stkr server operators update <file|link|->
+```
+
 ### `stkr server pg-extensions`
 
 Postgres extension recipes the server offers (admin)

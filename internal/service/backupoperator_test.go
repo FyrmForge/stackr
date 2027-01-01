@@ -1,0 +1,395 @@
+package service_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/opfile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/servicetest"
+)
+
+type kvRig struct {
+	env       *servicetest.Env
+	o         *service.Orchestrator
+	kv        *servicetest.KV
+	inst      service.Tile
+	m         store.OperatedInstance
+	vol       store.Volume
+	container string
+	archive   []byte
+	t         *testing.T
+}
+
+func (r *kvRig) must(err error) {
+	r.t.Helper()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// newKVRig is a deployed instance of the test engine, with a restored action,
+// and an app bound to one slice. Not parallel: one engine registry.
+func newKVRig(t *testing.T, opts ...service.Option) *kvRig {
+	t.Helper()
+	ctx := context.Background()
+	env := servicetest.NewWith(t, opts)
+	env.Orch.WaitMail() // the boot steps: the harness skips the wait when there are options
+	r := &kvRig{env: env, o: env.Orch, kv: servicetest.NewKV(), t: t}
+	rev := servicetest.SeedKV(t, env.Store)
+	f, err := opfile.Parse([]byte(strings.Replace(rev.File.Raw, "  grant_drop:\n",
+		"  restored:\n    command:\n      - tinykv-op\n      - restored\n  observe:\n    command:\n      - tinykv-op\n      - observe\n  grant_drop:\n", 1)), nil)
+	r.must(err)
+	rev.File = f
+	op, err := env.Store.Operators.GetByName(ctx, f.Name)
+	r.must(err)
+	r.must(env.Store.Operators.SetAllOrgs(ctx, op.ID, true, time.Now()))
+	operated.SetOutside([]operated.Outside{rev})
+	env.Docker.OnAction = r.kv.Action
+	env.Docker.ListRuns = true
+	tl := env.Tile(t, env.Org(t, "acme"))
+	env.Healthy(tl.Env)
+
+	r.inst, err = r.o.CreateOperatedTile(ctx, service.Tile{EnvironmentID: tl.Env, Name: "store"}, f.Name, 0)
+	r.must(err)
+	r.m, err = env.Store.OperatedInstances.GetByTile(ctx, r.inst.ID)
+	r.must(err)
+	j, err := r.o.Deploy(ctx, r.inst.ID)
+	r.must(err)
+	deployed(t, r.o, j)
+	r.slice(tl.Env, "cut")
+	_, _, err = r.o.UpdateTile(ctx, tl.ID, func(x *service.Tile) error { x.EnvJSON = `{"STORE":"${{ tile.cut.url }}"}`; return nil })
+	r.must(err)
+	j, err = r.o.Deploy(ctx, tl.ID)
+	r.must(err)
+	deployed(t, r.o, j)
+
+	vs, err := env.Store.Volumes.ListLive(ctx)
+	r.must(err)
+	for _, v := range vs {
+		if v.InstanceID != nil && *v.InstanceID == r.m.ID {
+			r.vol = v
+		}
+	}
+	cs, err := env.Docker.List(ctx, map[string]string{"stackr.tile": r.inst.ID, "stackr.role": "replica"})
+	r.must(err)
+	r.container = cs[0].ID
+	env.Docker.StopExits = map[string]bool{r.container: true}
+
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	tw := tar.NewWriter(zw)
+	r.must(tw.WriteHeader(&tar.Header{Name: "data", Mode: 0o600, Typeflag: tar.TypeReg}))
+	r.must(tw.Close())
+	r.must(zw.Close())
+	r.archive = b.Bytes()
+	env.Docker.Locked(func() { env.Docker.TarOut = r.archive })
+	// the logins live in the engine's memory: new data loses them
+	env.Docker.OnUntar = func(string) { r.kv.Restart() }
+	return r
+}
+
+func (r *kvRig) slice(envID, name string) {
+	r.t.Helper()
+	_, err := r.o.CreateSliceTile(context.Background(), envID, name, "shop:dev:store", "", nil)
+	r.must(err)
+}
+
+func (r *kvRig) job(j service.Job, err error) service.Job {
+	r.t.Helper()
+	r.must(err)
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end) && j.FinishedAt == nil; time.Sleep(20 * time.Millisecond) {
+		j, err = r.o.GetJob(context.Background(), j.ID)
+		r.must(err)
+	}
+	return j
+}
+
+func (r *kvRig) backup() service.BackupRun {
+	r.t.Helper()
+	ctx := context.Background()
+	if j := r.job(r.o.BackupNow(ctx, r.vol.ID, "", "", "")); j.State != "done" {
+		r.t.Fatalf("backup = %s %q", j.State, j.Error)
+	}
+	rs, err := r.o.BackupRuns(ctx, r.vol.ID)
+	r.must(err)
+	return rs[0]
+}
+
+func (r *kvRig) restore(run service.BackupRun) service.Job {
+	r.t.Helper()
+	return r.job(r.o.RestoreBackup(context.Background(), nil, run.ID, r.vol.ID, r.vol.ID))
+}
+
+func (r *kvRig) count(method string) int {
+	n := 0
+	for _, c := range r.env.Docker.Calls() {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *kvRig) eventually(what string, ok func() bool) {
+	r.t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			r.t.Fatal(what)
+		}
+	}
+}
+
+func TestImportedBackupAlwaysStops(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	modes, err := r.o.BackupModes(ctx, r.vol.ID)
+	r.must(err)
+	methods, err := r.o.BackupMethods(ctx, r.vol.ID)
+	r.must(err)
+	if !slices.Equal(modes, []string{"stop"}) || !slices.Equal(methods, []string{"volume"}) {
+		t.Errorf("modes %v methods %v", modes, methods)
+	}
+	for _, mode := range []string{"live", "pause"} {
+		if _, err := r.o.BackupNow(ctx, r.vol.ID, "", "", mode); err == nil {
+			t.Errorf("%s backup was queued", mode)
+		}
+		if _, err := r.o.AddBackupSchedule(ctx, r.vol.ID, service.ScheduleSpec{Cron: "@daily", Mode: mode}); err == nil {
+			t.Errorf("%s schedule was saved", mode)
+		}
+	}
+	s, err := r.o.AddBackupSchedule(ctx, r.vol.ID, service.ScheduleSpec{Cron: "@daily"})
+	r.must(err)
+	if s.Mode != "stop" {
+		t.Errorf("schedule mode %q", s.Mode)
+	}
+	if _, err := r.o.UpdateBackupSchedule(ctx, s.ID, service.ScheduleSpec{Cron: "@daily", Mode: "live"}); err == nil {
+		t.Error("a schedule was changed to live")
+	}
+
+	// a row saved as live still stops
+	s.Mode = "live"
+	r.must(r.env.Store.BackupSchedules.Update(ctx, s))
+	stops, pauses := r.count("Stop"), r.count("Pause")
+	r.must(r.o.RunSchedule(ctx, s))
+	var runs []service.BackupRun
+	r.eventually("no scheduled run", func() bool {
+		runs, err = r.o.BackupRuns(ctx, r.vol.ID)
+		r.must(err)
+		return len(runs) == 1 && runs[0].Status == "done"
+	})
+	if r.count("Stop") != stops+1 || r.count("Pause") != pauses || r.count("Start") == 0 {
+		t.Errorf("stops %d pauses %d", r.count("Stop")-stops, r.count("Pause")-pauses)
+	}
+	held, err := r.env.Store.OperatedSlots.ListByInstance(ctx, r.m.ID)
+	r.must(err)
+	for _, want := range []string{held[0].ID, held[0].DBName, `"operator":"tinykv"`, *r.m.OperatorRevisionID} {
+		if !strings.Contains(runs[0].SlotMap, want) {
+			t.Errorf("slot map %s lacks %s", runs[0].SlotMap, want)
+		}
+	}
+}
+
+func TestImportedRestore(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t, service.WithReadyWait(2*time.Second, 10*time.Millisecond))
+	run := r.backup()
+	users := r.kv.Users()
+	calls := len(r.kv.Actions())
+
+	if j := r.restore(run); j.State != "done" {
+		t.Fatalf("restore = %s %q", j.State, j.Error)
+	}
+	if !bytes.Equal(r.env.Docker.Untarred, r.archive) {
+		t.Error("the data was not put back")
+	}
+	if !slices.Equal(r.kv.Users(), users) {
+		t.Errorf("logins %v, want %v", r.kv.Users(), users)
+	}
+	after := r.kv.Actions()[calls:]
+	restored, grant := slices.Index(after, "restored"), slices.Index(after, "grant_ensure")
+	if restored < 0 || grant < restored || slices.Index(after[restored+1:], "restored") >= 0 {
+		t.Errorf("actions %v", after)
+	}
+
+	// restored says no: the job fails and names the way back, the loop finishes it
+	r.kv.Answer("restored", slices.Repeat([]servicetest.KVAnswer{{Code: 1, Stderr: "broken index"}}, 1000)...)
+	j := r.restore(run)
+	if j.State != "failed" || !strings.Contains(j.Error, "broken index") || !strings.Contains(j.Error, "restore run ") {
+		t.Fatalf("restore = %s %q", j.State, j.Error)
+	}
+	st, err := r.o.TileStatus(ctx, r.inst.ID)
+	r.must(err)
+	if st.Word != "starting" || len(r.kv.Users()) != 0 {
+		t.Errorf("word %q logins %v", st.Word, r.kv.Users())
+	}
+	r.kv.Reset()
+	r.eventually("the logins did not come back", func() bool { return slices.Equal(r.kv.Users(), users) })
+}
+
+// A panel that dies after the untar leaves only the row: what it says is owed
+// runs at the next start, restored first.
+func TestImportedRestoreOwedSurvives(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	run := r.backup()
+	if j := r.job(r.o.StopTile(ctx, r.inst.ID)); j.State != "done" {
+		t.Fatalf("stop = %s %q", j.State, j.Error)
+	}
+	r.backup() // a stopped instance is backed up and stays stopped
+	starts := r.count("Start")
+	calls := len(r.kv.Actions())
+	if j := r.restore(run); j.State != "done" {
+		t.Fatalf("restore = %s %q", j.State, j.Error)
+	}
+	m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+	r.must(err)
+	if r.count("Start") != starts || m.RestoreOwed != store.RestoreOwed || m.ReplayedStart != "" || slices.Contains(r.kv.Actions()[calls:], "restored") {
+		t.Fatalf("starts %d owed %v actions %v", r.count("Start")-starts, m.RestoreOwed, r.kv.Actions()[calls:])
+	}
+	if j := r.job(r.o.StartTile(ctx, r.inst.ID)); j.State != "done" {
+		t.Fatalf("start = %s %q", j.State, j.Error)
+	}
+	r.eventually("restored never ran", func() bool { return len(r.kv.Users()) == 1 })
+	after := r.kv.Actions()[calls:]
+	if i := slices.Index(after, "restored"); i < 0 || i > slices.Index(after, "grant_ensure") {
+		t.Errorf("actions %v", after)
+	}
+}
+
+func TestImportedRestoreRefusals(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	run := r.backup()
+	held, err := r.env.Store.OperatedSlots.ListByInstance(ctx, r.m.ID)
+	r.must(err)
+	extra := store.OperatedSlot{ID: uuid.NewString(), InstanceID: r.m.ID, Slot: 2, DBName: "late", CreatedAt: time.Now()}
+
+	refused := func(what, runID, src, dst string) {
+		t.Helper()
+		stops, tars, untars := r.count("Stop"), r.count("TarVolume"), r.count("UntarVolume")
+		before, err := r.o.BackupRuns(ctx, dst)
+		r.must(err)
+		if _, err := r.o.RestoreBackup(ctx, nil, runID, src, dst); err == nil {
+			t.Errorf("%s: restore queued", what)
+		}
+		after, err := r.o.BackupRuns(ctx, dst)
+		r.must(err)
+		if r.count("Stop") != stops || r.count("TarVolume") != tars || r.count("UntarVolume") != untars || len(after) != len(before) {
+			t.Errorf("%s: something was touched", what)
+		}
+	}
+
+	r.must(r.env.Store.OperatedSlots.Create(ctx, extra))
+	refused("a later slice", run.ID, r.vol.ID, r.vol.ID)
+	r.must(r.env.Store.OperatedSlots.DeleteByName(ctx, r.m.ID, "late"))
+	r.must(r.env.Store.OperatedSlots.DeleteByName(ctx, r.m.ID, held[0].DBName))
+	refused("a free slot", run.ID, r.vol.ID, r.vol.ID)
+	other := held[0]
+	other.ID = uuid.NewString()
+	r.must(r.env.Store.OperatedSlots.Create(ctx, other))
+	refused("another slice in the slot", run.ID, r.vol.ID, r.vol.ID)
+	r.must(r.env.Store.OperatedSlots.DeleteByName(ctx, r.m.ID, held[0].DBName))
+	r.must(r.env.Store.OperatedSlots.Create(ctx, held[0]))
+
+	plain := r.env.Volume(t, "env", r.inst.EnvironmentID, "plain")
+	refused("onto a plain volume", run.ID, r.vol.ID, plain)
+	bare := run
+	bare.SlotMap = ""
+	r.must(r.env.Store.BackupRuns.Update(ctx, bare))
+	refused("no slot map", run.ID, r.vol.ID, r.vol.ID)
+	bare.SlotMap = strings.Replace(run.SlotMap, `"tinykv"`, `"other"`, 1)
+	r.must(r.env.Store.BackupRuns.Update(ctx, bare))
+	refused("another operator", run.ID, r.vol.ID, r.vol.ID)
+	r.must(r.env.Store.BackupRuns.Update(ctx, run))
+
+	// a slice that arrives while the archive downloads is caught after the
+	// backup before, with nothing wiped and the engine running
+	r.env.Docker.OnTar = func(string) { r.must(r.env.Store.OperatedSlots.Create(ctx, extra)) }
+	stops, starts := r.count("Stop"), r.count("Start")
+	j := r.restore(run)
+	if j.State != "failed" || !strings.Contains(j.Error, "late was made after this backup") {
+		t.Fatalf("restore = %s %q", j.State, j.Error)
+	}
+	// one stop and one start: the backup before
+	if r.count("UntarVolume") != 0 || r.count("Stop") != stops+1 || r.count("Start") != starts+1 {
+		t.Errorf("untar %d stops %d", r.count("UntarVolume"), r.count("Stop")-stops)
+	}
+}
+
+func TestImportedDropBackup(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	ps, err := r.env.Store.Provisions.ListByInstance(ctx, r.m.ID)
+	r.must(err)
+	r.env.Docker.Err = map[string]error{"TarVolume": errors.New("disk full")}
+	if err := r.o.DumpBeforeDrop(ctx, ps[0]); err == nil {
+		t.Fatal("a failed backup did not stop the drop")
+	}
+	r.env.Docker.Err = nil
+	stops := r.count("Stop")
+	// the backup's stop takes the logins with it
+	r.env.Docker.OnTar = func(string) {
+		r.kv.Restart()
+		r.env.Docker.Locked(func() {
+			d := r.env.Docker.Details[r.container]
+			d.Started = "again"
+			r.env.Docker.Details[r.container] = d
+		})
+	}
+	r.must(r.o.DumpBeforeDrop(ctx, ps[0]))
+	if r.count("Stop") != stops+1 || len(r.kv.Users()) != 1 {
+		t.Errorf("stops %d logins %v", r.count("Stop")-stops, r.kv.Users())
+	}
+}
+
+// The panel died with the data written and the engine still stopped: boot
+// starts it, unless the user had it stopped or a volume is half written.
+func TestImportedRestoreStartsAtBoot(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	cs := r.env.Docker
+	r.must(cs.Stop(ctx, r.container))
+	r.kv.Restart()
+	owed := func(n int) { r.must(r.env.Store.OperatedInstances.SetRestoreOwed(ctx, r.m.ID, n)) }
+	// a start is a job, queued before StartOwedRestores returns
+	jobs := func() int {
+		js, err := r.o.TileJobs(ctx, []string{r.inst.ID}, 100)
+		r.must(err)
+		return len(js)
+	}
+	queued := jobs()
+	calls := len(r.kv.Actions())
+
+	owed(store.RestoreOwed)
+	r.o.StartOwedRestores(ctx)
+	half, now := uuid.NewString(), time.Now()
+	r.must(r.env.Store.Jobs.Create(ctx, store.Job{
+		ID: half, Kind: "restore", State: "failed", LockSet: store.StringList{"volume:" + r.vol.ID},
+		Payload: `{"half_written":true}`, CreatedAt: now, FinishedAt: &now,
+	}))
+	owed(store.RestoreOwedStart)
+	r.o.StartOwedRestores(ctx)
+	if jobs() != queued {
+		t.Fatal("started one the user had stopped, or a half written one")
+	}
+	r.must(r.env.Store.Jobs.Delete(ctx, half))
+
+	r.o.StartOwedRestores(ctx)
+	r.eventually("the logins did not come back", func() bool { return len(r.kv.Users()) == 1 })
+	after := r.kv.Actions()[calls:]
+	if i := slices.Index(after, "restored"); i < 0 || i > slices.Index(after, "grant_ensure") {
+		t.Errorf("actions %v", after)
+	}
+}

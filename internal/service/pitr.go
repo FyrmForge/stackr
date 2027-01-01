@@ -165,7 +165,7 @@ func (o *Orchestrator) SetPITR(ctx context.Context, tileID string, days int) (Op
 	if err != nil {
 		return m, Job{}, err
 	}
-	if mflow.Engines[m.Engine].Definition().ArchiveDir == "" {
+	if info, _ := DescribeInstance(m); !info.PITR {
 		return m, Job{}, errs.Invalidf("engine", "%s has no point-in-time recovery", m.Engine)
 	}
 	was := m

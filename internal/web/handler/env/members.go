@@ -106,7 +106,7 @@ func (h *handler) pgStatic(ctx context.Context, s service.Scope, tileID string, 
 		o.Unread["overview"], o.Unread["slices"] = unreadReason(err), unreadReason(err)
 		return o
 	}
-	o.Endpoint, o.AdminUser, o.Slices = m.Endpoint, m.AdminUser, sliceRows(s, ps)
+	o.Endpoint, o.AdminUser, o.Slices = m.Endpoint, m.AdminUser, sliceRows(s, ps, nil)
 	pv, err := h.orch.PGVersion(ctx, tileID)
 	if err != nil {
 		o.Unread["overview"] = unreadReason(err)
@@ -126,7 +126,7 @@ func (h *handler) pgStatic(ctx context.Context, s service.Scope, tileID string, 
 }
 
 // sliceRows are the slices cut from an instance, as the overview lists them.
-func sliceRows(s service.Scope, ps []service.InstanceSlice) []instance.SliceRow {
+func sliceRows(s service.Scope, ps []service.InstanceSlice, nouns map[string]string) []instance.SliceRow {
 	var out []instance.SliceRow
 	for _, p := range ps {
 		r := instance.SliceRow{
@@ -135,6 +135,9 @@ func sliceRows(s service.Scope, ps []service.InstanceSlice) []instance.SliceRow 
 			Name:     p.DBName,
 			Bindings: p.Bindings,
 			Public:   p.Public,
+			Noun:     nouns[p.DBName],
+			State:    p.State,
+			Reason:   p.StateReason,
 		}
 		if p.Stack != s.Stack.Slug || p.Env != s.Env.Slug {
 			r.Where = p.Stack + "/" + p.Env

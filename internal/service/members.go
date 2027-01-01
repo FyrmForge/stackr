@@ -836,8 +836,8 @@ func (o *Orchestrator) memberFlows(ctx context.Context, n store.Node) []vip.Flow
 		if err != nil {
 			continue
 		}
-		eng, ok := mflow.Engines[inst.Engine]
-		if !ok {
+		eng, err := mflow.EngineOf(inst)
+		if err != nil {
 			continue
 		}
 		t, err := o.tiles.Get(ctx, inst.TileID)

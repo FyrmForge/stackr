@@ -23,6 +23,7 @@ slices:
   noun: database
   first: 1
   max: 63
+  note: Apps on one instance can hear each other's pub/sub channels. To keep them apart, use two instances.
 actions:
   ready:
     script: |

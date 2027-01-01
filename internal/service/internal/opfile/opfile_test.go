@@ -132,6 +132,9 @@ func TestParseRefusals(t *testing.T) {
 		{"duplicate key", with(t, "port: 6379\n", "port: 6379\nport: 6380\n"), nil, ""},
 		{"wrong type", with(t, "port: 6379", "port: many"), nil, ""},
 		{"contract 2", with(t, "contract: 1", "contract: 2"), nil, "contract"},
+		{"long note", with(t, "noun: database", "noun: database\n  note: "+strings.Repeat("a", 201)), nil, "slices.note"},
+		{"two line note", with(t, "noun: database", `noun: database`+"\n"+`  note: "a\nb"`), nil, "slices.note"},
+		{"blank note", with(t, "noun: database", "noun: database\n  note: \"  \""), nil, "slices.note"},
 		{"name capitals", with(t, "name: tinykv", "name: TinyKV"), nil, "name"},
 		{"name is built in", base, func(n string) bool { return n == "tinykv" }, "name"},
 		{"label empty", with(t, "label: TinyKV", `label: ""`), nil, "label"},
@@ -278,6 +281,8 @@ func TestChanges(t *testing.T) {
 			[]string{"The restart policy changes from unless-stopped to none."}},
 		{"slices", with(t, "noun: database", "noun: tenant", "max: 63", "max: 100"),
 			[]string{"The slice noun changes from database to tenant.", "The slot range changes from 1..63 to 1..100."}},
+		{"note added", with(t, "noun: database", "noun: database\n  note: Channels are shared."),
+			[]string{"The slice note is added: Channels are shared."}},
 		{"action changed", with(t, "tinykv-cli ping", "tinykv-cli ping --x"),
 			[]string{"The action ready changes."}},
 		{"secret delivery", with(t, "    secrets: stdin\n", ""),
@@ -329,5 +334,16 @@ func TestActionArgvIsCopied(t *testing.T) {
 	a.Argv()[0] = "changed"
 	if a.Command[0] != "x" {
 		t.Error("Argv shares the command slice")
+	}
+}
+
+func TestSliceNote(t *testing.T) {
+	note := strings.Repeat("é", 200)
+	f := mustParse(t, with(t, "noun: database", "noun: database\n  note: "+note))
+	if f.Slices.Note != note {
+		t.Fatalf("note = %q", f.Slices.Note)
+	}
+	if got := Changes(f, mustParse(t, base)); !slices.Equal(got, []string{"The slice note is removed."}) {
+		t.Errorf("Changes = %q", got)
 	}
 }

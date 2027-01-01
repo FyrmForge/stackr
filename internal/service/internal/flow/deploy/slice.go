@@ -11,7 +11,6 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/address"
-	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -237,7 +236,7 @@ func (f *Flow) bind(
 		if err != nil {
 			return err
 		}
-		if err := checkOutputs(env, t.Command, u.slice.Slug, m.Engine); err != nil {
+		if err := checkOutputs(env, t.Command, u.slice.Slug, m); err != nil {
 			return err
 		}
 	}
@@ -302,8 +301,8 @@ func Refs(env map[string]string, command, slugName string) bool {
 
 // checkOutputs refuses a ref to an output the slice's engine does not
 // publish, before anything is provisioned for it.
-func checkOutputs(env map[string]string, command, slug, engine string) error {
-	valid := mflow.OutputNames(engine)
+func checkOutputs(env map[string]string, command, slug string, m store.OperatedInstance) error {
+	valid := InstanceOutputNames(m)
 	vals := append(slices.Collect(maps.Values(env)), command)
 	for _, v := range vals {
 		for _, body := range params.Refs(v) {

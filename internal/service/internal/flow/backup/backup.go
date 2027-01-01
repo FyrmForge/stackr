@@ -87,6 +87,13 @@ type Subject struct {
 	// Image is the saved image a base of a recipe-built instance needs; nil
 	// for every other subject.
 	Image *Image
+	// StopOnly is an imported engine's volume: it is only ever tarred with
+	// its holders stopped.
+	StopOnly bool
+	// Lock is the instance's lock, held while its engine is stopped; SlotMap
+	// reads which slice holds each slot, to save on the run. nil = neither.
+	Lock    sync.Locker
+	SlotMap func(context.Context) (string, error)
 }
 
 // Image is the image a base backup saves beside the base, so a restore needs
@@ -141,6 +148,9 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	}
 	var r store.BackupRun
 	var err error
+	if s.StopOnly && !sp.Held && sp.Mode != bk.Stop {
+		return r, errs.Refusedf("%s runs an imported engine, so its backup has to stop it.", s.Volume.Slug)
+	}
 	if sp.moveID != "" {
 		r, err = f.Backups.StartMove(ctx, s.Volume.ID, sp.moveID, sp.Dest)
 	} else {
@@ -171,6 +181,7 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	var key string
 	var size int64
 	var stuck error
+	var slots string
 	var digest hash.Hash
 	if sp.VerifyStored {
 		digest = sha256.New()
@@ -185,7 +196,8 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		}
 	}
 	if err == nil {
-		key, size, err = f.write(ctx, s, sp, r.ID, walStart, log, &stuck, digest)
+		key, size, err = f.write(ctx, s, sp, r.ID, walStart, log, &stuck, &slots, digest)
+		r.SlotMap = slots // Finish writes the row
 	}
 	if err == nil && s.Base && len(s.WalStop) > 0 {
 		var stop string
@@ -322,7 +334,7 @@ func (f *Flow) pruneHeld(ctx context.Context, prefix string, r store.BackupRun) 
 // write produces the archive and uploads it: streamed for a live copy or a
 // dump, spooled first otherwise (see the package comment).
 // stuck gets the error of an unpause that failed: the archive is still good.
-func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart string, log io.Writer, stuck *error, digest io.Writer) (string, int64, error) {
+func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart string, log io.Writer, stuck *error, slots *string, digest io.Writer) (string, int64, error) {
 	name, ext := s.Volume.Slug, ".tar.gz.age"
 	if sp.GroupID != "" {
 		name = s.Volume.Name // unique on the node; slugs repeat across envs
@@ -360,7 +372,7 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart st
 		if s.dumps() {
 			err = f.dump(ctx, s, enc, log)
 		} else {
-			err = f.tar(ctx, s, sp, enc, log, stuck)
+			err = f.tar(ctx, s, sp, enc, log, stuck, slots)
 		}
 		if err == nil {
 			err = enc.Close()
@@ -478,7 +490,7 @@ func (f *Flow) dump(ctx context.Context, s Subject, w io.Writer, log io.Writer) 
 }
 
 // tar freezes the holders by mode and tars the volume (the helper gzips).
-func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.Writer, stuck *error) error {
+func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.Writer, stuck *error, slots *string) error {
 	// Before the freeze: a pull inside the pause window is downtime.
 	if err := f.Volumes.EnsureTool(ctx, s.Volume); err != nil {
 		return err
@@ -488,6 +500,14 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 			return err
 		}
 	}
+	// The instance's lock is taken before the stop, so no action is cut off,
+	// and held until the engine is started again.
+	unlock := func() {}
+	if s.Lock != nil {
+		s.Lock.Lock()
+		unlock = sync.OnceFunc(s.Lock.Unlock)
+	}
+	defer unlock() // registered first, so it runs after the resume below
 	switch {
 	case sp.Held:
 		logf(log, "copying %s (its tiles are stopped)\n", cmp.Or(s.Volume.Slug, s.Volume.Name))
@@ -516,7 +536,14 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 			}
 		}()
 	}
-	return f.Volumes.Tar(ctx, s.Volume, w, sp.Mode == bk.Live)
+	if s.SlotMap != nil {
+		m, err := s.SlotMap(ctx)
+		if err != nil {
+			return err
+		}
+		*slots = m
+	}
+	return f.Volumes.Tar(ctx, s.Volume, w, sp.Mode == bk.Live && !s.StopOnly)
 }
 
 // Restore is the input of a restore job: a run and where it lands. The
@@ -541,6 +568,9 @@ type Restore struct {
 	TargetHalf bool
 	// SourceHalf: the run holds half written data, so nothing is started on it.
 	SourceHalf bool
+	// After runs once the holders are started again; back is the run that
+	// puts the data back. Its error fails the restore. nil = none.
+	After func(back string) error
 }
 
 // StoppedError is a restore that failed after it began to write: the tiles
@@ -635,6 +665,9 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	pre := in.Pre
 	pre.Trigger, pre.ScheduleID = bk.PreRestore, nil
 	pre.VerifyStored = true
+	if t.StopOnly {
+		pre.Mode = bk.Stop
+	}
 	logf(log, "backing up %s before the restore\n", t.Volume.Slug)
 	preRun, err := f.backup(ctx, t, pre, log)
 	if err != nil {
@@ -689,6 +722,9 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	}
 	if err := resume(); err != nil {
 		return fmt.Errorf("the data is restored, but %w", err)
+	}
+	if in.After != nil {
+		return in.After(back)
 	}
 	return nil
 }

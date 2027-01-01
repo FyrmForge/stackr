@@ -288,6 +288,8 @@ type BackupsView struct {
 	Live      bool // a run is queued or running: History polls
 	Poll      int  // polls left while a just-queued job has no run row yet
 	Edit      bool // the viewer may add and delete schedules and back up now
+	// Stops is the tile every backup has to stop; "" = the mode is a choice.
+	Stops string
 }
 
 type Schedule struct{ ID, Method, Cron, TZ, Dest, Keep, Mode string }
@@ -367,8 +369,12 @@ func scheduleRows(b BackupsView, s Schedule) c.SettingsFormView {
 	} else {
 		v.Rows = append(v.Rows, c.SettingRowView{Key: "keep", Label: "Keep", Type: "int", Value: s.Keep, NoInherit: true, Desc: "Archives kept. 0 keeps all."})
 	}
-	v.Rows = append(v.Rows, c.SettingRowView{Key: "mode", Label: "While it runs", Type: "string", Value: cmp.Or(s.Mode, "pause"), NoInherit: true,
-		Options: []c.Option{{Value: "pause", Label: "Pause tiles"}, {Value: "stop", Label: "Stop tiles"}, {Value: "live", Label: "Leave running"}}})
+	mode := c.SettingRowView{Key: "mode", Label: "While it runs", Type: "string", Value: cmp.Or(s.Mode, "pause"), NoInherit: true,
+		Options: []c.Option{{Value: "pause", Label: "Pause tiles"}, {Value: "stop", Label: "Stop tiles"}, {Value: "live", Label: "Leave running"}}}
+	if b.Stops != "" {
+		mode = c.SettingRowView{Key: "mode", Label: "While it runs", Value: stops(b), Fact: true}
+	}
+	v.Rows = append(v.Rows, mode)
 	if !b.Edit { // read only: facts, no pencils, nothing to post to
 		v.ReadOnly = true
 		for i := range v.Rows {
@@ -440,16 +446,20 @@ templ scheduleForm(b BackupsView) {
 			<input id="sched-keep" name="keep" type="number" min="0" class="input" placeholder="7"/>
 			<span class="settings-help">Archives kept. 0 keeps all.</span>
 		</div>
-		<div>
-			<label class="label" for="sched-mode">While it runs</label>
-			<select id="sched-mode" name="mode" class="input">
-				<option value="">Choose</option>
-				<option value="pause">Pause tiles</option>
-				<option value="stop">Stop tiles</option>
-				<option value="live">Leave running</option>
-			</select>
-			<span class="settings-help">Empty pauses tiles.</span>
-		</div>
+		if b.Stops != "" {
+			@modeFixed(b)
+		} else {
+			<div>
+				<label class="label" for="sched-mode">While it runs</label>
+				<select id="sched-mode" name="mode" class="input">
+					<option value="">Choose</option>
+					<option value="pause">Pause tiles</option>
+					<option value="stop">Stop tiles</option>
+					<option value="live">Leave running</option>
+				</select>
+				<span class="settings-help">Empty pauses tiles.</span>
+			</div>
+		}
 		<div class="flex items-center gap-2 sm:col-span-2">
 			<button type="submit" class="btn btn-primary btn-sm">Add schedule</button>
 			<label for="add-sched" class="btn btn-sm cursor-pointer">Cancel</label>
@@ -476,20 +486,34 @@ templ backupNow(b BackupsView) {
 				}
 			</select>
 		</div>
-		<div>
-			<label class="label" for="now-mode">While it runs</label>
-			<select id="now-mode" name="mode" class="input" aria-describedby="backup-mode-help">
-				<option value="pause">Pause tiles</option>
-				<option value="stop">Stop tiles</option>
-				<option value="live">Leave running</option>
-			</select>
-			<span id="backup-mode-help" class="settings-help" data-hint>Pausing or stopping holds the tiles on this volume until the copy is done.</span>
-		</div>
+		if b.Stops != "" {
+			@modeFixed(b)
+		} else {
+			<div>
+				<label class="label" for="now-mode">While it runs</label>
+				<select id="now-mode" name="mode" class="input" aria-describedby="backup-mode-help">
+					<option value="pause">Pause tiles</option>
+					<option value="stop">Stop tiles</option>
+					<option value="live">Leave running</option>
+				</select>
+				<span id="backup-mode-help" class="settings-help" data-hint>Pausing or stopping holds the tiles on this volume until the copy is done.</span>
+			</div>
+		}
 		<div class="flex items-center gap-2 sm:col-span-2">
 			<button type="submit" class="btn btn-primary btn-sm">Back up now</button>
 			<label for="back-now" class="btn btn-sm cursor-pointer">Cancel</label>
 		</div>
 	</form>
+}
+
+// stops says what a backup does when stop is the only way.
+func stops(b BackupsView) string { return "Stops " + b.Stops + " while it copies" }
+
+templ modeFixed(b BackupsView) {
+	<div>
+		<p class="label">While it runs</p>
+		<p class="text-sm text-rw-text">{ stops(b) }</p>
+	</div>
 }
 
 // historyEvery is the poll beat: 2 s while a run is live or just queued (the

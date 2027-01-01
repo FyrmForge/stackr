@@ -265,6 +265,7 @@ type work struct {
 	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
 	list        Lister                         // reads the config repo's tree at the pinned commit
 	sliced      []string                       // slice tiles created or moved: their consumers redeploy
+	cuts        []sliceWant                    // the desired slices, for the slot limit
 	base        string                         // a PR env's base env slug; "" on a static env
 	redeploy    map[string]bool
 	unpin       map[string]bool // image tiles whose tag moved: run the tag, pin again
@@ -627,11 +628,24 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 	}
 	for _, name := range slices.Sorted(maps.Keys(re.Tiles)) {
 		tc := re.Tiles[name]
-		if tc.Type == tile.Operated && !deploy.KnownEngine(tc.Engine) {
-			p.block("tile %s: engine %q is not supported (%s)", name, tc.Engine, strings.Join(deploy.EngineNames(), " or "))
-			continue
+		if tc.Type == tile.Operated {
+			prev, had := byslug[name]
+			why, err := f.engineRefusal(ctx, w, name, tc.Engine, prev, had)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				p.block("%s", why)
+				continue
+			}
 		}
 		row := toRow(name, tc, w.st, e)
+		if tc.Type == tile.Operated && deploy.RevisionOf(tc.Engine) != "" {
+			if err := deploy.RefuseOverrides(row); err != nil {
+				p.block("tile %s: %v", name, err)
+				continue
+			}
+		}
 		info, _ := deploy.DescribeEngine(tc.Engine)
 		old, exists := byslug[name]
 		if exists {
@@ -726,6 +740,9 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 		}
 	}
 	if err := f.planDeletes(ctx, p, w, live); err != nil {
+		return err
+	}
+	if err := f.checkSlots(ctx, p, w); err != nil {
 		return err
 	}
 	if err := f.planFiles(ctx, p, w); err != nil {
@@ -1628,12 +1645,18 @@ func signedDiff(old, cur []string) string {
 // the move (flow/operated Provision). Compare the provision's instance here
 // if that surprise needs to come earlier.
 func (f *Flow) planSlice(ctx context.Context, p *Plan, w *work, row, old store.Tile, exists bool) error {
-	target, engine, ok, err := f.sliceTarget(ctx, p, w, row)
+	target, inst, ok, err := f.sliceTarget(ctx, p, w, row)
 	if err != nil || !ok {
 		return err
 	}
-	p.sliceRefs(w, row, engine)
-	if err := f.checkSliceExt(ctx, p, w, row, target, engine); err != nil {
+	p.sliceRefs(w, row, inst)
+	want := sliceWant{row: row, target: target, inst: inst, moved: !exists || deref(old.ProvisionFrom) != deref(row.ProvisionFrom)}
+	want.row.ID = ""
+	if exists {
+		want.row.ID = old.ID
+	}
+	w.cuts = append(w.cuts, want)
+	if err := f.checkSliceExt(ctx, p, w, row, target, inst.Engine); err != nil {
 		return err
 	}
 	now := target + " (" + deref(row.DefaultAccess) + sliceURLNote(row) + sliceExtNote(row) + ")"
@@ -1743,16 +1766,16 @@ func sliceURLNote(t store.Tile) string {
 // deploy's own rule (address.Resolve over deploy.Place), with this stack's
 // part laid over from the file: its env_pairs, and this env's instance,
 // which may land in this very promote. false: a blocker says why.
-func (f *Flow) sliceTarget(ctx context.Context, p *Plan, w *work, row store.Tile) (string, string, bool, error) {
+func (f *Flow) sliceTarget(ctx context.Context, p *Plan, w *work, row store.Tile) (string, store.OperatedInstance, bool, error) {
 	name := row.Slug
 	o := orgSlug(w)
-	block := func(format string, a ...any) (string, string, bool, error) {
+	block := func(format string, a ...any) (string, store.OperatedInstance, bool, error) {
 		p.block("slice %s: "+format, append([]any{name}, a...)...)
-		return "", "", false, nil
+		return "", store.OperatedInstance{}, false, nil
 	}
 	rr, err := f.resolver(ctx, w)
 	if err != nil {
-		return "", "", false, err
+		return "", store.OperatedInstance{}, false, err
 	}
 	raw, err := rr.Expand(params.InProvisionFrom, deref(row.ProvisionFrom))
 	var unset errs.Unset
@@ -1771,11 +1794,11 @@ func (f *Flow) sliceTarget(ctx context.Context, p *Plan, w *work, row store.Tile
 		return block("stack %s not found", tg.Stack)
 	}
 	if err != nil {
-		return "", "", false, err
+		return "", store.OperatedInstance{}, false, err
 	}
 	pl, err := f.D.Place(ctx, st, tg.Tile)
 	if err != nil {
-		return "", "", false, err
+		return "", store.OperatedInstance{}, false, err
 	}
 	if st.ID == w.st.ID {
 		tc, ok := w.re.Tiles[tg.Tile]
@@ -1809,58 +1832,68 @@ func (f *Flow) sliceTarget(ctx context.Context, p *Plan, w *work, row store.Tile
 	if st.ID != w.st.ID || env != w.e.Slug || !written {
 		up, err := f.sourceRunning(ctx, st, env, tg.Tile)
 		if err != nil {
-			return "", "", false, err
+			return "", store.OperatedInstance{}, false, err
 		}
 		if !up {
 			return block("%s/%s/%s is not running; start it first", st.Slug, env, tg.Tile)
 		}
 	}
-	engine, err := f.targetEngine(ctx, w, st, env, tg.Tile)
+	inst, err := f.targetEngine(ctx, w, st, env, tg.Tile)
 	if err != nil {
-		return "", "", false, err
+		return "", store.OperatedInstance{}, false, err
 	}
-	return st.Slug + "/" + env + "/" + tg.Tile, engine, true, nil
+	return st.Slug + "/" + env + "/" + tg.Tile, inst, true, nil
 }
 
-// targetEngine is the engine of the operated tile a slice provisions from: the
-// file's own tile when it declares it, else the stored one. "" when there is
-// none yet (the address rules own that).
-func (f *Flow) targetEngine(ctx context.Context, w *work, st store.Stack, env, slug string) (string, error) {
-	if w.re != nil {
-		if tc, ok := w.re.Tiles[slug]; ok && st.ID == w.st.ID && env == w.e.Slug {
-			return tc.Engine, nil
-		}
-	}
+// targetEngine is the instance a slice provisions from: the stored one, else
+// what the file's own tile will be made of. Engine is "" when there is none yet
+// (the address rules own that).
+func (f *Flow) targetEngine(ctx context.Context, w *work, st store.Stack, env, slug string) (store.OperatedInstance, error) {
+	var none store.OperatedInstance
 	e, err := f.D.Envs.GetBySlug(ctx, st.ID, env)
 	if err == nil {
 		var t store.Tile
 		if t, err = f.D.Tiles.GetBySlug(ctx, e.ID, slug); err == nil {
 			var m store.OperatedInstance
 			if m, err = f.D.Operated.GetByTile(ctx, t.ID); err == nil {
-				return m.Engine, nil
+				return m, nil
 			}
 		}
 	}
-	if errors.Is(err, errs.ErrNotFound) {
-		return "", nil
+	if !errors.Is(err, errs.ErrNotFound) {
+		return none, err
 	}
-	return "", err
+	if w.re != nil {
+		usable, err := f.usableEngines(ctx, w)
+		if err != nil {
+			return none, err
+		}
+		// an engine the org may not use says nothing about itself to its slices
+		if tc, ok := w.re.Tiles[slug]; ok && st.ID == w.st.ID && env == w.e.Slug && slices.Contains(usable, tc.Engine) {
+			none.Engine = tc.Engine
+			if rev := deploy.RevisionOf(tc.Engine); rev != "" {
+				none.OperatorRevisionID = &rev
+			}
+		}
+	}
+	return none, nil
 }
 
 // sliceRefs blocks what the target's engine does not publish: a ref to an
 // output it has no such name for, and a url other than direct on an engine
 // with no pooler.
-func (p *Plan) sliceRefs(w *work, row store.Tile, engine string) {
+func (p *Plan) sliceRefs(w *work, row store.Tile, m store.OperatedInstance) {
+	engine := m.Engine
 	if engine == "" {
 		return
 	}
-	if info, _ := deploy.DescribeEngine(engine); tile.URLOf(row) != tile.Direct && !info.Pooler {
+	if info, _ := deploy.DescribeInstance(m); tile.URLOf(row) != tile.Direct && !info.Pooler {
 		p.block("slice %s: url %s applies to postgres slices only", row.Slug, tile.URLOf(row))
 	}
 	if w.re == nil {
 		return
 	}
-	valid := deploy.OutputNames(engine)
+	valid := deploy.InstanceOutputNames(m)
 	for _, n := range slices.Sorted(maps.Keys(w.re.Tiles)) {
 		for _, body := range refBodies(w.re.Tiles[n]) {
 			field, ok := strings.CutPrefix(body, "tile."+row.Slug+".")

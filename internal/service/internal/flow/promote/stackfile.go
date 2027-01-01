@@ -1257,7 +1257,10 @@ func checkRefs(env string, re ResolvedEnv) error {
 // engine is its target's, resolved later; here it is any engine's.
 func checkSliceField(env, name, body, field string) error {
 	var valid []string
-	for _, e := range deploy.EngineNames() {
+	if deploy.ImportedPublishes(field) {
+		return nil
+	}
+	for _, e := range append(deploy.EngineNames(), deploy.ImportedNames()...) {
 		names := deploy.OutputNames(e)
 		if slices.Contains(names, field) {
 			return nil

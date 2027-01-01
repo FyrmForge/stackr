@@ -83,6 +83,11 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 	if err != nil {
 		return TileStatus{}, err
 	}
+	if t.Kind == tile.Operated {
+		if s.Word, err = o.engines.Word(ctx, t, s); err != nil {
+			return TileStatus{}, err
+		}
+	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
 	if out.Word == "paused" {
 		if vol, since, ok := o.PausedFor(ctx, t); ok {
@@ -186,6 +191,11 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 
 func (o *Orchestrator) createTileIn(ctx context.Context, st store.Stack, t Tile) (out Tile, err error) {
 	err = o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(st.OrgID, st.ID, t.EnvironmentID)), func() error {
+		if t.Kind == tile.Slice {
+			if err := o.sliceFits(ctx, t); err != nil {
+				return err
+			}
+		}
 		out, err = o.tiles.Create(ctx, t)
 		return err
 	})
@@ -329,6 +339,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))
 	}
+	if inst.OperatorRevisionID != nil {
+		bad = append(bad, deploy.RefuseOverrides(cur))
+	}
 	if cur.Kind == tile.Operated && cur.ImageRef != old.ImageRef {
 		bad = append(bad, o.engines.CheckImage(ctx, cur))
 	}
@@ -355,7 +368,7 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	// A postgres image change that is not official to official is an
 	// extensions change: image only, handed to its path (R7).
-	if info, _ := DescribeEngine(inst.Engine); info.Extensions && cur.ImageRef != old.ImageRef &&
+	if info, _ := DescribeInstance(inst); info.Extensions && cur.ImageRef != old.ImageRef &&
 		(!mflow.PGOfficial(old.ImageRef) || !mflow.PGOfficial(cur.ImageRef)) {
 		same := cur
 		same.ImageRef = old.ImageRef

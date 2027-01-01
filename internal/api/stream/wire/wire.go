@@ -195,6 +195,7 @@ var flip = Contract{
 		{Name: "catalogs", Body: Trigger},
 		{Name: "tsheld", Body: Trigger},
 		{Name: "tsmodal", Body: Trigger},
+		{Name: "operators", Body: Trigger},
 	},
 }
 

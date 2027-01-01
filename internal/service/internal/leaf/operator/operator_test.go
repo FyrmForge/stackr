@@ -53,7 +53,7 @@ func TestCreateRevisionsAndShares(t *testing.T) {
 
 	must(t, st.Tx(ctx, func(tx store.Tx) error {
 		l := operator.New(tx.Operators, tx.OperatorRevisions, tx.OperatorOrgs)
-		r, err := l.AddRevision(ctx, op.ID, draft("v2"))
+		r, err := l.AddRevision(ctx, op.ID, op.Label, draft("v2"))
 		if err != nil || r.Number != 2 {
 			t.Fatalf("second revision = %+v %v", r, err)
 		}

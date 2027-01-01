@@ -147,8 +147,8 @@ func (o *Orchestrator) BackupMethods(ctx context.Context, volumeID string) ([]st
 }
 
 func (o *Orchestrator) methods(ctx context.Context, v store.Volume) ([]string, error) {
-	if v.InstanceID == nil {
-		return []string{backup.KindVolume}, nil
+	if _, imported, err := o.imported(ctx, v); v.InstanceID == nil || imported || err != nil {
+		return []string{backup.KindVolume}, err
 	}
 	it, err := o.instanceTile(ctx, *v.InstanceID)
 	if err != nil {
@@ -159,7 +159,19 @@ func (o *Orchestrator) methods(ctx context.Context, v store.Volume) ([]string, e
 }
 
 func (o *Orchestrator) BackupSchedules(ctx context.Context, volumeID string) ([]BackupSchedule, error) {
-	return o.backups.Schedules(ctx, volumeID)
+	out, err := o.backups.Schedules(ctx, volumeID)
+	if err != nil {
+		return nil, err
+	}
+	// a row saved as pause or live on an imported engine runs as stop
+	if modes, err := o.BackupModes(ctx, volumeID); err != nil {
+		return nil, err
+	} else if len(modes) == 1 {
+		for i := range out {
+			out[i].Mode = modes[0]
+		}
+	}
+	return out, nil
 }
 
 // AddBackupSchedule adds a schedule and reloads the cron.
@@ -167,6 +179,13 @@ func (o *Orchestrator) AddBackupSchedule(ctx context.Context, volumeID string, s
 	v, org, ms, err := o.volumeFacts(ctx, volumeID)
 	if err != nil {
 		return BackupSchedule{}, err
+	}
+	if _, imported, err := o.imported(ctx, v); err != nil {
+		return BackupSchedule{}, err
+	} else if imported {
+		if s.Mode, err = stopOnly(v.Slug, s.Mode); err != nil {
+			return BackupSchedule{}, err
+		}
 	}
 	b, err := o.backups.AddSchedule(ctx, v.ID, org, ms, s)
 	if err == nil {
@@ -180,9 +199,16 @@ func (o *Orchestrator) UpdateBackupSchedule(ctx context.Context, id string, s Sc
 	if err != nil {
 		return b, err
 	}
-	_, org, ms, err := o.volumeFacts(ctx, b.VolumeID)
+	v, org, ms, err := o.volumeFacts(ctx, b.VolumeID)
 	if err != nil {
 		return b, err
+	}
+	if _, imported, err := o.imported(ctx, v); err != nil {
+		return b, err
+	} else if imported {
+		if s.Mode, err = stopOnly(v.Slug, s.Mode); err != nil {
+			return b, err
+		}
 	}
 	if strings.TrimSpace(s.Method) == "" {
 		s.Method = b.Method // a missing method keeps the schedule's, not the volume's default
@@ -251,6 +277,17 @@ func (o *Orchestrator) BackupRuns(ctx context.Context, volumeID string) ([]Backu
 
 // BackupNow queues a manual backup; destID "" = local, method "" = the default.
 func (o *Orchestrator) BackupNow(ctx context.Context, volumeID, destID, method, mode string) (Job, error) {
+	v, err := o.volumes.Get(ctx, volumeID)
+	if err != nil && !errors.Is(err, errs.ErrNotFound) { // the job reports a missing one
+		return Job{}, err
+	}
+	if _, imported, err := o.imported(ctx, v); err != nil {
+		return Job{}, err
+	} else if imported {
+		if mode, err = stopOnly(v.Slug, mode); err != nil {
+			return Job{}, err
+		}
+	}
 	held, err := o.stopLocks(ctx, volumeID, method, mode)
 	if err != nil {
 		return Job{}, err
@@ -271,14 +308,16 @@ func (o *Orchestrator) BackupNow(ctx context.Context, volumeID, destID, method, 
 // stopLocks are the tiles a stop mode backup of the volume stops and starts
 // again: it holds them, so it never does that in the middle of a restore.
 func (o *Orchestrator) stopLocks(ctx context.Context, volumeID, method, mode string) ([]string, error) {
-	if mode != backup.Stop {
-		return nil, nil
-	}
 	v, err := o.volumes.Get(ctx, volumeID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil, nil // the backup job reports it
 	}
 	if err != nil {
+		return nil, err
+	}
+	// an imported engine is stopped whatever was asked for
+	_, imported, err := o.imported(ctx, v)
+	if err != nil || !imported && mode != backup.Stop {
 		return nil, err
 	}
 	// "" is an engine with no method: its volume is tarred
@@ -343,6 +382,15 @@ func (o *Orchestrator) RestoreBackup(ctx context.Context, by *Principal, runID, 
 	}
 	if err := o.pitrVolumeRestoreOK(ctx, runID, dst); err != nil {
 		return Job{}, err
+	}
+	run, err := o.backups.GetRun(ctx, runID)
+	if err != nil && !errors.Is(err, errs.ErrNotFound) { // the job reports a missing one
+		return Job{}, err
+	}
+	if err == nil {
+		if err := o.slotsFit(ctx, run, src.ID, dst); err != nil {
+			return Job{}, err
+		}
 	}
 	return o.queueRestore(ctx, runID, src, dst)
 }
@@ -506,6 +554,15 @@ func (o *Orchestrator) backupVolumeTo(ctx context.Context, r *jobs.Run, p backup
 		return "", err
 	}
 	sp.Prefix = backup.Prefix(org, v.ID, p.ScheduleID)
+	if _, imported, err := o.imported(ctx, v); err != nil {
+		return "", err
+	} else if imported {
+		if p.ScheduleID != "" {
+			sp.Mode = backup.Stop // a schedule saved as live or pause never runs so
+		} else if sp.Mode, err = stopOnly(v.Slug, sp.Mode); err != nil {
+			return "", err
+		}
+	}
 	sub, err := o.subject(ctx, v, method)
 	if err != nil {
 		return "", err
@@ -584,10 +641,20 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	if err := o.pitrVolumeRestoreOK(ctx, p.RunID, v); err != nil { // PITR may have been turned on since it was queued
 		return err
 	}
+	if err := o.slotsFit(ctx, run, p.SourceVolumeID, v); err != nil { // before anything is touched
+		return err
+	}
 	sub, err := o.subject(ctx, v, method)
 	if err != nil {
 		return err
 	}
+	m, imported, err := o.imported(ctx, v)
+	if err != nil {
+		return err
+	}
+	// an imported engine's lock is held from the last check to the start
+	unlock, wasUp := func() {}, false
+	defer func() { unlock() }()
 	holders, err := o.lockHolders(ctx, r, p, v, false, nil)
 	if err != nil {
 		return err
@@ -633,17 +700,69 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			if _, err := o.lockHolders(ctx, r, p, v, method != "dump", sub.Holders); err != nil {
 				return err
 			}
+			if imported {
+				sub.Lock.Lock()
+				unlock = sync.OnceFunc(sub.Lock.Unlock)
+				// again: a slice may have come or gone since
+				if err := o.slotsFit(ctx, run, p.SourceVolumeID, v); err != nil {
+					return err
+				}
+				var err error
+				if wasUp, err = o.tiles.AnyRunning(ctx, []Tile{sub.Engine}); err != nil {
+					return err
+				}
+			}
 			return r.Swap()
+		},
+		After: func(back string) error {
+			if !imported {
+				return nil
+			}
+			if wasUp { // it was started: no boot has to do it
+				if err := o.operated.SetRestoreOwed(context.WithoutCancel(ctx), m.ID, store.RestoreOwed); err != nil {
+					return err
+				}
+			}
+			unlock()
+			if !wasUp {
+				_, _ = fmt.Fprintf(r.Log, "%s is stopped. Its logins come back when it starts.\n", sub.Engine.Slug)
+				return nil
+			}
+			_, _ = fmt.Fprintf(r.Log, "waiting for the logins of %s\n", sub.Engine.Slug)
+			err := o.engines.Ready(ctx, sub.Engine)
+			if err == nil {
+				return nil
+			}
+			way := ""
+			if back != "" {
+				way = " To go back, restore run " + back + "."
+			}
+			return fmt.Errorf("The data is restored, but the logins of %s are not back: %w.%s", sub.Engine.Slug, err, way) //nolint:staticcheck // a sentence the user reads
 		},
 		Half: func(half *bool) error {
 			if badSource && half != nil && !*half {
 				return nil // keep the mark
 			}
+			writing := half != nil && *half
+			// saved before the untar, so a panel that dies there still runs
+			// restored and replays the logins
+			if imported && writing {
+				owed := store.RestoreOwed
+				if wasUp {
+					owed = store.RestoreOwedStart
+				}
+				if err := o.operated.SetRestoreOwed(context.WithoutCancel(ctx), m.ID, owed); err != nil {
+					return err
+				}
+			}
 			old := r.Job.Payload
 			r.Job.Payload = withHalfWritten(old, half)
 			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row
-			if err != nil && half != nil && *half {
+			if err != nil && writing {
 				r.Job.Payload = old // nothing gets written
+				if imported {
+					err = errors.Join(err, o.operated.SetRestoreOwed(context.WithoutCancel(ctx), m.ID, m.RestoreOwed))
+				}
 			}
 			return err
 		},
@@ -825,6 +944,13 @@ func (o *Orchestrator) subject(ctx context.Context, v store.Volume, method strin
 			return s, err
 		}
 		s.Holders, s.Engine = []store.Tile{it}, it
+		if m, imported, err := o.imported(ctx, v); err != nil {
+			return s, err
+		} else if imported {
+			s.StopOnly, s.Lock = true, o.engines.Lock(m.ID)
+			s.SlotMap = func(ctx context.Context) (string, error) { return o.takeSlotMap(ctx, m) }
+			return s, nil
+		}
 		if method == backup.KindVolume {
 			return s, nil
 		}
@@ -875,7 +1001,7 @@ func (o *Orchestrator) firstMethod(ctx context.Context, it store.Tile) (string, 
 // effectiveMethod is the method a run of v with method really uses: "" is
 // the engine's first, and a plain volume has only the tar of it.
 func (o *Orchestrator) effectiveMethod(ctx context.Context, v store.Volume, method string) string {
-	if v.InstanceID == nil {
+	if _, imported, _ := o.imported(ctx, v); v.InstanceID == nil || imported {
 		return backup.KindVolume // whatever a schedule or a caller wrote there
 	}
 	if method != "" {
@@ -897,30 +1023,67 @@ func (o *Orchestrator) dumpBeforeDrop(ctx context.Context, _ string, p store.Pro
 	if err != nil {
 		return err
 	}
+	m, err := o.operated.Get(ctx, p.InstanceID)
+	if err != nil {
+		return err
+	}
 	vs, err := o.volumes.List(ctx, volume.Scope{Kind: "env", ID: it.EnvironmentID})
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(vs, func(v store.Volume) bool {
-		return v.InstanceID != nil && *v.InstanceID == p.InstanceID && !IsArchiveVolume(v)
+	vs = slices.DeleteFunc(vs, func(v store.Volume) bool {
+		return v.InstanceID == nil || *v.InstanceID != p.InstanceID || IsArchiveVolume(v)
 	})
-	if i < 0 {
+	if len(vs) == 0 {
 		return fmt.Errorf("no volume found for the instance holding %s", p.DBName)
 	}
-	v, org, _, err := o.volumeFacts(ctx, vs[i].ID)
-	if err != nil {
-		return err
-	}
-	sub, err := o.subject(ctx, v, "") // the engine's first method, as a scheduled backup picks
-	if err != nil {
-		return err
+	imported, mode, up := m.OperatorRevisionID != nil, backup.Live, false
+	if imported {
+		if first, _ := SliceDropBackup(p.DBName, it.Slug); !first {
+			return nil
+		}
+		mode = backup.Stop
+		// the stop needs the instance's lock, and its env may not be the job's
+		if rn := jobs.From(ctx); rn != nil {
+			ok, err := rn.TryLock(ctx, it.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errs.Conflictf("%s is busy with another job. Nothing was dropped, run it again.", it.Slug)
+			}
+		}
+		if up, err = o.tiles.AnyRunning(ctx, []Tile{it}); err != nil {
+			return err
+		}
+	} else {
+		vs = vs[:1]
 	}
 	local, err := o.localDest(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: backup.Live, VerifyStored: true}, log)
-	return err
+	for _, row := range vs {
+		v, org, _, err := o.volumeFacts(ctx, row.ID)
+		if err != nil {
+			return err
+		}
+		sub, err := o.subject(ctx, v, "") // the engine's first method, as a scheduled backup picks
+		if err != nil {
+			return err
+		}
+		_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: mode, VerifyStored: true}, log)
+		if err != nil {
+			return err
+		}
+	}
+	if up { // the drop runs in the engine, which was just started again
+		// another slice's login failing must not hold this drop: it has its own tries
+		if err := o.engines.Ready(ctx, it); err != nil {
+			_, _ = fmt.Fprintf(log, "warning: %s is not fully back after the backup: %v\n", it.Slug, err)
+		}
+	}
+	return nil
 }
 
 func (o *Orchestrator) instanceTile(ctx context.Context, instanceID string) (store.Tile, error) {

@@ -57,9 +57,13 @@ type OperatedInstance struct {
 	// ReplayedStart is the container id and start time the logins were last
 	// replayed for; ActionExec is the outstanding action exec. Each has its
 	// own column write (SetReplayed, SetActionExec), so Update skips them.
-	ReplayedStart string    `db:"replayed_start" upd:"no" json:"-"`
-	ActionExec    string    `db:"action_exec" upd:"no" json:"-"`
-	CreatedAt     time.Time `db:"created_at" json:"created_at"`
+	ReplayedStart string `db:"replayed_start" upd:"no" json:"-"`
+	ActionExec    string `db:"action_exec" upd:"no" json:"-"`
+	// RestoreOwed: the data was restored and the restored action has not run
+	// yet (RestoreNone, RestoreOwed or RestoreOwedStart). Written by
+	// SetRestoreOwed only.
+	RestoreOwed int       `db:"restore_owed" upd:"no" json:"-"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
 }
 
 type OperatedInstanceStore interface {
@@ -69,6 +73,8 @@ type OperatedInstanceStore interface {
 	// ListPITR lists the instances with point-in-time recovery on.
 	ListPITR(ctx context.Context) ([]OperatedInstance, error)
 	ListEngine(ctx context.Context, engine string) ([]OperatedInstance, error)
+	// ListByRevision lists the instances that run the operator revision.
+	ListByRevision(ctx context.Context, revisionID string) ([]OperatedInstance, error)
 	Update(ctx context.Context, m OperatedInstance) error
 	// UpdateCore is Update without preload, extensions and ext_build: a writer
 	// of another column cannot revert an extensions change from a stale row.
@@ -81,8 +87,19 @@ type OperatedInstanceStore interface {
 	// SetReplayed and SetActionExec write their own column and no other.
 	SetReplayed(ctx context.Context, id, replayedStart string) error
 	SetActionExec(ctx context.Context, id, actionExec string) error
+	// SetRestoreOwed also forgets replayed_start when owed: the logins are
+	// owed with it.
+	SetRestoreOwed(ctx context.Context, id string, owed int) error
 	Delete(ctx context.Context, id string) error
 }
+
+// What a restore still owes an instance. RestoreOwedStart: it was running, so
+// a panel that dies before starting it again starts it at boot.
+const (
+	RestoreNone = iota
+	RestoreOwed
+	RestoreOwedStart
+)
 
 var operatedInstancesT = newTable("operated_instances", func(m *OperatedInstance) []*string {
 	return []*string{&m.AdminPassword, &m.PoolerPassword, &m.ReplPassword}
@@ -130,8 +147,18 @@ func (s operatedInstances) SetActionExec(ctx context.Context, id, actionExec str
 	return affected(res, err)
 }
 
+func (s operatedInstances) SetRestoreOwed(ctx context.Context, id string, owed int) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE operated_instances SET restore_owed = ?, "+
+		"replayed_start = CASE WHEN ? > 0 THEN '' ELSE replayed_start END WHERE id = ?", owed, owed, id)
+	return affected(res, err)
+}
+
 func (s operatedInstances) ListEngine(ctx context.Context, engine string) ([]OperatedInstance, error) {
 	return s.many(ctx, "engine = ?", engine)
+}
+
+func (s operatedInstances) ListByRevision(ctx context.Context, revisionID string) ([]OperatedInstance, error) {
+	return s.many(ctx, "operator_revision_id = ?", revisionID)
 }
 
 func (s operatedInstances) ListPITR(ctx context.Context) ([]OperatedInstance, error) {

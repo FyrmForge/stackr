@@ -38,7 +38,7 @@ func TestFlipEvents(t *testing.T) {
 	if !ok {
 		t.Fatal("no contract for flip")
 	}
-	for _, name := range []string{"connectors", "tsheld", "tsmodal"} {
+	for _, name := range []string{"connectors", "tsheld", "tsmodal", "operators"} {
 		e, ok := c.Event(name)
 		if !ok || e.Body != Trigger {
 			t.Errorf("Event(%q) = %v, %v; want trigger", name, e.Body, ok)

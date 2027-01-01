@@ -34,6 +34,10 @@ func EngineNames() []string { return deploy.EngineNames() }
 // DescribeEngine is the named engine's facts, false for an unknown one.
 func DescribeEngine(name string) (EngineInfo, bool) { return deploy.DescribeEngine(name) }
 
+// DescribeInstance is DescribeEngine for an existing instance, by the engine
+// it runs rather than the newest one of its name.
+func DescribeInstance(m OperatedInstance) (EngineInfo, bool) { return deploy.DescribeInstance(m) }
+
 // CreateOperatedTile makes an operated tile (postgres | s3) and its env-scoped
 // instance row. Nothing runs until Deploy. major picks a postgres major, 0 =
 // the newest one still getting security fixes.
@@ -47,9 +51,6 @@ func (o *Orchestrator) CreateOperatedTile(ctx context.Context, t Tile, engine st
 // -1 keeps the row's image as it is, whatever its major's support (a restore
 // copy of an instance that already runs it).
 func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice string, major int) (Tile, Tile, error) {
-	if !deploy.KnownEngine(engine) {
-		return Tile{}, Tile{}, errs.Invalidf("engine", "%q is not an engine stackr runs.", engine)
-	}
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return Tile{}, Tile{}, err
@@ -62,6 +63,22 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 		return Tile{}, Tile{}, errs.Conflictf("stack %s is config-managed; declare the slice tile in its stack file", st.Slug)
 	}
 	t.Kind, t.StackID = tile.Operated, st.ID
+	// an imported engine must be shared with the org; an unknown name reads the
+	// same as one that is not
+	if !slices.Contains(mflow.Names(), engine) {
+		if _, err := o.operatorFor(ctx, st.OrgID, engine); err != nil {
+			return Tile{}, Tile{}, err
+		}
+	}
+	revision := deploy.RevisionOf(engine)
+	if revision != "" {
+		if err := deploy.RefuseOverrides(t); err != nil {
+			return Tile{}, Tile{}, err
+		}
+	}
+	if !deploy.KnownEngine(engine) {
+		return Tile{}, Tile{}, errs.Invalidf("engine", "%q is not an engine stackr runs.", engine)
+	}
 	days := 0
 	info, _ := DescribeEngine(engine)
 	if info.PITR {
@@ -92,7 +109,7 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 			return err
 		}
 		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
-		m, err := ml.Create(ctx, out.ID, engine, "stackr", "")
+		m, err := ml.CreateFromRevision(ctx, out.ID, engine, "stackr", "", revision)
 		if err != nil {
 			return err
 		}
@@ -295,6 +312,43 @@ func (o *Orchestrator) CreateSliceTile(
 	return o.createTileIn(ctx, st, t)
 }
 
+// sliceFits refuses a new slice tile its instance has no slot for. A target
+// that does not resolve is the deploy's to say.
+func (o *Orchestrator) sliceFits(ctx context.Context, s Tile) error {
+	it, err := o.deploy.Target(ctx, s)
+	if blocks(err) || errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m, err := o.operated.GetByTile(ctx, it.ID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	takes, err := o.deploy.TakesSlot(ctx, m, s)
+	if err != nil || !takes {
+		return err
+	}
+	return o.deploy.SlotRoom(ctx, m, it.Slug, nil, nil, 1)
+}
+
+// usableEngines names the engines org may make an instance of.
+func (o *Orchestrator) usableEngines(ctx context.Context, orgID string) ([]string, error) {
+	infos, err := o.EnginesFor(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(infos))
+	for i, info := range infos {
+		names[i] = info.Name
+	}
+	return names, nil
+}
+
 // sliceTile is tile id when it is a slice tile.
 func (o *Orchestrator) sliceTile(ctx context.Context, id string) (Tile, error) {
 	s, err := o.tiles.Get(ctx, id)
@@ -428,7 +482,7 @@ func (o *Orchestrator) SetSliceURL(ctx context.Context, sliceTileID, url string)
 		if m, err = o.operated.Get(ctx, p.InstanceID); err != nil {
 			return s, err
 		}
-		if info, _ := DescribeEngine(m.Engine); url != tile.Direct && !info.Pooler {
+		if info, _ := DescribeInstance(m); url != tile.Direct && !info.Pooler {
 			return s, errs.Invalidf("url", "url %s applies to postgres slices only", url)
 		}
 	}
@@ -573,9 +627,14 @@ type SliceView struct {
 	OnRemove      string `json:"on_remove"`
 	URL           string `json:"url"` // direct | pooled: what url, host and port point at
 	Provisioned   bool   `json:"provisioned"`
-	Engine        string `json:"engine"`  // the instance's, once provisioned
-	Name          string `json:"name"`    // the database or bucket, once provisioned
-	Network       string `json:"network"` // the instance's network
+	// Waiting is "starting" or "removing" while an imported engine does not
+	// serve the slice yet or any more, else "".
+	Waiting string `json:"waiting,omitempty"`
+	// Info is what the instance's own engine revision offers.
+	Info    EngineInfo `json:"-"`
+	Engine  string     `json:"engine"`  // the instance's, once provisioned
+	Name    string     `json:"name"`    // the database or bucket, once provisioned
+	Network string     `json:"network"` // the instance's network
 	// A bucket's protection as it is applied: days old versions are kept
 	// (0 = versioning off), the size cap in GB (0 = none), CORS origins.
 	VersionDays int      `json:"version_days"`
@@ -617,6 +676,13 @@ func (o *Orchestrator) SliceOf(ctx context.Context, sliceTileID string) (SliceVi
 		v.Network = operated.Network(p.InstanceID)
 		if m, err := o.operated.Get(ctx, p.InstanceID); err == nil {
 			v.Engine = m.Engine
+			v.Info, _ = DescribeInstance(m)
+			if m.OperatorRevisionID != nil {
+				// an instance that cannot be asked leaves the word to its own card
+				if word, err := o.engines.SliceWord(ctx, s); err == nil && (word == "starting" || word == "removing") {
+					v.Waiting = word
+				}
+			}
 		}
 	}
 	it, err := o.deploy.Target(ctx, s)
@@ -646,6 +712,7 @@ func (o *Orchestrator) SliceOf(ctx context.Context, sliceTileID string) (SliceVi
 	}
 	v.Network = operated.Network(m.ID)
 	v.Engine = m.Engine
+	v.Info, _ = DescribeInstance(m)
 	return v, nil
 }
 
@@ -724,4 +791,24 @@ func (o *Orchestrator) Pooler(ctx context.Context, tileID string) (PoolerStatus,
 		return PoolerStatus{}, err
 	}
 	return o.engines.Pooler(ctx, t)
+}
+
+// operatorTick is how often the logins and rows of imported engines are
+// brought up to date.
+const operatorTick = 5 * time.Second
+
+// startOperators runs the loop that finishes what imported engines are owed.
+func (o *Orchestrator) startOperators() {
+	ctx, cancel := context.WithCancel(context.Background())
+	o.track(func() {
+		defer cancel()
+		go func() {
+			select {
+			case <-o.stopNodes:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		o.engines.Watch(ctx, operatorTick)
+	})
 }

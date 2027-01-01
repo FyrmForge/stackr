@@ -89,7 +89,9 @@ type File struct {
 
 // Slices is how many slots an engine has, and what a person calls one.
 type Slices struct {
-	Noun  string
+	Noun string
+	// Note is one line the panel shows where a slice is added and on a slice.
+	Note  string
 	First int
 	Max   int
 }
@@ -229,6 +231,15 @@ func Changes(before, after *File) []string {
 	if before.Slices.Noun != after.Slices.Noun {
 		add("The slice noun changes from %s to %s.", before.Slices.Noun, after.Slices.Noun)
 	}
+	switch b, a := before.Slices.Note, after.Slices.Note; {
+	case b == a:
+	case b == "":
+		add("The slice note is added: %s", a)
+	case a == "":
+		add("The slice note is removed.")
+	default:
+		add("The slice note changes to: %s", a)
+	}
 	bf, bl, bok := before.Slots()
 	af, al, aok := after.Slots()
 	switch {
@@ -330,6 +341,7 @@ type rawAction struct {
 
 type rawSlices struct {
 	Noun  string `yaml:"noun"`
+	Note  string `yaml:"note"`
 	First *int   `yaml:"first"`
 	Max   int    `yaml:"max"`
 }
@@ -439,6 +451,9 @@ func check(raw *rawFile, builtin func(string) bool) (*File, error) {
 	if err := checkLine("slices.noun", raw.Slices.Noun, 32, true); err != nil {
 		return nil, err
 	}
+	if err := checkLine("slices.note", raw.Slices.Note, 200, false); err != nil {
+		return nil, err
+	}
 	first := 1
 	if raw.Slices.First != nil {
 		first = *raw.Slices.First
@@ -455,7 +470,7 @@ func check(raw *rawFile, builtin func(string) bool) (*File, error) {
 	if raw.Slices.Max > 0 && first+raw.Slices.Max-1 > MaxSlot {
 		return nil, errs.Invalidf("slices.max", "the slots run past %d, lower first or max", MaxSlot)
 	}
-	f.Slices = Slices{Noun: raw.Slices.Noun, First: first, Max: raw.Slices.Max}
+	f.Slices = Slices{Noun: raw.Slices.Noun, Note: raw.Slices.Note, First: first, Max: raw.Slices.Max}
 
 	f.Actions = map[string]Action{}
 	for _, n := range slices.Sorted(maps.Keys(raw.Actions)) {

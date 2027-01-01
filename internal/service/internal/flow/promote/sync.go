@@ -372,6 +372,9 @@ func (f *Flow) syncWork(
 	}
 	dangling(p, rows)
 	envNotes(p, items)
+	if err := f.checkSlots(ctx, p, w); err != nil {
+		return nil, nil, err
+	}
 	if err := f.syncHostAccess(ctx, p, w, st, wants); err != nil {
 		return nil, nil, err
 	}
@@ -421,6 +424,14 @@ func (f *Flow) syncKind(
 ) error {
 	switch want.Kind {
 	case tile.Operated:
+		why, err := f.engineRefusal(ctx, w, want.Slug, tc.Engine, old, exists)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			p.block("%s", why)
+			return nil
+		}
 		if !exists { // the plan of a new instance reads the image it starts on
 			tc.Image = want.ImageRef
 		}
@@ -773,6 +784,9 @@ func (f *Flow) applySync(ctx context.Context, w *work, log io.Writer, swap func(
 		}
 	}
 	created := map[string]bool{}
+	if err := f.stillUsable(ctx, w); err != nil {
+		return err
+	}
 	for _, row := range w.creates {
 		t, err := d.Tiles.Create(ctx, row)
 		if err != nil {

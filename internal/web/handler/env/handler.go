@@ -68,6 +68,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(e+"/instances/:tile", h.Instance, a.Require("tile.read"))
 	stream.GET(g, e+"/instances/:tile/metrics/events", wire.Metrics, h.InstanceMetricsEvents, a.Require("tile.read"))
 	stream.GET(g, e+"/instances/:tile/live", wire.Drawer, h.InstanceLive, a.Require("tile.read"))
+	g.GET(e+"/instances/:tile/observe", h.InstanceObserve, a.Require("tile.read"))
 	g.POST(e+"/instances/:tile/deploy", h.instanceJob("deploy queued", h.orch.Deploy), a.Require("tile.write"))
 	g.POST(e+"/instances/:tile/stop", h.instanceJob("stop queued", h.orch.StopTile), a.Require("tile.write"))
 	g.POST(e+"/instances/:tile/delete", h.InstanceDelete, a.Require("tile.write"))
@@ -159,7 +160,27 @@ func (h *handler) Rollback(c *echo.Context) error {
 
 // ---- create tile ----
 
-func createView(c *echo.Context) dialog.CreateTileView {
+// engineNames is the engines the org may create, the built-in ones and the
+// outside ones shared with it, with the label of each imported one.
+func (h *handler) engineNames(c *echo.Context) (names []string, labels, notes map[string]string, err error) {
+	infos, err := h.orch.EnginesFor(c.Request().Context(), scope(c).Org.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	labels, notes = map[string]string{}, map[string]string{}
+	for _, i := range infos {
+		names = append(names, i.Name)
+		if i.Label != "" {
+			labels[i.Name] = i.Label
+		}
+		if i.Note != "" {
+			notes[i.Name] = i.Note
+		}
+	}
+	return names, labels, notes, nil
+}
+
+func createView(c *echo.Context, engines []string, labels, notes map[string]string) dialog.CreateTileView {
 	v := dialog.CreateTileView{
 		Action:     render.EnvURL(c) + "/-/new-tile",
 		What:       c.FormValue("what"),
@@ -206,13 +227,14 @@ func createView(c *echo.Context) dialog.CreateTileView {
 	if v.Engine == "" {
 		v.Engine = service.DefaultEngine
 	}
-	v.Picked = v.Engine
-	e, ok := service.DescribeEngine(v.Picked)
-	if !ok { // draws as the default; Engine keeps what was sent, so the create refuses it
+	v.Engines, v.EngineLabels, v.EngineNotes, v.Picked = engines, labels, notes, v.Engine
+	if !slices.Contains(engines, v.Picked) { // draws as the default; Engine keeps what was sent, so the create refuses it
 		v.Picked = service.DefaultEngine
-		e, _ = service.DescribeEngine(v.Picked)
 	}
-	v.Engines, v.Versioned, v.Seed = service.EngineNames(), e.Versioned, e.Seed
+	// an imported engine has no version or dump fields: only built-ins read them
+	if e, ok := service.DescribeEngine(v.Picked); ok && slices.Contains(service.EngineNames(), v.Picked) {
+		v.Versioned, v.Seed = e.Versioned, e.Seed
+	}
 	for _, m := range slices.Backward(service.PGMajors()) { // newest first
 		v.Majors = append(v.Majors, dialog.Option{Value: strconv.Itoa(m), Label: strconv.Itoa(m)})
 	}
@@ -229,7 +251,11 @@ func (h *handler) NewTile(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	v := createView(c)
+	engines, labels, notes, err := h.engineNames(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	v := createView(c, engines, labels, notes)
 	var hosts []string
 	for _, x := range cs {
 		if !slices.Contains(hosts, x.Host) {
@@ -249,15 +275,19 @@ func (h *handler) CreateTile(c *echo.Context) error {
 		lim = 0 // no room: a dump is refused below; the other kinds carry only form fields
 	}
 	middleware.UnlimitBody(c, lim+1<<20) // the dump and the form's other fields
+	engines, labels, notes, err := h.engineNames(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
 	if perr := c.Request().ParseMultipartForm(32 << 20); errors.As(perr, new(*http.MaxBytesError)) {
 		// Go drops every field of a form whose body overruns the cap, so the
 		// create below would read an empty name; say what went wrong instead.
-		v := createView(c)
+		v := createView(c, engines, labels, notes)
 		v.What = "database"
 		v.Errors = map[string]string{"dump": "That dump is larger than this server takes."}
 		return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateTile(v))
 	}
-	v, s := createView(c), scope(c)
+	v, s := createView(c, engines, labels, notes), scope(c)
 	// a step (Next, Back, a pick, Enter before the review) redraws and creates nothing
 	if to, step := c.FormValue("to"), c.FormValue("step"); to != "" || (step != "" && !v.Final(atoiOr(step, 1))) {
 		v.Step = atoiOr(to, atoiOr(step, 1)+1)
@@ -582,11 +612,12 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	eng, _ := service.DescribeEngine(m.Engine)
+	eng, _ := service.DescribeInstance(m)
 	v := instance.View{
 		Node:       t.ID,
 		Name:       t.Name,
-		Engine:     m.Engine,
+		Engine:     cmp.Or(eng.Label, m.Engine),
+		Imported:   m.OperatorRevisionID != nil,
 		Monitoring: eng.Monitoring,
 		PITR:       eng.PITR,
 		Base:       render.EnvURL(c) + "/-/instances/" + t.Slug,
@@ -681,7 +712,14 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		if eng.Replicas {
 			o = h.pgStatic(ctx, s, t.ID, o)
 		} else {
-			o.Slices = sliceRows(s, ps)
+			nouns, err := h.orch.InstanceNouns(ctx, t.ID)
+			if err != nil {
+				return middleware.HTTPError(err)
+			}
+			o.Slices = sliceRows(s, ps, nouns)
+		}
+		if v.Observes, err = h.orch.Observes(ctx, t.ID); err != nil {
+			return middleware.HTTPError(err)
 		}
 		if eng.Extensions {
 			o = h.extsOf(ctx, t.ID, o)
@@ -689,6 +727,19 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		body = instance.Overview(v, o)
 	}
 	return respond.HTML(c, status, instance.Drawer(v, body))
+}
+
+// GET …/-/instances/:tile/observe: the stats part, asked once as it opens.
+func (h *handler) InstanceObserve(c *echo.Context) error {
+	got, ok, err := h.orch.Observe(c.Request().Context(), scope(c).Tile.ID)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	values := make([]instance.Value, len(got))
+	for i, x := range got {
+		values[i] = instance.Value(x)
+	}
+	return respond.HTML(c, http.StatusOK, instance.Observed(ok, values))
 }
 
 // GET …/-/instances/:tile/metrics/events: the Database tab's new points.
@@ -1342,6 +1393,15 @@ func deleting(c *echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
+// sliceWord is a slice drawer's header word: a slice has no container, so it
+// is whether it is provisioned, or what an imported engine is still doing.
+func sliceWord(sv service.SliceView) string {
+	if !sv.Provisioned {
+		return "idle"
+	}
+	return cmp.Or(sv.Waiting, "provisioned")
+}
+
 // slice is the slice tile drawer: SliceOf and Bindings. A GET opens ?tab=;
 // a save answers Settings with its row open, a refusal in that row.
 func (h *handler) slice(c *echo.Context, note string, actErr error) error {
@@ -1372,12 +1432,12 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	// A slice has no container: its header word is whether it is provisioned.
-	word := "idle"
-	if sv.Provisioned {
-		word = "provisioned"
+	words, err := h.orch.SliceWords(ctx, t.ID)
+	if err != nil {
+		return middleware.HTTPError(err)
 	}
-	eng, _ := service.DescribeEngine(sv.Engine)
+	word := sliceWord(sv)
+	eng := sv.Info
 	v := slice.View{
 		Node:          t.ID,
 		Name:          t.Name,
@@ -1404,10 +1464,18 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 		VersionDays:   sv.VersionDays,
 		QuotaGB:       sv.QuotaGB,
 		CORS:          strings.Join(sv.CORSOrigins, ", "),
+		Noun:          words.Noun,
+		SliceNote:     eng.Note,
+		State:         words.State,
+		Reason:        words.Reason,
+		Confirm:       words.Confirm,
 	}
 	if len(js) > 0 {
 		j := render.JobView(render.EnvURL(c), js[0])
 		v.Job, v.JobWhen = &j, js[0].CreatedAt
+	}
+	if eng.Label != "" { // an imported engine: the stream draws the badge again when it moves
+		v.Thing, v.Live = eng.Noun, v.Base+"/live?was="+url.QueryEscape(word)
 	}
 	if eng.Extensions {
 		ev, err := h.orch.SliceExtensions(ctx, t.ID)
@@ -1430,6 +1498,8 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 			Access: b.Access,
 			User:   b.User,
 			Since:  b.Since,
+			State:  words.Logins[b.ConsumerID].State,
+			Reason: words.Logins[b.ConsumerID].Reason,
 		})
 	}
 	body := slice.Overview(v)
@@ -1934,6 +2004,10 @@ func (h *handler) backups(c *echo.Context, vol service.Volume) (volume.BackupsVi
 		return b, err
 	}
 	b.Methods, err = h.orch.BackupMethods(ctx, vol.ID)
+	if err != nil {
+		return b, err
+	}
+	b.Stops, err = h.orch.BackupStops(ctx, vol.ID)
 	if err != nil {
 		return b, err
 	}

@@ -62,12 +62,20 @@ func (r *Run) Swap() error {
 // All under Runner.mu, which pass also holds when it starts a job.
 func (r *Run) Lock(ctx context.Context, ids ...string) error {
 	if r.r == nil {
-		r.Job.LockSet = job.LockSet(slices.Concat(r.Job.LockSet, ids)...)
-		return nil
+		return r.lock(ctx, ids)
 	}
 	r.r.mu.Lock()
 	defer r.r.mu.Unlock()
+	return r.lock(ctx, ids)
+}
+
+// lock grows the set; Runner.mu is held.
+func (r *Run) lock(ctx context.Context, ids []string) error {
 	lock := job.LockSet(slices.Concat(r.Job.LockSet, ids)...)
+	if r.r == nil {
+		r.Job.LockSet = lock
+		return nil
+	}
 	if slices.Equal(lock, r.Job.LockSet) {
 		return nil
 	}
@@ -82,6 +90,49 @@ func (r *Run) Lock(ctx context.Context, ids ...string) error {
 }
 
 type idleKey struct{}
+
+// From is the running job ctx belongs to, nil outside one.
+func From(ctx context.Context) *Run {
+	rn, _ := ctx.Value(idleKey{}).(*Run)
+	return rn
+}
+
+// TryLock is Lock for tiles that already exist: it takes them unless another
+// running job holds one, and never waits.
+func (r *Run) TryLock(ctx context.Context, ids ...string) (bool, error) {
+	if r.r == nil {
+		return true, r.lock(ctx, ids)
+	}
+	// claims place a tile under its env, so a job holding the env counts
+	var claims []string
+	if r.r.opt.Claims != nil {
+		var err error
+		if claims, err = r.r.opt.Claims(ctx, ids); err != nil {
+			return false, err
+		}
+	}
+	want := slices.Concat(ids, claims)
+	r.r.mu.Lock()
+	defer r.r.mu.Unlock()
+	for _, a := range r.r.running {
+		if a != r.a && job.Overlaps(a.lock, want) {
+			return false, nil
+		}
+	}
+	for _, held := range r.r.reservations {
+		if job.Overlaps(held.claims, want) {
+			return false, nil
+		}
+	}
+	if err := r.lock(ctx, ids); err != nil {
+		return false, err
+	}
+	if len(claims) > 0 {
+		r.Job.Claims = job.LockSet(slices.Concat(r.Job.Claims, claims)...)
+		r.a.lock = slices.Clone(job.Keys(r.Job))
+	}
+	return true, nil
+}
 
 // Idle is called by a handler that is about to only wait on other jobs: until
 // the returned func runs, this job does not count against the workers, so

@@ -100,7 +100,7 @@ func TestEngineNameLeaks(t *testing.T) {
 			}
 			if !isGo {
 				for i, l := range lines {
-					for _, lit := range []string{`"postgres"`, `"s3"`, "`postgres`", "`s3`"} {
+					for _, lit := range []string{`"postgres"`, `"s3"`, "`postgres`", "`s3`", `"valkey"`, `"tinykv"`, "`valkey`", "`tinykv`"} {
 						if strings.Contains(l, lit) {
 							leak(i + 1)
 							break
@@ -116,7 +116,7 @@ func TestEngineNameLeaks(t *testing.T) {
 			}
 			ast.Inspect(f, func(n ast.Node) bool {
 				if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
-					if v, _ := strconv.Unquote(l.Value); v == "postgres" || v == "s3" {
+					if v, _ := strconv.Unquote(l.Value); v == "postgres" || v == "s3" || v == "valkey" || v == "tinykv" {
 						leak(fset.Position(l.Pos()).Line)
 					}
 				}

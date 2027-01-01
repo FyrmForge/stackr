@@ -1,0 +1,25 @@
+package components
+
+import "strings"
+
+// RowState is where a slice or a login of an imported engine stands, under
+// its row: nothing once it is done.
+templ RowState(state, reason string) {
+	if w := rowWord(state); w != "" {
+		<span class="block text-xs text-rw-warn">{ w }</span>
+	}
+	if reason != "" {
+		<span class="block text-xs text-rw-danger">{ strings.TrimSuffix(reason, ".") + ". stackr keeps trying." }</span>
+	}
+}
+
+// rowWord is a row state as people read it.
+func rowWord(state string) string {
+	switch state {
+	case "pending":
+		return "starting"
+	case "deleting":
+		return "removing"
+	}
+	return ""
+}

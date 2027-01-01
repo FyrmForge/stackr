@@ -1,0 +1,439 @@
+package admin
+
+import (
+	"context"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+)
+
+// OperatorsView is the Operators section: the imported list, one operator's
+// page, and the review of a file that is not stored yet. Write is false for
+// someone who may only read: no import, share or remove controls.
+type OperatorsView struct {
+	Live   string // GET that redraws the read parts when Stream says so; "" = no live refresh
+	Stream string // SSE stream that sends "operators" when the list or the operator moves
+	Write  bool
+	Home   string // the list's URL: the back link and Start over
+	Rows   []OperatorRow
+	Import ImportForm
+	Review *OperatorReview
+	Detail *OperatorDetail
+}
+
+// OperatorRow is one imported operator in the list.
+type OperatorRow struct {
+	Name, Label, Version, Revision, Shared, Href string
+}
+
+// ImportForm is the paste, upload or link form. Action is the review's POST.
+// Yaml and Link are what was typed when a review was refused; a file cannot
+// be kept, so an upload is asked for again. A refused form comes back open.
+type ImportForm struct {
+	Action  string
+	Yaml    string
+	Link    string
+	Refused bool
+}
+
+// err is the refusal's reason for field, only in the form that posted.
+func (f ImportForm) err(ctx context.Context, field string) string {
+	if !f.Refused {
+		return ""
+	}
+	return c.KeptErr(ctx, field, "")
+}
+
+// OperatorFile is an operator's file as text: a review and an operator's
+// current or shown revision read the same way.
+type OperatorFile struct {
+	Name, Label, Description, Version string
+	Image, Pinned                     string
+	Port                              string
+	Volumes                           []string
+	Env                               []OperatorKV
+	Restart                           string
+	Slices                            string
+	Note                              string // what users read where a slice is added
+	Start                             *OperatorRun
+	Actions                           []OperatorRun
+	Outputs                           []OperatorOutput
+	Warnings                          []string
+	Source                            string
+}
+
+// OperatorKV is one literal environment variable of the file.
+type OperatorKV struct{ Name, Value string }
+
+// OperatorRun is a start script or an action: its script or command as text,
+// its time limit, and how the password reaches it ("" for none).
+type OperatorRun struct {
+	Name, Script, Command, Timeout, Password string
+}
+
+// OperatorOutput is one output template; Secret marks the password in it.
+type OperatorOutput struct {
+	Name, Template string
+	Secret         bool
+}
+
+// OperatorReview is a checked file waiting for approval. The approve form
+// posts back YAML, Hash, Digest and Source exactly as reviewed. Update
+// names the operator that already exists; Changes compares it with the
+// revision that runs now (Current, its number).
+type OperatorReview struct {
+	File                       OperatorFile
+	Action                     string
+	Update                     bool
+	Current                    string
+	Changes                    []string
+	YAML, Hash, Digest, Source string
+}
+
+// OperatorDetail is one operator's page. Shared is the sharing in words; the
+// share form opens from its edit control, or open when a share was refused.
+// Shown is the older revision asked for, in place of Current.
+type OperatorDetail struct {
+	Name, Label, Version string
+	Shared               string
+	Share                c.ShareView
+	ShareAction          string
+	ShareOpen            bool
+	Current              *OperatorFile
+	Shown                *OperatorFile
+	ShownNumber          string
+	CurrentHref          string
+	Versions             []OperatorRevision
+	Users                []OperatorUser
+	Remove               c.ConfirmView
+}
+
+// OperatorRevision is one revision in the list. Date is DD-MM, Href opens it.
+type OperatorRevision struct {
+	Number, Version, Approver, Date, Uses, Href string
+	Current                                     bool
+}
+
+// OperatorUser is an instance that runs a revision.
+type OperatorUser struct {
+	Path, Revision string
+}
+
+templ Operators(v OperatorsView) {
+	<div id="tab-operators">
+		if v.Live != "" && v.Review == nil {
+			if v.Detail != nil {
+				<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-retry="sse:operators" hx-get={ v.Live } hx-trigger="sse:operators" hx-select="#operators-label" hx-select-oob="#operators-version,#operators-shared,#operators-rest" hx-target="#operators-label" hx-swap="outerHTML"></span>
+			} else {
+				<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-retry="sse:operators" hx-get={ v.Live } hx-trigger="sse:operators" hx-select="#operators-read" hx-target="#operators-read" hx-swap="outerHTML"></span>
+			}
+		}
+		if v.Review != nil {
+			@operatorReview(*v.Review, v.Home)
+		} else if v.Detail != nil {
+			@operatorDetail(*v.Detail, v.Write, v.Home)
+		} else {
+			@operatorList(v)
+		}
+	</div>
+}
+
+templ operatorList(v OperatorsView) {
+	<div id="operators-read">
+		@c.Section("", "", "") {
+			if len(v.Rows) == 0 {
+				<p class="text-sm text-rw-faint">No operators yet.</p>
+			} else {
+				<ul class="divide-y divide-rw-border">
+					for _, r := range v.Rows {
+						<li class="py-3 text-sm min-w-0">
+							<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+								<a href={ templ.SafeURL(r.Href) } class="text-rw-text font-medium">{ r.Label }</a>
+								<span class="font-mono text-xs text-rw-muted">{ r.Name }</span>
+							</div>
+							<p class="text-xs text-rw-muted">version { r.Version } · revision { r.Revision } · { r.Shared }</p>
+						</li>
+					}
+				</ul>
+			}
+		}
+	</div>
+	if v.Write {
+		@importSection(v.Import)
+	}
+}
+
+templ importSection(f ImportForm) {
+	@c.Section("Import", "", "Paste the file, upload it or give a link. Nothing is stored until you approve it.") {
+		<details open?={ f.Refused }>
+			<summary class="btn btn-ghost btn-sm list-none cursor-pointer">+ Import</summary>
+			<div class="mt-4">
+				// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+				<form method="post" action={ templ.SafeURL(f.Action) } hx-post={ f.Action } hx-encoding="multipart/form-data" hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+					@importText(ctx, f, "yaml", "File text", f.Yaml, "name: my-engine")
+					@importFile(ctx, f)
+					@importLink(ctx, f)
+					<button type="submit" class="btn btn-primary btn-sm">Review</button>
+				</form>
+			</div>
+		</details>
+	}
+}
+
+templ importText(ctx context.Context, f ImportForm, name, label, value, placeholder string) {
+	{{ id, err := "operator-"+name, f.err(ctx, name) }}
+	<div data-field>
+		<label for={ id } class="label">{ label }</label>
+		<textarea id={ id } name={ name } rows="6" placeholder={ placeholder } class="input font-mono text-xs" { c.Invalid(id, err)... }>{ value }</textarea>
+		@c.FieldError(id, err)
+	</div>
+}
+
+templ importFile(ctx context.Context, f ImportForm) {
+	{{ err := f.err(ctx, "file") }}
+	<div data-field>
+		<label for="operator-file" class="label">Or upload a file</label>
+		<input id="operator-file" type="file" name="file" accept=".yaml,.yml,text/yaml,text/plain" class="input" { c.Invalid("operator-file", err)... }/>
+		@c.FieldError("operator-file", err)
+	</div>
+}
+
+templ importLink(ctx context.Context, f ImportForm) {
+	{{ id, err := "operator-link", f.err(ctx, "link") }}
+	<div data-field>
+		<label for={ id } class="label">Or a link to the file</label>
+		<input id={ id } name="link" value={ f.Link } placeholder="https://example.com/engine.yaml" class="input font-mono" { c.Invalid(id, err)... }/>
+		@c.FieldError(id, err)
+	</div>
+}
+
+templ operatorReview(r OperatorReview, home string) {
+	if r.Update {
+		@c.Section("What changes", "", "Compared with revision "+r.Current+", the one that runs now.") {
+			if len(r.Changes) == 0 {
+				<p class="text-sm text-rw-faint">Only the text of the file differs.</p>
+			} else {
+				<ul class="space-y-1 text-sm text-rw-text">
+					for _, ch := range r.Changes {
+						<li>{ ch }</li>
+					}
+				</ul>
+			}
+		}
+	}
+	@c.Section("Review", "", "Read the whole file before you approve it.") {
+		@operatorFile(r.File)
+	}
+	@c.Section("Approve", "", "") {
+		// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+		<form method="post" action={ templ.SafeURL(r.Action) } hx-post={ r.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+			<input type="hidden" name="yaml" value={ r.YAML }/>
+			<input type="hidden" name="hash" value={ r.Hash }/>
+			<input type="hidden" name="digest" value={ r.Digest }/>
+			<input type="hidden" name="source" value={ r.Source }/>
+			if r.Update {
+				<input type="hidden" name="update" value="1"/>
+				<p class="text-sm text-rw-muted">Existing instances stay on their revision. New ones use this one.</p>
+			}
+			<div class="flex flex-wrap items-center gap-2">
+				if r.Update {
+					<button type="submit" class="btn btn-primary btn-sm">Update</button>
+				} else {
+					<button type="submit" class="btn btn-primary btn-sm">Import</button>
+				}
+				<a href={ templ.SafeURL(home) } class="btn btn-ghost btn-sm">Start over</a>
+			</div>
+		</form>
+	}
+}
+
+// operatorFile is an operator file read top to bottom: its warnings first, then
+// its values, its start and actions, and its outputs.
+templ operatorFile(f OperatorFile) {
+	<div class="space-y-4 text-sm min-w-0">
+		for _, w := range f.Warnings {
+			<div class="banner banner-danger" role="alert">{ w }</div>
+		}
+		<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+			<dt class="text-rw-muted">Name</dt>
+			<dd class="font-mono text-rw-text break-all">{ f.Name }</dd>
+			<dt class="text-rw-muted">Label</dt>
+			<dd class="text-rw-text">{ f.Label }</dd>
+			<dt class="text-rw-muted">Version</dt>
+			<dd class="text-rw-text">{ f.Version }</dd>
+			<dt class="text-rw-muted">Description</dt>
+			<dd class="text-rw-text">{ f.Description }</dd>
+			<dt class="text-rw-muted">Image</dt>
+			<dd class="font-mono text-xs text-rw-text break-all">{ f.Image }</dd>
+			<dt class="text-rw-muted">Pinned to</dt>
+			<dd class="font-mono text-xs text-rw-text break-all">{ f.Pinned }</dd>
+			<dt class="text-rw-muted">Port</dt>
+			<dd class="text-rw-text">{ f.Port }</dd>
+			<dt class="text-rw-muted">Volumes</dt>
+			<dd class="text-rw-text">
+				if len(f.Volumes) == 0 {
+					None.
+				} else {
+					for _, v := range f.Volumes {
+						<div class="font-mono text-xs break-all">{ v }</div>
+					}
+				}
+			</dd>
+			<dt class="text-rw-muted">Environment</dt>
+			<dd class="text-rw-text">
+				if len(f.Env) == 0 {
+					None.
+				} else {
+					for _, e := range f.Env {
+						<div class="font-mono text-xs break-all">{ e.Name }={ e.Value }</div>
+					}
+				}
+			</dd>
+			if f.Restart != "" {
+				<dt class="text-rw-muted">Restart</dt>
+				<dd class="text-rw-text">{ f.Restart }</dd>
+			}
+			<dt class="text-rw-muted">Slices</dt>
+			<dd class="text-rw-text">{ f.Slices }</dd>
+			if f.Note != "" {
+				<dt class="text-rw-muted">Note to users</dt>
+				<dd class="text-rw-text">{ f.Note }</dd>
+			}
+			<dt class="text-rw-muted">Source</dt>
+			<dd class="text-rw-text break-all">{ f.Source }</dd>
+		</dl>
+		if f.Start != nil {
+			<div class="space-y-1">
+				<p class="font-medium text-rw-text">Start</p>
+				@operatorRun(*f.Start)
+			</div>
+		} else {
+			<p class="text-rw-muted">No start script. The image runs as it is.</p>
+		}
+		<div class="space-y-3">
+			<p class="font-medium text-rw-text">Actions</p>
+			for _, a := range f.Actions {
+				@operatorRun(a)
+			}
+		</div>
+		<div class="space-y-1">
+			<p class="font-medium text-rw-text">Outputs</p>
+			<ul class="space-y-1">
+				for _, o := range f.Outputs {
+					<li class="min-w-0">
+						<span class="text-rw-text">{ o.Name }</span>
+						if o.Secret {
+							@c.Chip("secret", "warn")
+						}
+						<div class="font-mono text-xs text-rw-muted break-all">{ o.Template }</div>
+					</li>
+				}
+			</ul>
+		</div>
+	</div>
+}
+
+// operatorRun is an action with its name and limit, or the start script alone
+// (no name, no limit: the start has neither).
+templ operatorRun(r OperatorRun) {
+	<div class="min-w-0 space-y-1">
+		if r.Name != "" {
+			<p class="text-rw-text">
+				<span class="font-medium">{ r.Name }</span>
+				if r.Timeout != "" {
+					<span class="text-xs text-rw-muted">up to { r.Timeout } s</span>
+				}
+			</p>
+		}
+		if r.Password != "" {
+			<p class="text-xs text-rw-muted">{ r.Password }</p>
+		}
+		if r.Script != "" {
+			<pre class="max-w-full overflow-x-auto whitespace-pre rounded bg-rw-inset p-3 font-mono text-xs text-rw-text">{ r.Script }</pre>
+		}
+		if r.Command != "" {
+			<pre class="max-w-full overflow-x-auto whitespace-pre rounded bg-rw-inset p-3 font-mono text-xs text-rw-text">{ r.Command }</pre>
+		}
+	</div>
+}
+
+templ operatorDetail(d OperatorDetail, write bool, home string) {
+	<p class="mb-4 text-sm"><a href={ templ.SafeURL(home) } class="btn btn-ghost btn-sm">Back</a></p>
+	@c.Section("", "", "") {
+		<p id="operators-label" class="mb-3 font-medium text-rw-text">{ d.Label }</p>
+		<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+			<dt class="text-rw-muted">Name</dt>
+			<dd class="font-mono text-xs text-rw-text break-all">{ d.Name }</dd>
+			<dt class="text-rw-muted">Version</dt>
+			<dd class="text-rw-text"><span id="operators-version">{ d.Version }</span></dd>
+			<dt class="text-rw-muted">Shared with</dt>
+			<dd class="text-rw-text">
+				<span id="operators-shared">{ d.Shared }</span>
+				if write {
+					<details open?={ d.ShareOpen } class="mt-2">
+						<summary class="btn btn-ghost btn-sm list-none cursor-pointer">Edit</summary>
+						<div class="mt-4">
+							// templint:ignore no-native-form-actions,htmx-conflict -- without scripts the fields must not land in the URL
+							<form method="post" action={ templ.SafeURL(d.ShareAction) } hx-post={ d.ShareAction } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+								<div class="text-sm">
+									@c.Share(d.Share)
+								</div>
+								<button type="submit" class="btn btn-primary btn-sm">Save</button>
+							</form>
+						</div>
+					</details>
+				}
+			</dd>
+		</dl>
+	}
+	<div id="operators-rest" class="mb-6">
+		@c.Section("Instances", "", "") {
+			if len(d.Users) == 0 {
+				<p class="text-sm text-rw-faint">No instance runs it.</p>
+			} else {
+				<ul class="divide-y divide-rw-border">
+					for _, u := range d.Users {
+						<li class="py-3 text-sm flex flex-wrap gap-2 min-w-0">
+							<span class="font-mono text-xs text-rw-text break-all">{ u.Path }</span>
+							<span class="ml-auto text-xs text-rw-muted">revision { u.Revision }</span>
+						</li>
+					}
+				</ul>
+			}
+		}
+		@c.Section("Revisions", "", "") {
+			<ul class="divide-y divide-rw-border">
+				for _, r := range d.Versions {
+					<li class="py-3 text-sm min-w-0">
+						<div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+							<span class="text-rw-text font-medium">Revision { r.Number }</span>
+							<span class="text-xs text-rw-muted">version { r.Version }</span>
+							if r.Current {
+								@c.Chip("current", "success")
+							}
+						</div>
+						<p class="text-xs text-rw-muted">{ r.Approver } · { r.Date } · in use by { r.Uses }</p>
+						if r.Href != "" {
+							<a href={ templ.SafeURL(r.Href) } class="text-xs">View this file</a>
+						}
+					</li>
+				}
+			</ul>
+		}
+		<div id="operators-file"></div>
+		if d.Shown != nil {
+			@c.Section("Revision "+d.ShownNumber, "", "") {
+				<p class="text-sm"><a href={ templ.SafeURL(d.CurrentHref) }>Back to the current revision</a></p>
+				@operatorFile(*d.Shown)
+			}
+		} else if d.Current != nil {
+			@c.Section("Current file", "", "") {
+				@operatorFile(*d.Current)
+			}
+		}
+	</div>
+	if write {
+		@c.Section("Remove", "", "") {
+			@c.Confirm(d.Remove)
+		}
+	}
+}

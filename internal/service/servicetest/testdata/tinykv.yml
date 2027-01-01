@@ -1,0 +1,47 @@
+contract: 1
+name: tinykv
+label: TinyKV
+description: A test engine.
+version: "1.0.0"
+image: docker.io/example/tinykv:1.0.0
+port: 7000
+start:
+  script: |
+    exec tinykv-server
+env:
+  TZ: UTC
+volumes:
+  - /data
+restart: unless-stopped
+slices:
+  noun: database
+  max: 3
+actions:
+  ready:
+    command:
+      - tinykv-op
+      - ready
+  slice_ensure:
+    command:
+      - tinykv-op
+      - slice-ensure
+  slice_drop:
+    command:
+      - tinykv-op
+      - slice-drop
+  grant_ensure:
+    command:
+      - tinykv-op
+      - grant-ensure
+    secrets: stdin
+  grant_drop:
+    command:
+      - tinykv-op
+      - grant-drop
+outputs:
+  url:
+    value: kv://{user}:{password}@{host}:{port}/{slot}
+  host:
+    value: "{host}"
+  slot:
+    value: "{slot}"

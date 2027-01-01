@@ -172,6 +172,7 @@ func (a *app) serverConfig() *cobra.Command {
 		a.serverAddress(),
 		a.serverMail(),
 		a.serverPGExtensions(),
+		a.serverOperators(),
 		a.managedDomains("admin.dns-managed-list,admin.dns-managed-get", func() (string, error) { return "/admin/managed-domains", nil }),
 	)
 }

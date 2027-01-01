@@ -45,6 +45,8 @@ const ClearsPick = "\x00clears-pick"
 // inside the caller's job.
 type Flow struct {
 	D *deploy.Flow
+	// UsableEngines are the engines an org may make an instance of. Nil = all.
+	UsableEngines func(ctx context.Context, orgID string) ([]string, error)
 	// SetVolumeCap sets or clears (nil) a volume's size cap through the
 	// service, which puts it on the host. Nil = the file's caps are ignored.
 	SetVolumeCap func(ctx context.Context, volumeID string, mb *int64) error
@@ -346,6 +348,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		}
 	}
 
+	if err := f.stillUsable(ctx, w); err != nil {
+		return err
+	}
 	for _, row := range w.creates {
 		t, err := d.Tiles.Create(ctx, row)
 		if err != nil {
@@ -619,7 +624,7 @@ func (f *Flow) applyInstances(ctx context.Context, w *work, e store.Environment,
 func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) error {
 	return f.Tx(ctx, func(tx store.Tx) error {
 		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
-		m, err := ml.Create(ctx, t.ID, engine, "stackr", "")
+		m, err := ml.CreateFromRevision(ctx, t.ID, engine, "stackr", "", deploy.RevisionOf(engine))
 		if err != nil {
 			return err
 		}
@@ -637,6 +642,67 @@ func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) 
 		}
 		return err
 	})
+}
+
+// goingInstances are the instances that leave in this same call: the tile is
+// in ts and so is every slice on it, so nothing keeps the instance.
+func (f *Flow) goingInstances(ctx context.Context, ts []store.Tile) (map[string]bool, error) {
+	in := map[string]bool{}
+	for _, t := range ts {
+		in[t.ID] = true
+	}
+	going := map[string]bool{}
+	for _, t := range ts {
+		if t.Kind != tile.Operated {
+			continue
+		}
+		m, err := f.D.Operated.GetByTile(ctx, t.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		ps, err := f.D.Operated.ByInstance(ctx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		going[m.ID] = !slices.ContainsFunc(ps, func(p store.Provision) bool { return !in[p.TileID] })
+	}
+	return going, nil
+}
+
+// unbindGuarded removes consumer t's logins on imported engines. One on a
+// going instance does not hold t back.
+func (f *Flow) unbindGuarded(ctx context.Context, t store.Tile, going map[string]bool, log io.Writer) error {
+	d := f.D
+	bound, err := d.Operated.Bound(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(bound)) {
+		guarded, err := d.Engines.Guarded(ctx, bound[id])
+		if err != nil {
+			return err
+		}
+		if !guarded {
+			continue
+		}
+		p, err := d.Operated.GetProvision(ctx, bound[id].ProvisionID)
+		if err != nil {
+			return err
+		}
+		if going[p.InstanceID] {
+			if err := d.Engines.Forsake(ctx, bound[id], log); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := d.Engines.Unbind(ctx, bound[id]); err != nil {
+			return fmt.Errorf("%s stays, its login cannot be removed: %w", t.Slug, err)
+		}
+	}
+	return nil
 }
 
 // deleteTiles: consumers first, so an instance goes after its slices.
@@ -659,6 +725,10 @@ func (f *Flow) Remove(ctx context.Context, e store.Environment, ts []store.Tile,
 	slices.SortStableFunc(order, func(a, b store.Tile) int {
 		return removeRank(a) - removeRank(b)
 	})
+	going, err := f.goingInstances(ctx, ts)
+	if err != nil {
+		return removed, err
+	}
 	for _, t := range order {
 		net := ""
 		if t.Kind == tile.Operated {
@@ -682,6 +752,13 @@ func (f *Flow) Remove(ctx context.Context, e store.Environment, ts []store.Tile,
 				}
 				net = operated.Network(m.ID)
 			case !errors.Is(err, errs.ErrNotFound):
+				return removed, err
+			}
+		}
+		// An app whose login on an imported engine cannot be removed stays: its
+		// row would go by cascade and leave a live login behind.
+		if t.Kind != tile.Slice && t.Kind != tile.Operated && d.Engines != nil {
+			if err := f.unbindGuarded(ctx, t, going, log); err != nil {
 				return removed, err
 			}
 		}
@@ -713,7 +790,11 @@ func (f *Flow) Remove(ctx context.Context, e store.Environment, ts []store.Tile,
 						return removed, fmt.Errorf("backup before dropping %s: %w", p.DBName, err)
 					}
 				}
-				if err := d.Engines.Drop(ctx, p, drop, log); err != nil {
+				dropSlice := d.Engines.Drop
+				if going[p.InstanceID] {
+					dropSlice = d.Engines.Abandon
+				}
+				if err := dropSlice(ctx, p, drop, log); err != nil {
 					return removed, err
 				}
 			}

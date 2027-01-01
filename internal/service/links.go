@@ -177,8 +177,8 @@ func (o *Orchestrator) linkOf(ctx context.Context, b store.Binding) (link, bool)
 	if err != nil {
 		return l, false
 	}
-	eng, ok := mflow.Engines[m.Engine]
-	if !ok {
+	eng, err := mflow.EngineOf(m)
+	if err != nil {
 		return l, false
 	}
 	it, err := o.store.Tiles.Get(ctx, m.TileID)
@@ -202,6 +202,7 @@ func (o *Orchestrator) linkOf(ctx context.Context, b store.Binding) (link, bool)
 	if l.consNode, err = o.envNode(ctx, ce.ID); err != nil || l.consNode == l.instNode {
 		return l, false
 	}
+	var ok bool
 	if l.vip, ok = o.tileVIP(ctx, l.instNode, it.ID); !ok {
 		return l, false
 	}

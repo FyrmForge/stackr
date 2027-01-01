@@ -640,6 +640,22 @@ func (l *Leaf) SetExtensions(ctx context.Context, m store.OperatedInstance, prel
 	return m, l.instances.SetExt(ctx, m.ID, preload, exts)
 }
 
+// SetReplayed records the container start the logins were replayed for.
+func (l *Leaf) SetReplayed(ctx context.Context, instanceID, start string) error {
+	return l.instances.SetReplayed(ctx, instanceID, start)
+}
+
+// SetActionExec records the exec of an action whose outcome is not known yet,
+// "" once it is.
+func (l *Leaf) SetActionExec(ctx context.Context, instanceID, execID string) error {
+	return l.instances.SetActionExec(ctx, instanceID, execID)
+}
+
+// SetRestoreOwed records that the restored action is still to run.
+func (l *Leaf) SetRestoreOwed(ctx context.Context, instanceID string, owed int) error {
+	return l.instances.SetRestoreOwed(ctx, instanceID, owed)
+}
+
 // AllocateSlot gives db name dbName a slot of the instance: the lowest free
 // one of first .. first+max-1. A name that holds a slot already gets that
 // row back. A full range is a Conflict.
