@@ -393,3 +393,143 @@ func TestImportedRestoreStartsAtBoot(t *testing.T) {
 		t.Errorf("actions %v", after)
 	}
 }
+
+// The panel dies in the middle of an archive: boot starts the engine again,
+// without "restored", unless a person stopped it since.
+func TestImportedBackupCrashStartsAtBoot(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	owed := func() int {
+		m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+		r.must(err)
+		return m.RestoreOwed
+	}
+	set := func(n int) { r.must(r.env.Store.OperatedInstances.SetRestoreOwed(ctx, r.m.ID, n)) }
+	during := -1
+	r.env.Docker.OnTar = func(string) { during = owed() }
+	queued := func() int {
+		js, err := r.o.TileJobs(ctx, []string{r.inst.ID}, 100)
+		r.must(err)
+		return len(js)
+	}
+
+	// running: marked while stopped, cleared once started
+	r.backup()
+	if during != store.BackupOwedStart || owed() != store.RestoreNone {
+		t.Fatalf("during %d after %d", during, owed())
+	}
+	// what a panel that died there leaves: the mark and a stopped container
+	cs := r.env.Docker
+	r.must(cs.Stop(ctx, r.container))
+	r.kv.Restart()
+	set(during)
+	calls, n := len(r.kv.Actions()), queued()
+	r.o.StartOwedRestores(ctx)
+	if queued() != n+1 {
+		t.Fatalf("no start queued")
+	}
+	r.eventually("the logins did not come back", func() bool { return len(r.kv.Users()) == 1 })
+	if slices.Contains(r.kv.Actions()[calls:], "restored") || owed() != store.RestoreNone {
+		t.Errorf("actions %v owed %d", r.kv.Actions()[calls:], owed())
+	}
+
+	// a half written volume stays stopped
+	now := time.Now()
+	half := uuid.NewString()
+	r.must(r.env.Store.Jobs.Create(ctx, store.Job{
+		ID: half, Kind: "restore", State: "failed", LockSet: store.StringList{"volume:" + r.vol.ID},
+		Payload: `{"half_written":true}`, CreatedAt: now, FinishedAt: &now,
+	}))
+	set(store.BackupOwedStart)
+	n = queued()
+	r.o.StartOwedRestores(ctx)
+	if queued() != n {
+		t.Error("started a half written one")
+	}
+	r.must(r.env.Store.Jobs.Delete(ctx, half))
+
+	// a person's stop forgets the mark, and keeps an owed restored
+	for was, want := range map[int]int{store.BackupOwedStart: store.RestoreNone, store.RestoreOwedStart: store.RestoreOwed} {
+		set(was)
+		j, err := r.o.StopTile(ctx, r.inst.ID)
+		r.must(err)
+		deployed(t, r.o, j)
+		if owed() != want {
+			t.Errorf("after a stop of %d: %d, want %d", was, owed(), want)
+		}
+	}
+}
+
+// A stopped instance is backed up without a mark, and a stronger intent stays.
+func TestImportedBackupMarkKeepsTheStronger(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+	r.must(err)
+	it, err := r.env.Store.Tiles.Get(ctx, m.TileID)
+	r.must(err)
+	for was, want := range map[int][2]int{ // during, after
+		store.RestoreNone:      {store.BackupOwedStart, store.RestoreNone},
+		store.RestoreOwed:      {store.RestoreOwedStart, store.RestoreOwed},
+		store.RestoreOwedStart: {store.RestoreOwedStart, store.RestoreOwedStart},
+		store.BackupOwedStart:  {store.BackupOwedStart, store.RestoreNone},
+	} {
+		owed := func() int {
+			m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+			r.must(err)
+			return m.RestoreOwed
+		}
+		r.must(r.env.Store.OperatedInstances.SetRestoreOwed(ctx, r.m.ID, was))
+		started, err := r.o.MarkStopping(ctx, r.m.ID, it)
+		r.must(err)
+		during := owed()
+		started()
+		if during != want[0] || owed() != want[1] {
+			t.Errorf("from %d: during %d after %d, want %v", was, during, owed(), want)
+		}
+	}
+
+	r.must(r.env.Store.OperatedInstances.SetRestoreOwed(ctx, r.m.ID, store.RestoreNone))
+	r.must(r.env.Docker.Stop(ctx, r.container))
+	r.env.Docker.Locked(func() {
+		for i := range r.env.Docker.Containers {
+			r.env.Docker.Containers[i].State = "exited"
+		}
+	})
+	during := -1
+	r.env.Docker.OnTar = func(string) {
+		m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+		r.must(err)
+		during = m.RestoreOwed
+	}
+	r.backup()
+	if during != store.RestoreNone {
+		t.Errorf("a stopped instance was marked %d", during)
+	}
+}
+
+// A normal shutdown or upgrade cancels the backup job; the engine is started
+// again before the panel exits.
+func TestImportedBackupShutdownStartsTheEngine(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	starts := r.count("Start")
+	closed := make(chan error, 1)
+	r.env.Docker.OnTar = func(string) {
+		go func() { closed <- r.o.Close() }()
+		time.Sleep(200 * time.Millisecond) // Close shows nothing to wait on
+	}
+	_, err := r.o.BackupNow(ctx, r.vol.ID, "", "", "")
+	r.must(err)
+	select {
+	case err := <-closed:
+		r.must(err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("close did not end")
+	}
+	m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+	r.must(err)
+	if r.count("Start") != starts+1 || m.RestoreOwed != store.RestoreNone {
+		t.Errorf("starts %d owed %d", r.count("Start")-starts, m.RestoreOwed)
+	}
+}

@@ -227,13 +227,14 @@ func (f *Flow) outsideReconcile(ctx context.Context, it store.Tile, m store.Oper
 	if m, err = f.Instances.Get(ctx, m.ID); err != nil {
 		return err
 	}
-	stale := now != m.ReplayedStart || m.RestoreOwed != store.RestoreNone
+	restored := m.RestoreOwed == store.RestoreOwed || m.RestoreOwed == store.RestoreOwedStart
+	stale := now != m.ReplayedStart || restored
 	if stale {
 		if err := o.Ready(ctx, Instance{}, f.outsideTools(it, m, o, once)); err != nil {
 			return err
 		}
 	}
-	if m.RestoreOwed != store.RestoreNone { // before any login, and before anything is dropped
+	if restored { // before any login, and before anything is dropped
 		if _, ok := o.r.File.Actions["restored"]; ok {
 			if err := f.outsideTools(it, m, o, once).Act(ctx, "restored", nil, ""); err != nil {
 				return err

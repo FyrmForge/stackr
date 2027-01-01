@@ -330,14 +330,21 @@ func (l *Leaf) Names(ctx context.Context, instanceID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	kept, err := l.KeptNames(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
+	return append(names, kept...), nil
+}
+
+// KeptNames are the names whose data is kept.
+func (l *Leaf) KeptNames(ctx context.Context, instanceID string) ([]string, error) {
+	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	var names []string
 	for _, k := range ks {
 		names = append(names, k.DBName)
 	}
-	return names, nil
+	return names, err
 }
 
 // LiveNames are the database, bucket and user names the slices and bindings

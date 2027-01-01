@@ -99,6 +99,8 @@ const (
 	RestoreNone = iota
 	RestoreOwed
 	RestoreOwedStart
+	// BackupOwedStart: a backup stopped it. Boot starts it; no restored runs.
+	BackupOwedStart
 )
 
 var operatedInstancesT = newTable("operated_instances", func(m *OperatedInstance) []*string {

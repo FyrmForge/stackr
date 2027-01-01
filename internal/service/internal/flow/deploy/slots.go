@@ -64,7 +64,7 @@ func (f *Flow) SlotRoom(ctx context.Context, m store.OperatedInstance, name stri
 		if err != nil {
 			return err
 		}
-		all, err := f.Operated.Names(ctx, m.ID) // the live ones, then the kept
+		keptNames, err := f.Operated.KeptNames(ctx, m.ID)
 		if err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func (f *Flow) SlotRoom(ctx context.Context, m store.OperatedInstance, name stri
 				continue
 			}
 			held++
-			if slices.Contains(all[len(live):], s.DBName) && !slices.Contains(live, s.DBName) {
+			if slices.Contains(keptNames, s.DBName) && !slices.Contains(live, s.DBName) {
 				kept++
 			}
 		}

@@ -61,9 +61,60 @@ func SliceDropBackup(slice, instance string) (first bool, confirm string) {
 		"which stops it briefly for every app on it.", slice, instance)
 }
 
+// markStopping saves, before a backup stops instance tile it, that boot must
+// start it should the panel die in the middle; started puts the row back once
+// it runs again. One that is not running is not marked: a start is not owed.
+// The caller holds the instance lock.
+func (o *Orchestrator) markStopping(ctx context.Context, instanceID string, it store.Tile) (func(), error) {
+	nothing := func() {}
+	up, err := o.tiles.AnyRunning(ctx, []Tile{it})
+	if err != nil || !up {
+		return nothing, err
+	}
+	m, err := o.operated.Get(ctx, instanceID)
+	if err != nil {
+		return nothing, err
+	}
+	mark, back := store.BackupOwedStart, store.RestoreNone
+	switch m.RestoreOwed {
+	case store.RestoreOwed: // restored still has to run, after the start
+		mark, back = store.RestoreOwedStart, store.RestoreOwed
+	case store.RestoreOwedStart: // the stronger one stays
+		return nothing, nil
+	}
+	if err := o.operated.SetRestoreOwed(ctx, instanceID, mark); err != nil {
+		return nothing, err
+	}
+	return func() {
+		// kept after a failed write: boot then starts what already runs
+		if err := o.operated.SetRestoreOwed(context.WithoutCancel(ctx), instanceID, back); err != nil {
+			slog.Warn("backup: could not clear the start mark", "tile", it.ID, "err", err)
+		}
+	}, nil
+}
+
+// stoppedByHand forgets that boot would start tile tileID: a person stopped
+// it. A restored action that is still owed stays owed.
+func (o *Orchestrator) stoppedByHand(ctx context.Context, tileID string) error {
+	m, err := o.operated.GetByTile(ctx, tileID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch m.RestoreOwed {
+	case store.BackupOwedStart:
+		return o.operated.SetRestoreOwed(ctx, m.ID, store.RestoreNone)
+	case store.RestoreOwedStart:
+		return o.operated.SetRestoreOwed(ctx, m.ID, store.RestoreOwed)
+	}
+	return nil
+}
+
 // startOwedRestores runs once at boot: an instance that ran when a restore
-// wrote its data, and was never started again, is started. One with a half
-// written volume stays stopped.
+// wrote its data or a backup stopped it, and was never started again, is
+// started. One with a half written volume stays stopped.
 func (o *Orchestrator) startOwedRestores(ctx context.Context) {
 	vs, err := o.store.Volumes.ListLive(ctx)
 	if err != nil {
@@ -73,7 +124,7 @@ func (o *Orchestrator) startOwedRestores(ctx context.Context) {
 	owed, half := map[string]store.OperatedInstance{}, map[string]bool{}
 	for _, v := range vs {
 		m, imported, err := o.imported(ctx, v)
-		if err != nil || !imported || m.RestoreOwed != store.RestoreOwedStart {
+		if err != nil || !imported || m.RestoreOwed != store.RestoreOwedStart && m.RestoreOwed != store.BackupOwedStart {
 			continue
 		}
 		owed[m.ID] = m
@@ -85,9 +136,13 @@ func (o *Orchestrator) startOwedRestores(ctx context.Context) {
 		if half[id] {
 			continue
 		}
+		left := store.RestoreNone
+		if m.RestoreOwed == store.RestoreOwedStart {
+			left = store.RestoreOwed
+		}
 		_, err := o.StartTile(ctx, m.TileID)
 		if err == nil {
-			err = o.operated.SetRestoreOwed(ctx, id, store.RestoreOwed)
+			err = o.operated.SetRestoreOwed(ctx, id, left)
 		}
 		if err != nil {
 			slog.Warn("restore: could not start the instance again", "tile", m.TileID, "err", err)

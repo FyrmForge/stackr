@@ -94,6 +94,9 @@ type Subject struct {
 	// reads which slice holds each slot, to save on the run. nil = neither.
 	Lock    sync.Locker
 	SlotMap func(context.Context) (string, error)
+	// Stopping saves, before a stop mode backup stops the holders, that they
+	// are to be started again; started clears it once they run. nil = none.
+	Stopping func(context.Context) (started func(), err error)
 }
 
 // Image is the image a base backup saves beside the base, so a restore needs
@@ -515,6 +518,14 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 		logf(log, "copying %s live (a torn copy is possible)\n", s.Volume.Slug)
 	case sp.Mode == bk.Stop:
 		logf(log, "stopping holders of %s\n", s.Volume.Slug)
+		started := func() {}
+		if s.Stopping != nil {
+			var err error
+			if started, err = s.Stopping(ctx); err != nil {
+				return err
+			}
+		}
+		// a failed or cut off stop keeps the mark: it may have gone through
 		resume, err := f.Tiles.QuiesceChecked(ctx, s.Holders)
 		if err != nil {
 			return err
@@ -522,7 +533,9 @@ func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.
 		defer func() {
 			if rerr := resume(); rerr != nil { // the app is down: the job must say so
 				*stuck = rerr
+				return
 			}
+			started()
 		}()
 	default:
 		logf(log, "pausing holders of %s\n", s.Volume.Slug)

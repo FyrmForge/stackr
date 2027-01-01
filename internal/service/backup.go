@@ -949,6 +949,7 @@ func (o *Orchestrator) subject(ctx context.Context, v store.Volume, method strin
 		} else if imported {
 			s.StopOnly, s.Lock = true, o.engines.Lock(m.ID)
 			s.SlotMap = func(ctx context.Context) (string, error) { return o.takeSlotMap(ctx, m) }
+			s.Stopping = func(ctx context.Context) (func(), error) { return o.markStopping(ctx, m.ID, it) }
 			return s, nil
 		}
 		if method == backup.KindVolume {

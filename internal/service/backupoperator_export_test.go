@@ -5,6 +5,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // RunSchedule fires a schedule as the cron would.
@@ -27,3 +29,8 @@ func (o *Orchestrator) InstanceLock(id string) sync.Locker { return o.engines.Lo
 
 // StartOwedRestores is the boot step.
 func (o *Orchestrator) StartOwedRestores(ctx context.Context) { o.startOwedRestores(ctx) }
+
+// MarkStopping is what a backup saves before it stops an instance.
+func (o *Orchestrator) MarkStopping(ctx context.Context, instanceID string, it store.Tile) (func(), error) {
+	return o.markStopping(ctx, instanceID, it)
+}
