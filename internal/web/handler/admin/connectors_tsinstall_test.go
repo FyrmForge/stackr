@@ -20,7 +20,7 @@ const tsRef = "ghcr.io/fyrmforge/stackr-tailscale:1"
 
 func bundledTSManifest(t *testing.T) []byte {
 	t.Helper()
-	mf, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	mf, err := os.ReadFile("../../../service/internal/extmanifest/testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

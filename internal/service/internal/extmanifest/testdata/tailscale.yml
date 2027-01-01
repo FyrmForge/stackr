@@ -1,8 +1,9 @@
+# A copy of FyrmForge/stackr-connectors connectors/tailscale/manifest.yml, the real one.
 contract: 2
 name: tailscale
 label: Tailscale
 hint: Serves private sites over your tailnet or Headscale.
-version: 1.0.0
+version: 1.0.0-dev
 setup:
   - title: Connect
     hint: Join your tailnet or your Headscale.

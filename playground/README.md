@@ -313,8 +313,11 @@ through the Cloudflare connector, see above). Use `app.tsdemo.test` style names.
     playground/vm.sh connector-tailscale    # build the dev connector, push it to the VM registry
     playground/vm.sh nodes ts-client        # tailscale in ext, logged into Headscale: the "laptop"
 
-`connector-tailscale` builds `cmd/stackr-tailscale` with the fake API, the Headscale control URL
-and the Pebble API CA baked in, and prints the digest-pinned ref (kept in
+The connector's source is not in this repo. `connector-tailscale` builds
+`connectors/tailscale` from the FyrmForge/stackr-connectors checkout next to this one
+(`../stackr-connectors`, or the folder named by `STACKR_CONNECTORS`). It stops with a message if
+that folder is missing. The build bakes in the fake API, the Headscale control URL
+and the Pebble API CA, and prints the digest-pinned ref (kept in
 `/var/lib/playground/tailscale-image.ref`). Install it with that ref, not the word `tailscale`
 (or put it in `dev.env` as `TAILSCALE_IMAGE=<ref>`, then Install Tailscale is offered in the panel):
 

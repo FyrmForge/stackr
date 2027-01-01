@@ -826,7 +826,7 @@ func TestXInstallTailscaleLifecycleRemovalWarnsOfPanelLoss(t *testing.T) {
 		Label: "Tailscale", Perms: []string{"lifecycle.remove.storage", "lifecycle.remove.public_internet", "lifecycle.remove.account_settings"},
 	})
 	ctx := t.Context()
-	raw, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	raw, err := os.ReadFile("../../../service/internal/extmanifest/testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

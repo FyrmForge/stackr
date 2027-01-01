@@ -14,7 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-// The hash must equal the connector's RecordsHash (cmd/stackr-tailscale):
+// The hash must equal the connector's RecordsHash (connectors/tailscale in FyrmForge/stackr-connectors):
 // sha256 of the sorted lines "<host> A <ip>\n".
 func TestRecordsTextPinsHash(t *testing.T) {
 	t.Parallel()

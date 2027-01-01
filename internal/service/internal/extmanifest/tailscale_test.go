@@ -10,7 +10,7 @@ import (
 // The Tailscale connector's own manifest passes the checks, and its setup
 // step says what to show while it joins.
 func TestTailscaleManifestParses(t *testing.T) {
-	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	b, err := os.ReadFile("testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestTailscaleManifestParses(t *testing.T) {
 }
 
 func TestBusyNoteIsChecked(t *testing.T) {
-	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	b, err := os.ReadFile("testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestBusyNoteIsChecked(t *testing.T) {
 
 // A credential pasted into any other text box is refused as a secret, so the form never echoes it back.
 func TestTailscaleTextBoxesRefuseAKey(t *testing.T) {
-	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	b, err := os.ReadFile("testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

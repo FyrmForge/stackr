@@ -1,4 +1,4 @@
-.PHONY: admin build installcli installer release release-images release-installer release-tailscale test test-integration lint templint db-sh clean install generate check-node-modules css-build
+.PHONY: admin build catalog installcli installer release release-images release-installer test test-integration lint templint db-sh clean install generate check-node-modules css-build
 
 # Force bash so the ENV_LOAD eval below works cross-shell (sh on Debian/Ubuntu
 # is dash, which doesn't grok `eval "$(...)"` quoting consistently).
@@ -62,28 +62,38 @@ installcli:
 installer:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/stackr-install ./cmd/stackr-install
 
-## release: panel, observer and Tailscale images + stackr-install for linux/amd64
+## release: panel and observer images + stackr-install for linux/amd64
 ## A rig build (-dev.N) has no registry digest, so its installer pulls by tag.
-## The release workflow pushes the connector first, embeds its digest in the
-## panel, then pushes the panel and embeds its digest in the installer.
 ## Rig test builds are vX.Y.Z-dev.N after the latest tag (v0.6.0-dev.1): never
 ## a git tag, and a -dev build is never offered a self-upgrade.
 ## The image is tagged without the v (ghcr.io/fyrmforge/stackr:0.1.0), as
 ## the installer and the self-upgrade look it up.
-release: release-tailscale release-images release-installer
+release: release-images release-installer
 
-## release-tailscale: the Tailscale connector image of RELEASE. The release
-## workflow pushes it first and passes its digest to release-images.
-release-tailscale:
-	@[[ "$(RELEASE)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$$ ]] || { echo "usage: make release-tailscale RELEASE=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }
-	docker build --platform linux/amd64 -f cmd/stackr-tailscale/Dockerfile --build-arg MANIFEST="$$(sed "s/^version: .*/version: $(RELEASE:v%=%)/" cmd/stackr-tailscale/manifest.yml)" -t ghcr.io/fyrmforge/stackr-tailscale:$(RELEASE:v%=%) cmd/stackr-tailscale
+## catalog: fetch the built-in connector list from installspec.CatalogURL, check
+## it with stackr's own reader, and only then replace the committed copy.
+## CATALOG_UNREACHABLE=warn keeps the committed copy when the fetch fails.
+CATALOG_URL = $(shell sed -n 's/^const CatalogURL = "\(.*\)"$$/\1/p' internal/installspec/catalog.go)
+CATALOG_UNREACHABLE = fail
+catalog:
+	@[[ -n "$(CATALOG_URL)" ]] || { echo "catalog: no CatalogURL in internal/installspec/catalog.go" >&2; exit 1; }
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+	if ! curl -fsSL --max-time 30 -o "$$tmp" "$(CATALOG_URL)"; then \
+		[ "$(CATALOG_UNREACHABLE)" = warn ] || { echo "catalog: could not fetch $(CATALOG_URL)" >&2; exit 1; }; \
+		echo "warning: catalog: could not fetch $(CATALOG_URL); keeping the committed default.yml" >&2; \
+		exit 0; \
+	fi; \
+	STACKR_CATALOG_FILE="$$(realpath "$$tmp")" STACKR_RELEASE="$(RELEASE)" go test -count=1 -run '^TestCatalogFile$$' ./internal/service/internal/catalog/ || { echo "catalog: $(CATALOG_URL) is not a valid catalog; default.yml is unchanged" >&2; exit 1; }; \
+	cp "$$tmp" internal/service/internal/catalog/default.yml && echo "catalog: default.yml updated from $(CATALOG_URL)"
 
-## release-images embeds the pushed connector's TAILSCALE_DIGEST (optional on a rig build).
+## release-images: the panel and observer images of RELEASE. The built-in
+## connector list is fetched first: a release stops here if it cannot be read,
+## a -dev build only warns about a failed fetch.
 release-images:
 	@[[ "$(RELEASE)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$$ ]] || { echo "usage: make release RELEASE=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }
-	@[[ "$(RELEASE)" == *-dev.* || "$(TAILSCALE_DIGEST)" =~ ^sha256:[0-9a-f]{64}$$ ]] || { echo "a release panel needs TAILSCALE_DIGEST=sha256:<64 hex>, the pushed connector image's digest" >&2; exit 1; }
+	$(MAKE) catalog CATALOG_UNREACHABLE=$(if $(findstring -dev.,$(RELEASE)),warn,fail)
 	$(MAKE) build
-	docker build --platform linux/amd64 --build-arg VERSION=$(RELEASE) --build-arg TAILSCALE_DIGEST=$(TAILSCALE_DIGEST) -f cmd/stackrd/Dockerfile -t ghcr.io/fyrmforge/stackr:$(RELEASE:v%=%) .
+	docker build --platform linux/amd64 --build-arg VERSION=$(RELEASE) -f cmd/stackrd/Dockerfile -t ghcr.io/fyrmforge/stackr:$(RELEASE:v%=%) .
 	docker build --platform linux/amd64 -f cmd/stackr-observe/Dockerfile -t ghcr.io/fyrmforge/stackr-observe:$(RELEASE:v%=%) .
 
 ## release-installer: the installer of RELEASE. A release (no -dev) needs

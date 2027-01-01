@@ -16,7 +16,7 @@ import (
 
 func tailscaleLifecycleManifest(t *testing.T, w *connWorld) *extmanifest.Manifest {
 	t.Helper()
-	raw, err := os.ReadFile("../../cmd/stackr-tailscale/manifest.yml")
+	raw, err := os.ReadFile("internal/extmanifest/testdata/tailscale.yml")
 	must(t, err)
 	m, err := extmanifest.ParseWithLifecycle(raw, w.orch.builtinKind)
 	must(t, err)
