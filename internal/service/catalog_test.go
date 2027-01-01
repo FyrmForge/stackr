@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/catalog"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	lregistry "github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -20,8 +21,13 @@ import (
 const (
 	builtinURL = "https://lists.example/builtin.yml"
 	acmeURL    = "https://lists.example/acme.yml"
-	stampedTS  = "ghcr.io/fyrmforge/stackr-tailscale:0.8.74@sha256:e2f5352a521e11416a76b70593657ccf94dad36fe58a8872b78ebc28aaca150b"
 )
+
+// stampedTS is the newest Tailscale image in the built-in list.
+var stampedTS = func() string {
+	v, _, _ := catalog.Default().Entries[0].Best("0.8.74", 2)
+	return v.Image
+}()
 
 // webLists is the outside world of the lists: the bodies served by address
 // and how often each was asked for. An address it does not hold answers 500.
@@ -484,9 +490,10 @@ func TestCatalogTailscaleStampedImage(t *testing.T) {
 	w := newConnWorld(t, web.option("0.8.74"), withSetup(func(o *Orchestrator) { o.cfg.CatalogURL = builtinURL }))
 	w.orch.WaitMail() // the boot read is over
 	x := xsetup(t, w)
-	_, digest, _ := strings.Cut(stampedTS, "@")
-	manifest := strings.Replace(string(ingressOnlyManifest("tailscale", "tailscale", true)), "version: 1.0.0", "version: 0.8.74", 1)
-	x.release("ghcr.io/fyrmforge/stackr-tailscale:0.8.74", digest, []byte(manifest))
+	ref, digest, _ := strings.Cut(stampedTS, "@")
+	version := ref[strings.LastIndex(ref, ":")+1:]
+	manifest := strings.Replace(string(ingressOnlyManifest("tailscale", "tailscale", true)), "version: 1.0.0", "version: "+version, 1)
+	x.release(ref, digest, []byte(manifest))
 
 	id, fresh, err := w.orch.InstallTailscale(ctx, adminP())
 	if err != nil || !fresh {
@@ -503,8 +510,8 @@ func TestCatalogTailscaleStampedImage(t *testing.T) {
 	if up, err := w.orch.TailscaleUpdate(ctx); err != nil || up {
 		t.Fatalf("same version: %v %v", up, err)
 	}
-	next := "ghcr.io/fyrmforge/stackr-tailscale:0.8.75@" + dg("b")
-	web.set(builtinURL, listFile("FyrmForge", listEntry("tailscale", "Tailscale", listVersion("0.8.75", next, ""))))
+	next := "ghcr.io/fyrmforge/stackr-tailscale:99.0.0@" + dg("b")
+	web.set(builtinURL, listFile("FyrmForge", listEntry("tailscale", "Tailscale", listVersion("99.0.0", next, ""))))
 	_, err = w.orch.RefreshCatalogList(ctx, adminP(), "default")
 	must(t, err)
 	if up, err := w.orch.TailscaleUpdate(ctx); err != nil || !up {

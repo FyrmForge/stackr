@@ -249,9 +249,9 @@ func TestAdminTailscalePickRequiresLifecycleApproval(t *testing.T) {
 // as a connected one does. No dev override: the built-in list's pinned image is
 // installed, and an added list offers a newer one.
 func TestAdminTailscaleSetupRowOffersUpdate(t *testing.T) {
-	const ref = "ghcr.io/fyrmforge/stackr-tailscale:0.8.74"
 	s := webtest.New(t)
-	s.Connectors(t).Release(ref, "sha256:e2f5352a521e11416a76b70593657ccf94dad36fe58a8872b78ebc28aaca150b", legacyTSManifest(t))
+	ref, digest, _ := strings.Cut(s.Orch.TailscaleInstallRef(), "@")
+	s.Connectors(t).Release(ref, digest, legacyTSManifest(t))
 	root := s.Session(t, s.User(t, "root@x.test", true))
 	do := func(method, path string, form url.Values) string {
 		rec := s.As(t, root, method, path, form)
