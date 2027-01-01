@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -273,6 +274,30 @@ func (s *session) do(cmd string) (replies []string, alive bool) {
 	}
 }
 
+// send writes one line without waiting for a reply, for SUBSCRIBE.
+func (s *session) send(cmd string) {
+	fmt.Fprintf(s.in, "%s\n", cmd)
+}
+
+// waitLine reads until a line equals want, or d passes.
+func (s *session) waitLine(want string, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		select {
+		case l, ok := <-s.lines:
+			if !ok {
+				return false
+			}
+			if l == want {
+				return true
+			}
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
 func hasLine(lines []string, sub string) bool {
 	for _, l := range lines {
 		if strings.Contains(l, sub) {
@@ -333,7 +358,7 @@ func TestValkeyDocker(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			e.expect("ensure", e.act("slice_ensure", slotVars("1", "sliceA")), 0)
 			e.expect("grant", e.act("grant_ensure", grantVars("1", "sliceA", "app1", "write", pwA)), 0)
-			e.expect("observe", e.act("observe", slotVars("1", "sliceA")), 0)
+			e.expect("observe", e.act("observe", nil), 0)
 			e.expect("grant drop", e.act("grant_drop", grantVars("1", "sliceA", "app1", "", "")), 0)
 			e.expect("slice drop", e.act("slice_drop", slotVars("1", "sliceA")), 0)
 		}
@@ -360,10 +385,21 @@ func TestValkeyDocker(t *testing.T) {
 		e.expect("drop slot 2", e.act("slice_drop", slotVars("2", "sliceA")), 0)
 
 		// observe prints the three numbers
-		o := e.act("observe", slotVars("4", "sliceA"))
+		o := e.act("observe", nil)
 		e.expect("observe", o, 0)
-		if !hasLine(strings.Split(o.out, "\n"), "keys=0") {
-			t.Errorf("observe output %q", o.out)
+		lines := strings.Split(strings.TrimSpace(o.out), "\n")
+		if len(lines) > 20 {
+			t.Errorf("observe prints %d lines", len(lines))
+		}
+		for _, l := range lines {
+			if !regexp.MustCompile(`^[a-z][a-z0-9_]*=[0-9]+$`).MatchString(l) {
+				t.Errorf("observe line %q is not NAME=number", l)
+			}
+		}
+		for _, want := range []string{"used_memory=", "connected_clients=", "keys=", "evicted_keys=", "rdb_last_save_ok="} {
+			if !hasLine(lines, want) {
+				t.Errorf("observe lacks %s", want)
+			}
 		}
 	})
 
@@ -434,41 +470,191 @@ func TestValkeyDocker(t *testing.T) {
 	t.Run("forbidden", func(t *testing.T) {
 		t.Parallel()
 		e := newEngine(t, f)
-		const pw = "appW-secret-pass"
+		const pw, rpw = "appW-secret-pass", "appR-secret-pass"
 		e.expect("ensure", e.act("slice_ensure", slotVars("1", "sliceA")), 0)
 		e.expect("grant", e.act("grant_ensure", grantVars("1", "sliceA", "appw", "write", pw)), 0)
+		e.expect("grant read", e.act("grant_ensure", grantVars("1", "sliceA", "appr", "read", rpw)), 0)
 		e.admin(1, "SET", "k", "v")
-		denied := [][]string{
-			{"FLUSHALL"}, {"FLUSHDB"}, {"SWAPDB", "0", "1"}, {"MOVE", "k", "0"},
-			{"COPY", "k", "k2", "DB", "2"}, {"KEYS", "*"}, {"CONFIG", "GET", "maxmemory"},
-			{"CONFIG", "SET", "maxmemory", "1"}, {"ACL", "LIST"}, {"ACL", "SETUSER", "x"},
-			{"CLIENT", "KILL", "ID", "1"}, {"CLIENT", "LIST"}, {"DEBUG", "SLEEP", "0"},
-			{"MONITOR"}, {"EVAL", "return 1", "0"}, {"EVALSHA", "x", "0"}, {"FUNCTION", "LIST"},
-			{"SCRIPT", "FLUSH"}, {"PUBLISH", "c", "m"}, {"SUBSCRIBE", "c"}, {"PSUBSCRIBE", "*"},
-			{"SELECT", "0"}, {"SELECT", "2"}, {"BGSAVE"}, {"BGREWRITEAOF"}, {"SLAVEOF", "NO", "ONE"},
-			{"REPLICAOF", "NO", "ONE"}, {"SAVE"}, {"SHUTDOWN", "NOSAVE"},
+		// blocked for both logins, whatever the database
+		blocked := [][]string{
+			{"FLUSHALL"}, {"FLUSHDB"}, {"CONFIG", "GET", "maxmemory"}, {"CONFIG", "SET", "maxmemory", "1"},
+			{"ACL", "LIST"}, {"ACL", "SETUSER", "x"}, {"DEBUG", "SLEEP", "0"}, {"MODULE", "LIST"},
+			{"SAVE"}, {"BGSAVE"}, {"BGREWRITEAOF"}, {"MIGRATE", "h", "1", "k", "0", "1"},
+			{"SWAPDB", "0", "1"}, {"MOVE", "k", "0"}, {"CLUSTER", "INFO"}, {"MONITOR"},
+			{"CLIENT", "KILL", "ID", "1"}, {"CLIENT", "LIST"}, {"CLIENT", "PAUSE", "1"},
+			{"FUNCTION", "LOAD", "#!lua name=x\nredis.register_function('x', function() return 1 end)"},
+			{"FUNCTION", "DELETE", "x"}, {"FUNCTION", "FLUSH"}, {"FUNCTION", "RESTORE", "x"},
+			{"FUNCTION", "KILL"}, {"RESTORE", "x", "0", "x"}, {"RESTORE-ASKING", "x", "0", "x"},
+			{"SCRIPT", "FLUSH"}, {"SCRIPT", "KILL"}, {"LATENCY", "LATEST"}, {"SLOWLOG", "GET"},
+			{"SYNC"}, {"PSYNC", "?", "-1"}, {"REPLCONF", "listening-port", "1"},
+			{"REPLICAOF", "NO", "ONE"}, {"SLAVEOF", "NO", "ONE"}, {"FAILOVER"}, {"SHUTDOWN", "NOSAVE"},
+			{"SELECT", "2"}, {"COPY", "k", "k2", "DB", "2"},
 		}
-		var wg sync.WaitGroup
-		for _, c := range denied {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				out, err := e.cli("appw", pw, 1, c...)
-				if err == nil || !(strings.Contains(out, "NOPERM") || strings.Contains(out, "DEBUG command not allowed")) {
-					t.Errorf("%v was not refused: %q", c, out)
-				}
-			}()
+		for _, login := range []struct{ user, pw string }{{"appw", pw}, {"appr", rpw}} {
+			var wg sync.WaitGroup
+			for _, c := range blocked {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					out, err := e.cli(login.user, login.pw, 1, c...)
+					if err == nil || !refused(out) {
+						t.Errorf("%s: %v was not refused: %q", login.user, c[0], out)
+					}
+				}()
+			}
+			wg.Wait()
 		}
-		wg.Wait()
-		// what a client needs is allowed
-		for _, c := range [][]string{{"PING"}, {"CLIENT", "SETNAME", "app"}, {"CLIENT", "SETINFO", "lib-name", "go"}, {"ACL", "WHOAMI"}, {"HELLO", "2"}} {
+		// what an app needs is allowed to the write login
+		for _, c := range [][]string{{"PING"}, {"KEYS", "*"}, {"CLIENT", "SETNAME", "app"}, {"CLIENT", "ID"}, {"CLIENT", "GETNAME"},
+			{"ACL", "WHOAMI"}, {"HELLO", "2"}, {"SCRIPT", "LOAD", "return 1"}, {"EVAL", "return 1", "0"},
+			{"PUBLISH", "c", "m"}, {"PUBSUB", "NUMSUB", "c"}, {"COMMAND", "COUNT"}, {"INFO", "server"}, {"RESET"}} {
 			if out, err := e.cli("appw", pw, 1, c...); err != nil {
-				t.Errorf("%v refused: %q", c, out)
+				t.Errorf("write login refused %v: %q", c, out)
 			}
 		}
-		s := e.open("appw", pw, 1)
-		if r, alive := s.do("MULTI\nSET k2 v\nEXEC\nGET k2"); !alive || !hasLine(r, "v") || hasLine(r, "NOPERM") {
-			t.Errorf("transaction: alive %v %q", alive, r)
+		// SORT and SORT_RO are allowed to the write login
+		e.admin(1, "RPUSH", "srt", "3", "1", "2")
+		if out, err := e.cli("appw", pw, 1, "SORT_RO", "srt"); err != nil || !strings.Contains(out, "1") {
+			t.Errorf("SORT_RO: %v %q", err, out)
+		}
+		// the read login: reads, pub/sub without publish, and only EVAL_RO and FCALL_RO
+		for _, c := range [][]string{{"GET", "k"}, {"KEYS", "*"}, {"SORT_RO", "srt"}, {"INFO", "server"}, {"COMMAND", "COUNT"}, {"PUBSUB", "CHANNELS"}, {"EVAL_RO", "return redis.call('GET', 'k')", "0"}} {
+			if out, err := e.cli("appr", rpw, 1, c...); err != nil {
+				t.Errorf("read login refused %v: %q", c, out)
+			}
+		}
+		for _, c := range [][]string{{"SET", "k", "x"}, {"PUBLISH", "c", "m"}, {"EVAL", "return 1", "0"}, {"EVALSHA", "x", "0"}, {"SCRIPT", "LOAD", "return 1"}, {"FCALL", "x", "0"}, {"SORT", "srt", "STORE", "d"}} {
+			if out, err := e.cli("appr", rpw, 1, c...); err == nil || !strings.Contains(out, "NOPERM") {
+				t.Errorf("read login ran %v: %q", c, out)
+			}
+		}
+	})
+
+	t.Run("wall", func(t *testing.T) {
+		t.Parallel()
+		e := newEngine(t, f)
+		const pwA, pwB, pwR = "appA-secret-pass", "appB-secret-pass", "appR-secret-pass"
+		e.expect("ensure A", e.act("slice_ensure", slotVars("1", "sliceA")), 0)
+		e.expect("ensure B", e.act("slice_ensure", slotVars("2", "sliceB")), 0)
+		e.expect("grant A", e.act("grant_ensure", grantVars("1", "sliceA", "appa", "write", pwA)), 0)
+		e.expect("grant B", e.act("grant_ensure", grantVars("2", "sliceB", "appb", "write", pwB)), 0)
+		e.expect("grant R", e.act("grant_ensure", grantVars("1", "sliceA", "appr", "read", pwR)), 0)
+		e.admin(2, "SET", "secret", "s")
+		e.admin(1, "SET", "k", "v")
+		e.admin(1, "SET", "w_1", "30")
+		e.admin(1, "SET", "w_2", "10")
+		e.admin(1, "SET", "w_3", "20")
+		e.admin(1, "RPUSH", "l", "1", "2", "3")
+		e.admin(1, "SET", "o_1", "one")
+		e.admin(1, "SET", "o_2", "two")
+		e.admin(1, "SET", "o_3", "three")
+
+		// scripts: the same blocked calls, made from Lua
+		for _, c := range []struct{ name, script string }{
+			{"select", "return redis.pcall('SELECT', '2')"},
+			{"copy", "return redis.pcall('COPY', 'k', 'k2', 'DB', '2')"},
+			{"flushall", "return redis.pcall('FLUSHALL')"},
+			{"config", "return redis.pcall('CONFIG', 'GET', 'maxmemory')"},
+		} {
+			out, _ := e.cli("appa", pwA, 1, "EVAL", c.script, "0")
+			if !refused(out) {
+				t.Errorf("script %s not refused: %q", c.name, out)
+			}
+		}
+		// a key in db 2 is not there from db 1
+		if out, err := e.cli("appa", pwA, 1, "EVAL", "return redis.pcall('GET', 'secret')", "0"); err != nil || strings.TrimSpace(out) != "" {
+			t.Errorf("script read other db: %v %q", err, out)
+		}
+		// MULTI with the same calls
+		multi := exec.Command("docker", "exec", "-i", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--user", "appa", "-n", "1")
+		multi.Env = append(os.Environ(), "VALKEYCLI_AUTH="+pwA)
+		multi.Stdin = strings.NewReader("MULTI\nSELECT 2\nCOPY k k2 DB 2\nFLUSHALL\nCONFIG GET maxmemory\nEXEC\n")
+		mo, _ := multi.CombinedOutput()
+		if !refused(string(mo)) {
+			t.Errorf("MULTI: %q", mo)
+		}
+		// FCALL: functions are shared, so the test loads them as admin
+		lib := "#!lua name=vkwall\n" +
+			"redis.register_function('try_select', function() return redis.pcall('SELECT', '2') end)\n" +
+			"redis.register_function('try_flushall', function() return redis.pcall('FLUSHALL') end)\n" +
+			"redis.register_function('try_config', function() return redis.pcall('CONFIG', 'GET', 'maxmemory') end)\n" +
+			"redis.register_function('try_copy', function() return redis.pcall('COPY', 'k', 'k2', 'DB', '2') end)\n" +
+			"redis.register_function('try_get_other', function() return redis.pcall('GET', 'secret') end)\n"
+		e.admin(0, "FUNCTION", "LOAD", "REPLACE", lib)
+		for _, fn := range []string{"try_select", "try_flushall", "try_config", "try_copy"} {
+			if out, _ := e.cli("appa", pwA, 1, "FCALL", fn, "0"); !refused(out) {
+				t.Errorf("fcall %s not refused: %q", fn, out)
+			}
+		}
+		if out, err := e.cli("appa", pwA, 1, "FCALL", "try_get_other", "0"); err != nil || strings.TrimSpace(out) != "" {
+			t.Errorf("fcall read other db: %v %q", err, out)
+		}
+		if got := e.admin(2, "GET", "secret"); got != "s" {
+			t.Errorf("db 2 changed by the wall tests: %q", got)
+		}
+		if n := e.admin(2, "DBSIZE"); n != "1" {
+			t.Errorf("db 2 has %s keys after the wall tests", n)
+		}
+
+		// read login: EVAL and FCALL are refused, EVAL_RO writes are refused
+		if out, err := e.cli("appr", pwR, 1, "EVAL", "return 1", "0"); err == nil || !strings.Contains(out, "NOPERM") {
+			t.Errorf("read login EVAL: %q", out)
+		}
+		if out, err := e.cli("appr", pwR, 1, "FCALL", "try_copy", "0"); err == nil || !strings.Contains(out, "NOPERM") {
+			t.Errorf("read login FCALL: %q", out)
+		}
+		if out, err := e.cli("appr", pwR, 1, "EVAL_RO", "return redis.call('SET', 'x', 'y')", "0"); err == nil || strings.Contains(out, "OK") {
+			t.Errorf("read login EVAL_RO wrote: %q", out)
+		}
+		if got := e.admin(1, "EXISTS", "x"); got != "0" {
+			t.Errorf("EVAL_RO wrote a key: %s", got)
+		}
+		if out, err := e.cli("appr", pwR, 1, "EVAL_RO", "return redis.pcall('SELECT', '2')", "0"); err == nil || !refused(out) {
+			t.Errorf("read login EVAL_RO select: %q", out)
+		}
+
+		// SORT with BY, GET and STORE stays in its database
+		if out, err := e.cli("appa", pwA, 1, "SORT", "l", "BY", "w_*", "GET", "o_*", "STORE", "dst"); err != nil {
+			t.Errorf("SORT: %v %q", err, out)
+		}
+		if got := e.admin(1, "LRANGE", "dst", "0", "-1"); got != "two\nthree\none" {
+			t.Errorf("SORT STORE in db 1: %q", got)
+		}
+		if got := e.admin(2, "EXISTS", "dst"); got != "0" {
+			t.Errorf("SORT STORE reached db 2: %s", got)
+		}
+
+		// one slice hears another slice's channel: known behaviour, locked here
+		sub := e.open("appa", pwA, 1)
+		sub.send("SUBSCRIBE bchan")
+		if out, err := e.cli("appb", pwB, 2, "PUBLISH", "bchan", "hello"); err != nil || strings.TrimSpace(out) != "1" {
+			t.Errorf("publish: %v %q", err, out)
+		}
+		if !sub.waitLine("hello", 5*time.Second) {
+			t.Error("slice A did not hear slice B's channel")
+		}
+		// what the other slices can see: key counts per database, and channel names
+		info, _ := e.cli("appa", pwA, 1, "INFO", "keyspace")
+		t.Logf("INFO keyspace seen by a login: %s", strings.ReplaceAll(info, "\n", " | "))
+		if !strings.Contains(info, "db2:keys=") {
+			t.Errorf("INFO keyspace hides other databases: %q", info)
+		}
+		if chans, _ := e.cli("appa", pwA, 1, "PUBSUB", "CHANNELS"); !strings.Contains(chans, "bchan") {
+			t.Errorf("PUBSUB CHANNELS hides another slice's channel: %q", chans)
+		}
+		// CLIENT INFO: appb holds a named connection open; appa's CLIENT INFO shows only appa's own
+		held := e.open("appb", pwB, 2)
+		held.send("CLIENT SETNAME secret-b")
+		if list := e.admin(0, "CLIENT", "LIST"); !strings.Contains(list, "user=appb") {
+			t.Fatalf("the held appb connection is not on the server: %q", list)
+		}
+		mine, _ := e.cli("appa", pwA, 1, "CLIENT", "INFO")
+		if !strings.Contains(mine, "user=appa") || strings.Contains(mine, "appb") || strings.Contains(mine, "secret-b") {
+			t.Errorf("CLIENT INFO for appa shows another login: %q", mine)
+		}
+		// keyspace notifications would tell other apps about keys: they stay off
+		if got := e.admin(0, "CONFIG", "GET", "notify-keyspace-events"); got != "notify-keyspace-events" {
+			t.Errorf("notify-keyspace-events is set: %q", got)
 		}
 	})
 
@@ -536,6 +722,9 @@ func TestValkeyDocker(t *testing.T) {
 	t.Run("allowlist", func(t *testing.T) {
 		t.Parallel()
 		e := newEngine(t, f)
+		e.expect("ensure", e.act("slice_ensure", slotVars("1", "sliceA")), 0)
+		e.expect("grant", e.act("grant_ensure", grantVars("1", "sliceA", "appw", "write", "w-pass")), 0)
+		e.expect("grant read", e.act("grant_ensure", grantVars("1", "sliceA", "appr", "read", "r-pass")), 0)
 		checkAllowlist(t, e, f)
 	})
 
@@ -575,110 +764,211 @@ func TestValkeyDocker(t *testing.T) {
 	})
 }
 
-// checkAllowlist compares the login allowlists in grant_ensure with the server:
-// no dangerous, admin, scripting or pubsub command, the read list only has
-// commands the server flags readonly, and every other read or write command
-// the server knows is named as left out in a comment of the file.
+// checkAllowlist asks the server, command by command, what each login may run.
+// ACL DRYRUN needs a login without a database selector, so the test makes probes
+// with the same rules minus db=. Containers (config, client, ...) are judged by
+// their subcommands. The write login refuses only blocked commands, each named
+// with a reason in a comment. The read login runs only reads and the names it is
+// given on purpose.
 func checkAllowlist(t *testing.T, e *engine, f *opfile.File) {
 	t.Helper()
 	script := f.Actions["grant_ensure"].Script
-	reads := listFrom(t, script, "reads")
-	writes := listFrom(t, script, "writes")
+	blocked := tokens(t, script, "blocked")
+	comments := commentText(script)
 
-	cat := func(c string) map[string]bool {
-		out := e.admin(0, "ACL", "CAT", c)
-		set := map[string]bool{}
-		for _, l := range strings.Split(out, "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				set[l] = true
-			}
-		}
-		return set
-	}
-	bad := map[string]bool{}
-	for _, c := range []string{"dangerous", "admin", "scripting", "pubsub"} {
-		for n := range cat(c) {
-			bad[n] = true
-		}
-	}
-	for n := range reads {
-		if bad[n] {
-			t.Errorf("read list holds %s, a dangerous, admin, scripting or pubsub command", n)
-		}
-	}
-	for n := range writes {
-		if bad[n] {
-			t.Errorf("write list holds %s, a dangerous, admin, scripting or pubsub command", n)
-		}
-	}
-	for _, n := range []string{"move", "swapdb", "keys", "sort"} {
-		if reads[n] || writes[n] {
-			t.Errorf("%s must not be in the lists", n)
-		}
-	}
-
-	// the read list may only hold commands the server says change nothing
-	flags := commandFlags(t, e)
-	for n := range reads {
-		if n == "auth" || n == "hello" || n == "ping" || n == "echo" || n == "select" || n == "multi" ||
-			n == "exec" || n == "discard" || n == "watch" || n == "unwatch" || strings.HasPrefix(n, "client|") || n == "acl|whoami" {
-			continue
-		}
-		fl, ok := flags[n]
-		if !ok {
-			t.Errorf("read list holds %s, unknown to the server", n)
-			continue
-		}
-		if !fl["readonly"] || fl["write"] {
-			t.Errorf("read list holds %s, which is not readonly", n)
-		}
-	}
-	for n := range writes {
-		if _, ok := flags[n]; !ok {
-			t.Errorf("write list holds %s, unknown to the server", n)
-		}
-	}
-
-	// every command the server files as read or write is listed or named as left out
-	comment := leftOutText(script)
-	for _, c := range []string{"read", "write"} {
-		for n := range cat(c) {
-			if reads[n] || writes[n] {
+	probe := func(name, login string) {
+		for _, l := range strings.Split(e.admin(0, "ACL", "LIST"), "\n") {
+			if !strings.HasPrefix(l, "user "+login+" ") {
 				continue
 			}
-			if !regexp.MustCompile(`(^|[^a-z_|-])` + regexp.QuoteMeta(n) + `($|[^a-z_|-])`).MatchString(comment) {
-				t.Errorf("%s is a %s command, not listed and not named as left out", n, c)
+			args := []string{"ACL", "SETUSER", name, "reset", "on"}
+			for _, w := range strings.Fields(l)[3:] {
+				if !strings.HasPrefix(w, "db=") {
+					args = append(args, w)
+				}
+			}
+			e.admin(0, args...)
+			return
+		}
+		t.Fatalf("login %s not on the server", login)
+	}
+	probe("probe_write", "appw")
+	probe("probe_read", "appr")
+
+	all := commandInfo(t, e)
+	parents := map[string]bool{}
+	for name := range all {
+		if i := strings.Index(name, "|"); i >= 0 {
+			parents[name[:i]] = true
+		}
+	}
+	var leaves []string
+	for name := range all {
+		if strings.Contains(name, "|") || !parents[name] {
+			leaves = append(leaves, name)
+		}
+	}
+	sort.Strings(leaves)
+
+	// one docker exec for every question: each answer ends at a PING reply
+	var in strings.Builder
+	for _, n := range leaves {
+		words := strings.Split(n, "|")
+		for len(words) < abs(all[n].arity) {
+			words = append(words, "x")
+		}
+		if all[n].arity > 0 && len(words) > all[n].arity {
+			words = words[:all[n].arity]
+		}
+		for _, u := range []string{"probe_write", "probe_read"} {
+			in.WriteString("ACL DRYRUN " + u + " " + strings.Join(words, " ") + "\nPING\n")
+		}
+	}
+	answers := dryrunAnswers(t, e, in.String())
+	if len(answers) != 2*len(leaves) {
+		t.Fatalf("got %d answers for %d questions", len(answers), 2*len(leaves))
+	}
+
+	for i, n := range leaves {
+		wdeny := strings.Contains(answers[2*i], "no permissions to run")
+		rdeny := strings.Contains(answers[2*i+1], "no permissions to run")
+		top := strings.Split(n, "|")[0]
+		// the connect calls are named by "client" in the blocked list, and allowed
+		covered := coveredBy(n, blocked) && !connectCalls[n]
+		if covered && !wdeny {
+			t.Errorf("blocked %s is not refused for the write login", n)
+		}
+		if wdeny {
+			if !covered {
+				t.Errorf("write login refuses %s, which the file does not block", n)
+			}
+			if !regexp.MustCompile(`(^|[^a-z_|-])` + regexp.QuoteMeta(top) + `($|[^a-z_|-])`).MatchString(comments) {
+				t.Errorf("%s is blocked but not named in a comment", n)
+			}
+		}
+		if !rdeny {
+			extra := isReadExtra(n)
+			if !all[n].flags["readonly"] && !extra {
+				t.Errorf("read login may run %s, which is not a read", n)
+			}
+			if all[n].flags["write"] && !extra {
+				t.Errorf("read login may run %s, which can write", n)
 			}
 		}
 	}
+	t.Logf("checked %d leaf commands and subcommands", len(leaves))
 }
 
-// listFrom reads the words of reads='...' or writes='...' from the script.
-func listFrom(t *testing.T, script, name string) map[string]bool {
+// dryrunAnswers runs the ACL DRYRUN lines in one valkey-cli session and returns
+// the reply text before each PING reply.
+func dryrunAnswers(t *testing.T, e *engine, lines string) []string {
 	t.Helper()
-	m := regexp.MustCompile("(?s)\\b" + name + "='([^']*)'").FindStringSubmatch(script)
-	if m == nil {
-		t.Fatalf("no %s list in grant_ensure", name)
+	cmd := exec.Command("docker", "exec", "-i", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--user", "admin", "-n", "0")
+	cmd.Env = append(os.Environ(), "VALKEYCLI_AUTH="+e.adminPW())
+	cmd.Stdin = strings.NewReader(lines)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ACL DRYRUN batch: %v", err)
 	}
-	out := map[string]bool{}
+	var answers []string
+	var cur strings.Builder
+	for _, l := range strings.Split(string(out), "\n") {
+		if l == "PONG" {
+			answers = append(answers, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteString(l + "\n")
+	}
+	return answers
+}
+
+// refused reports whether a script or command error says the login may not do it.
+func refused(out string) bool {
+	for _, s := range []string{"NOPERM", "No permissions", "ACL failure", "not allowed"} {
+		if strings.Contains(out, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// readExtra are the names the read login may run that are not reads: pub/sub
+// without publish, the script calls EVAL_RO and FCALL_RO, the connect calls, and
+// COMMAND's introspection.
+func isReadExtra(name string) bool {
+	if strings.HasPrefix(name, "command|") || strings.HasPrefix(name, "pubsub|") {
+		return true
+	}
+	return map[string]bool{
+		"eval_ro": true, "fcall_ro": true, "info": true, "command": true,
+		"hello": true, "auth": true, "select": true, "ping": true, "echo": true,
+		"quit": true, "reset": true, "acl|whoami": true,
+		"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true, "client|info": true,
+		"subscribe": true, "psubscribe": true, "ssubscribe": true, "unsubscribe": true,
+		"punsubscribe": true, "sunsubscribe": true,
+	}[name]
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// connectCalls are the subcommands the blocked "client" word leaves open.
+var connectCalls = map[string]bool{
+	"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true,
+	"client|info": true, "acl|whoami": true,
+}
+
+// coveredBy reports whether a blocked name (or its top-level name, which covers
+// every subcommand) is the command.
+func coveredBy(name string, blocked []string) bool {
+	top := strings.Split(name, "|")[0]
+	for _, b := range blocked {
+		if b == name || b == top {
+			return true
+		}
+	}
+	return false
+}
+
+// tokens reads the words of a shell variable such as blocked='-a -b' from the
+// script, without the leading minus.
+func tokens(t *testing.T, script, name string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^\s*` + name + `='([^']*)'`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatalf("no %s in grant_ensure", name)
+	}
+	var out []string
 	for _, w := range strings.Fields(m[1]) {
-		out[strings.TrimPrefix(w, "+")] = true
+		out = append(out, strings.TrimPrefix(w, "-"))
 	}
 	return out
 }
 
-func leftOutText(script string) string {
+// commentText is the comment lines of grant_ensure, where each block has its reason.
+func commentText(script string) string {
 	var b strings.Builder
 	for _, l := range strings.Split(script, "\n") {
-		if t := strings.TrimSpace(l); strings.HasPrefix(t, "# left out:") || strings.HasPrefix(t, "# Write login:") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "#") {
 			b.WriteString(t + "\n")
 		}
 	}
 	return b.String()
 }
 
-// commandFlags is COMMAND from the server: flags of every command and subcommand.
-func commandFlags(t *testing.T, e *engine) map[string]map[string]bool {
+type cmdInfo struct {
+	arity int
+	flags map[string]bool
+}
+
+// commandInfo is COMMAND from the server: arity and flags of every command and
+// subcommand, keyed by "name" or "name|sub".
+func commandInfo(t *testing.T, e *engine) map[string]cmdInfo {
 	t.Helper()
 	argv := []string{"exec", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--json", "--user", "admin", "-n", "0", "COMMAND"}
 	o, se, c := dockerOut(t, map[string]string{"VALKEYCLI_AUTH": e.adminPW()}, argv...)
@@ -689,9 +979,10 @@ func commandFlags(t *testing.T, e *engine) map[string]map[string]bool {
 	if err := json.Unmarshal([]byte(o), &top); err != nil {
 		t.Fatalf("COMMAND json: %v", err)
 	}
-	out := map[string]map[string]bool{}
+	out := map[string]cmdInfo{}
 	add := func(entry []any) {
 		name, _ := entry[0].(string)
+		ar, _ := entry[1].(float64)
 		fl := map[string]bool{}
 		if raw, ok := entry[2].([]any); ok {
 			for _, x := range raw {
@@ -699,7 +990,7 @@ func commandFlags(t *testing.T, e *engine) map[string]map[string]bool {
 				fl[s] = true
 			}
 		}
-		out[name] = fl
+		out[name] = cmdInfo{arity: int(ar), flags: fl}
 	}
 	for _, c := range top {
 		entry := c.([]any)

@@ -120,45 +120,31 @@ actions:
       owner=$(adm -n 0 GET "stackr:owner:$STACKR_SLOT")
       if [ "$owner" != "$STACKR_SLICE_ID" ]; then echo "this slot is not owned by this slice" >&2; exit 20; fi
       hash=$(printf '%s' "$pass" | sha256sum | cut -d' ' -f1)
-      # Read login: only commands with the readonly flag (COMMAND INFO), checked by the test.
-      reads='+auth +hello +ping +echo +select +client|setname +client|setinfo +acl|whoami +multi +exec +discard
-        +watch +unwatch +bitcount +bitfield_ro +bitpos +dbsize +dump +exists +expiretime +geodist +geohash
-        +geopos +georadius_ro +georadiusbymember_ro +geosearch +get +getbit +getrange +hexists +hexpiretime
-        +hget +hgetall +hkeys +hlen +hmget +hpexpiretime +hpttl +hrandfield +hscan +hstrlen +httl +hvals +lcs
-        +lindex +llen +lpos +lrange +memory|usage +mget +object|encoding +object|freq +object|idletime
-        +object|refcount +pexpiretime +pfcount +phget +phgetall +phmget +phpathcount +phpathexists +phpathscan
-        +phprefixes +phscan +pttl +randomkey +scan +scard +sdiff +sinter +sintercard +sismember +smembers
-        +smismember +srandmember +sscan +strlen +substr +sunion +touch +ttl +type +xinfo|consumers +xinfo|groups
-        +xinfo|stream +xlen +xpending +xrange +xread +xrevrange +zcard +zcount +zdiff +zinter +zintercard
-        +zlexcount +zmscore +zrandmember +zrange +zrangebylex +zrangebyscore +zrank +zrevrange +zrevrangebylex
-        +zrevrangebyscore +zrevrank +zscan +zscore +zunion'
-      # left out: keys (spec: no KEYS, use SCAN)
-      # left out: sort, sort_ro (dangerous: BY and GET read other keys, STORE writes)
-      # left out: restore, restore-asking (dangerous: loads a raw payload into a key)
-      # left out: migrate (dangerous: talks to another server)
-      # left out: pfdebug (debug command)
-      # left out: flushall, flushdb, cluster|flushslot (flushes, spec)
-      # left out: function|delete, function|flush, function|load, function|restore (scripting)
-      # left out: swapdb (other database, spec)
-      # left out: move (other database, spec)
-      # left out: clusterscan (cluster mode only, no use here)
-      # left out: lolwut (prints version art, no data)
-      # Write login: reads plus these writes. COPY may name another database; the server
-      # refuses that for this login (tested). MOVE and SWAPDB are left out.
-      writes='+append +bitfield +bitop +blmove +blmpop +blpop +brpop +brpoplpush +bzmpop +bzpopmax +bzpopmin +copy
-        +decr +decrby +del +delex +delifeq +expire +expireat +geoadd +georadius +georadiusbymember
-        +geosearchstore +getdel +getex +getset +hdel +hexpire +hexpireat +hgetdel +hgetex +hincrby +hincrbyfloat
-        +hmset +hpersist +hpexpire +hpexpireat +hset +hsetex +hsetnx +incr +incrby +incrbyfloat +increx +linsert
-        +lmove +lmpop +lpop +lpush +lpushx +lrem +lset +ltrim +mset +msetex +msetnx +persist +pexpire +pexpireat
-        +pfadd +pfmerge +phdel +phmset +phpathdel +phset +psetex +rename +renamenx +rpop +rpoplpush +rpush
-        +rpushx +sadd +sdiffstore +set +setbit +setex +setnx +setrange +sinterstore +smove +spop +srem
-        +sunionstore +unlink +xack +xackdel +xadd +xautoclaim +xclaim +xdel +xdelex +xgroup|create
-        +xgroup|createconsumer +xgroup|delconsumer +xgroup|destroy +xgroup|setid +xreadgroup +xsetid +xtrim
-        +zadd +zdiffstore +zincrby +zinterstore +zmpop +zpopmax +zpopmin +zrangestore +zrem +zremrangebylex
-        +zremrangebyrank +zremrangebyscore +zunionstore'
-      cmds=$reads
-      if [ "$STACKR_ACCESS" = write ]; then cmds="$reads $writes"; fi
-      r=$(adm ACL SETUSER "$STACKR_USER" reset on resetchannels "db=$STACKR_SLOT" '~*' -@all $cmds "#$hash")
+      # Both logins: on the slot's database only, every key, every channel.
+      # Blocked for both, on purpose (a login must not reach the server itself):
+      #   flushall, flushdb (left out until an app is shown to need it)
+      #   config, acl (except whoami), debug, module, shutdown, failover
+      #   save, bgsave, bgrewriteaof (write the server's files)
+      #   replicaof, slaveof, sync, psync, replconf (copy the whole server)
+      #   migrate (talks to other servers), swapdb and move (other databases)
+      #   cluster, monitor (see every command), client (except the connect calls):
+      #     client kill, list and pause (CLIENT INFO is allowed: it shows only the caller's own connection)
+      #   function load, delete, flush, restore, kill (functions are shared by the
+      #     whole server, so one app must not replace another's code)
+      #   restore, restore-asking (load a raw payload), script flush and kill,
+      #     latency, slowlog (server internals)
+      # Read login: the read commands only, pub/sub without publish, INFO, COMMAND,
+      # the connect calls, and EVAL_RO and FCALL_RO as the only script calls.
+      blocked='-flushall -flushdb -config -acl -debug -module -shutdown -failover -save -bgsave -bgrewriteaof -replicaof -slaveof -sync -psync -replconf -migrate -swapdb -move -cluster -monitor -client -function|load -function|delete -function|flush -function|restore -function|kill -restore -restore-asking -script|flush -script|kill -latency -slowlog'
+      # the connect calls: HELLO AUTH SELECT PING ECHO QUIT RESET, CLIENT SETNAME
+      # SETINFO GETNAME ID INFO (own connection only), and WHOAMI
+      connect='+hello +auth +select +ping +echo +quit +reset +client|setname +client|setinfo +client|getname +client|id +client|info +acl|whoami +info +command'
+      if [ "$STACKR_ACCESS" = write ]; then
+        cmds="+@all $blocked $connect"
+      else
+        cmds="-@all +@read +@pubsub -publish -spublish -script -function +eval_ro +fcall_ro $blocked $connect"
+      fi
+      r=$(adm ACL SETUSER "$STACKR_USER" reset on '&*' "db=$STACKR_SLOT" '~*' $cmds "#$hash")
       [ "$r" = OK ] || { echo "the login was not set" >&2; exit 1; }
     secrets: env
   grant_drop:
@@ -178,22 +164,22 @@ actions:
   observe:
     script: |
       set -eu
-      case "${STACKR_SLOT:-}" in
-        [1-9]|[1-5][0-9]|6[0-3]) ;;
-        *) echo "the slot is not a number from 1 to 63" >&2; exit 1 ;;
-      esac
       pw=$(sed -n 's/^user admin on >\([0-9a-f]*\) .*/\1/p' /run/stackr/valkey.conf)
       [ -n "$pw" ] || exit 1
-      adm() { VALKEYCLI_AUTH=$pw valkey-cli --user admin -e "$@"; }
-      mem=$(adm INFO memory | sed -n 's/^used_memory://p' | tr -d '\r')
-      clients=$(adm INFO clients | sed -n 's/^connected_clients://p' | tr -d '\r')
-      keys=$(adm -n "$STACKR_SLOT" DBSIZE)
-      for v in "$mem" "$clients" "$keys"; do
+      info=$(VALKEYCLI_AUTH=$pw valkey-cli --user admin -e INFO | tr -d '\r')
+      get() { printf '%s\n' "$info" | sed -n "s/^$1://p"; }
+      mem=$(get used_memory)
+      clients=$(get connected_clients)
+      evicted=$(get evicted_keys)
+      rdb=$(get rdb_last_bgsave_status)
+      keys=$(printf '%s\n' "$info" | sed -n 's/^db[1-9][0-9]*:keys=\([0-9]*\),.*/\1/p' | awk '{ s += $1 } END { print s + 0 }')
+      [ "$rdb" = ok ] && rdb=1 || rdb=0
+      for v in "$mem" "$clients" "$evicted" "$keys"; do
         case "$v" in
           ''|*[!0-9]*) exit 1 ;;
         esac
       done
-      printf 'memory_used_bytes=%s\nconnected_clients=%s\nkeys=%s\n' "$mem" "$clients" "$keys"
+      printf 'used_memory=%s\nconnected_clients=%s\nkeys=%s\nevicted_keys=%s\nrdb_last_save_ok=%s\n' "$mem" "$clients" "$keys" "$evicted" "$rdb"
 outputs:
   url:
     value: redis://{user}:{password}@{host}:{port}/{slot}
