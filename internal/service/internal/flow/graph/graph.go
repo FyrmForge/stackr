@@ -957,6 +957,7 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 			})
 		}
 	}
+	hasJob = hasJob && !onlyLocks(j, t.ID)
 	if hasJob {
 		if j.State == job.Waiting && j.WaitingParam != nil {
 			s.waiting = *j.WaitingParam
@@ -1086,6 +1087,12 @@ func LayerJob(word string, up int, runKind bool, j store.Job) string {
 		}
 	}
 	return word
+}
+
+// onlyLocks says delete job j removes another tile and only holds this one:
+// dropping a slice locks its instance for the backup before it.
+func onlyLocks(j store.Job, tileID string) bool {
+	return j.Kind == "delete" && !strings.Contains(j.Payload, tileID)
 }
 
 // Generations tells which containers of a tile are the outgoing and the

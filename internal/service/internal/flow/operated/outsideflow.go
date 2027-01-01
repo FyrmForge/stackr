@@ -653,6 +653,9 @@ func (f *Flow) outsideBind(ctx context.Context, it store.Tile, m store.OperatedI
 		own.ID = ""
 	}
 	if err := f.outsideReconcile(ctx, it, m, o, false, own.ID); err != nil {
+		if c, ok := errs.IsConflict(err); ok && own.ID != "" { // the row is pending: the loop makes the change
+			return none, errs.Conflictf("%s. The change is saved and stackr keeps trying.", strings.TrimSuffix(c.Msg, "."))
+		}
 		return none, err
 	}
 	p, err := f.Instances.GetProvision(ctx, provisionID)

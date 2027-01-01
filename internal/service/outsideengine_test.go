@@ -790,8 +790,8 @@ func TestImportedEngineDowngradeWaits(t *testing.T) {
 	j, err = o.StopTile(ctx, inst.ID)
 	must(err)
 	deployed(t, o, j)
-	if _, err := o.SetSliceAccess(ctx, tl.ID, "cut", "read"); err == nil {
-		t.Error("a downgrade on a stopped engine answered")
+	if _, err := o.SetSliceAccess(ctx, tl.ID, "cut", "read"); err == nil || !strings.Contains(err.Error(), "The change is saved") {
+		t.Errorf("a downgrade on a stopped engine = %v", err)
 	}
 	m, err := env.Store.OperatedInstances.GetByTile(ctx, inst.ID)
 	must(err)

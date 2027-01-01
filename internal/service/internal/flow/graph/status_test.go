@@ -191,3 +191,15 @@ func TestStoppedKeepsWorseWords(t *testing.T) {
 		t.Errorf("failed tile hid unhealthy: %q", v.Nodes[0].Status)
 	}
 }
+
+// Dropping a slice locks its instance too; the instance must not read removing.
+func TestDeleteJobOfAnotherTile(t *testing.T) {
+	j := store.Job{Kind: "delete", State: "running", LockSet: store.StringList{"slice", "instance"}, Payload: `{"tile_id":"slice"}`}
+	if onlyLocks(j, "slice") || !onlyLocks(j, "instance") {
+		t.Error("the delete job is not read as the slice's alone")
+	}
+	j.Kind = "restore"
+	if onlyLocks(j, "instance") {
+		t.Error("a restore is the instance's too")
+	}
+}
