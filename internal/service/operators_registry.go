@@ -252,7 +252,7 @@ func fetchOperatorLink(ctx context.Context, link string) (string, error) {
 	if err != nil {
 		return "", errs.Conflictf("The link could not be read. Check it and try again.")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", errs.Conflictf("The link answered %d, not 200. Check it and try again.", resp.StatusCode)
 	}

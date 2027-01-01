@@ -356,7 +356,7 @@ func TestOperatorRefusalSitsUnderField(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || m == nil || m[1] != "yaml" || m[2] == "" {
 		t.Fatalf("text refusal = %d, no reason under the text field\n%s", rec.Code, b)
 	}
-	form := b[strings.Index(b, `action="/-/admin/operators/review"`):]
+	_, form, _ := strings.Cut(b, `action="/-/admin/operators/review"`)
 	if at := strings.Index(form, `id="error-operator-yaml"`); at < 0 || at > strings.Index(form, "</form>") {
 		t.Fatal("text reason is not inside the import form")
 	}

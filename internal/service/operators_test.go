@@ -647,9 +647,9 @@ func TestOperatorRefreshIsSerialized(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- w.orch.refreshOutside(ctx) }()
 	select {
-	case <-done:
+	case err := <-done:
 		outsideMu.Unlock()
-		t.Fatal("refresh ran while another held the registry lock")
+		t.Fatalf("refresh ran while another held the registry lock: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	outsideMu.Unlock()

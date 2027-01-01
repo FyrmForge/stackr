@@ -173,7 +173,7 @@ func (k *KV) Action(_ string, s docker.ActionSpec) (docker.ActionResult, error) 
 		a := q[0]
 		k.Next[c.Action] = q[1:]
 		if a.Ran {
-			k.apply(c)
+			_ = k.apply(c)
 		}
 		if a.Lost {
 			return docker.ActionResult{}, fmt.Errorf("%w: connection gone", docker.ErrOutcomeUnknown)

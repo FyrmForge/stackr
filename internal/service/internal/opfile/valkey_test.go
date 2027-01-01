@@ -242,7 +242,7 @@ func (e *engine) open(user, pw string, db int) *session {
 		close(lines)
 	}()
 	e.t.Cleanup(func() {
-		in.Close()
+		_ = in.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
@@ -255,7 +255,7 @@ func (e *engine) open(user, pw string, db int) *session {
 // do sends one command, then PING, and reads until the PONG. alive is false
 // when the connection is gone, so a closed connection shows as no PONG.
 func (s *session) do(cmd string) (replies []string, alive bool) {
-	fmt.Fprintf(s.in, "%s\nPING\n", cmd)
+	_, _ = fmt.Fprintf(s.in, "%s\nPING\n", cmd)
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()
 	for {
@@ -276,7 +276,7 @@ func (s *session) do(cmd string) (replies []string, alive bool) {
 
 // send writes one line without waiting for a reply, for SUBSCRIBE.
 func (s *session) send(cmd string) {
-	fmt.Fprintf(s.in, "%s\n", cmd)
+	_, _ = fmt.Fprintf(s.in, "%s\n", cmd)
 }
 
 // waitLine reads until a line equals want, or d passes.
@@ -1153,11 +1153,6 @@ func abs(n int) int {
 		return -n
 	}
 	return n
-}
-
-var connectCalls = map[string]bool{
-	"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true,
-	"client|info": true, "acl|whoami": true,
 }
 
 func coveredBy(name string, blocked []string) bool {

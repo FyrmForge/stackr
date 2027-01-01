@@ -178,9 +178,9 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(log, "warning: %s: %v\n", p.DBName, err)
+		_, _ = fmt.Fprintf(log, "warning: %s: %v\n", p.DBName, err)
 	} else if drop {
-		fmt.Fprintf(log, "dropped %s\n", p.DBName)
+		_, _ = fmt.Fprintf(log, "dropped %s\n", p.DBName)
 		return nil
 	}
 	// the data is still there: recorded, should the instance stay after all
@@ -225,7 +225,7 @@ func (f *Flow) Forsake(ctx context.Context, b store.Binding, log io.Writer) erro
 		err = f.dropGrant(nctx, it, m, o, p, b, true)
 	}
 	if err != nil {
-		fmt.Fprintf(log, "warning: unbind %s: %v\n", b.DBUser, err)
+		_, _ = fmt.Fprintf(log, "warning: unbind %s: %v\n", b.DBUser, err)
 		return f.Instances.Unbind(ctx, b.ID)
 	}
 	return nil

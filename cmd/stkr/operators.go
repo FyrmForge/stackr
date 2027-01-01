@@ -114,10 +114,10 @@ func (a *app) operatorRunner(update bool) func(*cobra.Command, []string) error {
 		name, version := showText(cell(rv["name"])), showText(cell(rv["version"]))
 		cur := num(rv["current_revision"])
 		if !update && cur > 0 {
-			return fmt.Errorf("%s already exists. Use update to make it run this file.", name)
+			return fmt.Errorf("%s already exists: use update to make it run this file", name)
 		}
 		if update && cur == 0 {
-			return fmt.Errorf("%s is not imported yet. Import it first.", name)
+			return fmt.Errorf("%s is not imported yet: import it first", name)
 		}
 		a.sayOperatorReview(rv)
 		q := "Import " + name + " " + version + "?"
@@ -149,7 +149,7 @@ func (a *app) operatorSource(src string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		r = f
 	}
 	b, err := io.ReadAll(io.LimitReader(r, operatorFileMax+1))
