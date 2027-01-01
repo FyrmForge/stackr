@@ -16,7 +16,7 @@ It works with Tailscale and with Headscale (0.28 and 0.29).
 
 - A domain managed by stackr with a DNS connector. See [Domains and DNS](domains.md).
 - Tailscale on your own devices, or a Headscale you host.
-- A server admin sets it up. Released builds carry the Tailscale connector image. A development build needs `STACKR_TAILSCALE_IMAGE` set to one.
+- A server admin installs it. The connector comes from the FyrmForge connector list, which is on by default (see [Connector lists](connector-installs.md#connector-lists)). Switching that list off takes Tailscale off the picker. A development build can set `STACKR_TAILSCALE_IMAGE` to another image. That image wins over the list.
 
 The DNS write check is proven against the real Tailscale API only in the run on a real tailnet; the automated tests use a fake.
 
@@ -28,7 +28,7 @@ The DNS write check is proven against the real Tailscale API only in the run on 
 4. **Keys** (click to open) **> Auth Keys**: tick Write, then add `tag:stackr` in Tags. Tags are required, or Write does not stick.
 5. **Devices > Core**: tick Write (optional). Lets stackr delete its machine when you remove the connector.
 6. **Generate**. The list must show the scopes dns and auth_keys. Copy the client ID and secret here.
-7. In stackr, open Admin, Connectors, then "+ Add connector" and pick Tailscale. Review its permissions and start the installation. Once it completes, open **Finish setup** on the Connectors list. Pick Tailscale as the control server and fill in the OAuth client ID and the secret. Device tag defaults to `tag:stackr` and device name to `stackr`.
+7. In stackr, open Admin, Connectors, then "+ Add connector" and pick Tailscale from the search results. Review its permissions and start the installation. Once it completes, open **Finish setup** on the Connectors list. Pick Tailscale as the control server and fill in the OAuth client ID and the secret. Device tag defaults to `tag:stackr` and device name to `stackr`.
 8. Open the connector. Its Status tab shows Joined, Tailnet address, Private listener and DNS. All four should go green.
 9. In the Tailscale admin console, open Machines and check that key expiry is off for the stackr device. A device whose node key expires drops off your tailnet. Auth keys and OAuth clients do not change that.
 
@@ -79,7 +79,11 @@ When the last private host goes, the file is an empty list: put it in place and 
 
 CLI: `stkr server connectors tailscale` shows the file and its hash. `stkr server connectors tailscale-applied <hash>` is the Applied click.
 
-Headscale raises its minimum client version with each release. stackr updates the client in the connector with every stackr release. A control server that refuses the client as too old raises the "client too old" warning: update stackr.
+Headscale raises its minimum client version with each release. The client comes with the connector, so a newer connector brings a newer client. A control server that refuses the client as too old raises the "client too old" warning: update the connector.
+
+## Update
+
+When the FyrmForge list names a newer Tailscale connector that fits your stackr, the Connectors row shows "Update available" with its version. Its Update button opens the review of that version, which shows what changes. Nothing updates by itself. The list is read on its own schedule, see [Connector lists](connector-installs.md#when-lists-are-read).
 
 ## Make a site private
 
