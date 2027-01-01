@@ -326,16 +326,19 @@ templ LiveOverview(v View, o OverviewView) {
 	if o.Unread["overview"] != "" {
 		@unread("the instance", o.Unread["overview"])
 	} else {
-		@c.Facts() {
-			@c.Fact("Endpoint", o.Endpoint)
-			if o.AdminUser != "" && !v.Imported {
-				@c.Fact("Admin user", o.AdminUser)
-			}
-			if o.Protection != "" {
-				@c.Fact("Protection", o.Protection)
-			}
-			if o.Version != nil {
-				@c.Fact("Image", o.Version.Image)
+		// an imported engine has none of these: draw no empty block
+		if o.Endpoint != "" || (o.AdminUser != "" && !v.Imported) || o.Protection != "" || o.Version != nil {
+			@c.Facts() {
+				@c.Fact("Endpoint", o.Endpoint)
+				if o.AdminUser != "" && !v.Imported {
+					@c.Fact("Admin user", o.AdminUser)
+				}
+				if o.Protection != "" {
+					@c.Fact("Protection", o.Protection)
+				}
+				if o.Version != nil {
+					@c.Fact("Image", o.Version.Image)
+				}
 			}
 		}
 		if o.Version != nil && o.Version.EOL {

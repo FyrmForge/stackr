@@ -161,7 +161,7 @@ func (v CreateTileView) rows() []reviewRow {
 	}
 	switch v.What {
 	case "database":
-		rs = append(rs, reviewRow{"Database", v.Engine})
+		rs = append(rs, reviewRow{"Database", engineLabel(v, v.Engine)})
 		if v.Versioned {
 			add("Version", v.Major)
 		}

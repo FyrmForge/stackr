@@ -669,8 +669,16 @@ flash-toast[leaving] { opacity: 0; }
   [sse-swap] > .section-title:first-child {
     @apply mt-8;
   }
-  [sse-swap]:first-child > .section-title:first-child {
+  /* regions that drew nothing (whitespace only, so not :empty) do not count */
+  [sse-swap]:not(:not([sse-swap]:not(:has(*))) ~ *) > .section-title:first-child {
     @apply mt-0;
+  }
+  /* a job slot with no job to show takes no room and draws no divider */
+  #job-slot:not(:has(> :not([hidden]))) {
+    @apply mb-0;
+  }
+  #job-slot:not(:has(> :not([hidden]))) + section {
+    @apply mt-0 border-0 pt-0;
   }
   .settings-scope {
     @apply rounded-full border border-rw-border px-2 py-0.5 text-xs uppercase tracking-wide text-rw-faint;

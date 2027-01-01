@@ -90,7 +90,7 @@ func (h *handler) InstanceLive(c *echo.Context) error {
 			}
 		}
 		if _, bad := o.Unread["job"]; o.Word != "" && !bad {
-			v.Status, v.Running = o.Word, o.Word == "running"
+			v.Status, v.Running = o.Word, o.Word == "running" || o.Word == "starting"
 			if word != "" && o.Word != word {
 				out = append(out, stream.Msg{Name: "word", Body: stream.HTML(o.Word)})
 			}
@@ -174,7 +174,7 @@ func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) (i
 }
 
 // sliceWordLive is SliceLive for an imported engine's slice: one event,
-// "word", when the header word is no longer the one drawn.
+// "word" (it draws the drawer again), when sliceKey is no longer the one drawn.
 func (h *handler) sliceWordLive(c *echo.Context, was string) error {
 	id := scope(c).Tile.ID
 	var last time.Time
@@ -187,10 +187,17 @@ func (h *handler) sliceWordLive(c *echo.Context, was string) error {
 		if errors.Is(err, errs.ErrNotFound) {
 			return nil, stream.ErrEnd
 		}
-		if err != nil || sliceWord(sv) == was { // a failed read is asked again
+		if err != nil { // a failed read is asked again
 			return nil, nil
 		}
-		was = sliceWord(sv)
+		var words service.SliceWords
+		if c.QueryParam("tab") != "settings" {
+			words, err = h.orch.SliceWords(ctx, id)
+		}
+		if err != nil || sliceKey(sv, words) == was {
+			return nil, nil
+		}
+		was = sliceKey(sv, words)
 		return []stream.Msg{{Name: "word", Body: stream.HTML(was)}}, nil
 	})
 }

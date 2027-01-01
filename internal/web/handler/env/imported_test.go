@@ -3,6 +3,7 @@ package env_test
 import (
 	"context"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,10 @@ func TestImportedEngineDrawers(t *testing.T) {
 	body := get("instances/store")
 	has("instance", body, rev.Label, "database 1", `hx-get="/acme/shop/dev/-/instances/store/observe"`, `hx-trigger="toggle once"`)
 	lacks("instance", body, foreign...)
+	// no facts, no empty block above the first heading
+	if !regexp.MustCompile(`<div sse-swap="overview">\s*</div>`).MatchString(body) {
+		t.Error("an empty facts block is drawn above the first heading")
+	}
 	// outside every live region: a swap must not draw or ask it again
 	if i := strings.Index(body, "/observe\""); i < 0 || i < strings.Index(body, `sse-swap="slices"`) {
 		t.Errorf("stats part is not after the live regions")
@@ -84,7 +89,12 @@ func TestImportedEngineDrawers(t *testing.T) {
 	lacks("keep", keep, "bucket")
 
 	// a row the engine has not finished says so, and that stackr keeps trying
-	has("live head", get("slices/cut"), `live?was=provisioned`, `sse:word`)
+	page := get("slices/cut")
+	has("live head", page, `sse:word`)
+	was := regexp.MustCompile(`live\?tab=overview&amp;was=([0-9a-z]+)`).FindStringSubmatch(page)
+	if was == nil {
+		t.Fatal("the slice drawer names no stream")
+	}
 	p, err := s.Store.Provisions.GetByTile(ctx, sl.ID)
 	must(err)
 	bs, err := s.Store.Bindings.ListByProvision(ctx, p.ID)
@@ -95,12 +105,53 @@ func TestImportedEngineDrawers(t *testing.T) {
 	has("pending row", get("instances/store"), ">starting<", "no room. stackr keeps trying.")
 	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
 	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
-	cctx, cancel := context.WithCancel(ctx) // a stream ends on a cancel, not on a deadline
-	time.AfterFunc(2*time.Second, cancel)
-	live := s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/slices/cut/live?was=provisioned", nil).Body.String()
-	has("live word", live, "event: word\n", "starting")
-	must(s.Store.Provisions.SetState(ctx, p.ID, "", ""))
-	must(s.Store.Bindings.SetState(ctx, bs[0].ID, "", "", ""))
+	// a stream held for a second, with change run halfway
+	watch := func(path string, change func()) string {
+		t.Helper()
+		cctx, cancel := context.WithCancel(ctx) // a stream ends on a cancel, not on a deadline
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+		if change != nil {
+			defer time.AfterFunc(500*time.Millisecond, change).Stop()
+		}
+		return s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/"+path, nil).Body.String()
+	}
+	login := func(state, reason string) {
+		if err := s.Store.Bindings.SetState(ctx, bs[0].ID, state, reason, ""); err != nil {
+			t.Error(err)
+		}
+	}
+	slice := func(state, reason string) {
+		if err := s.Store.Provisions.SetState(ctx, p.ID, state, reason); err != nil {
+			t.Error(err)
+		}
+	}
+	has("live from the first draw", watch("slices/cut/live?tab=overview&was="+was[1], nil), "event: word\n")
+	slice("", "")
+	login("", "")
+	was = regexp.MustCompile(`live\?tab=overview&amp;was=([0-9a-z]+)`).FindStringSubmatch(get("slices/cut"))
+	lacks("live unchanged", watch("slices/cut/live?tab=overview&was="+was[1], nil), "event: word\n")
+	// the header word stays "provisioned" in both
+	has("live login", watch("slices/cut/live?tab=overview&was="+was[1], func() { login("pending", "") }), "event: word\n")
+	login("", "")
+	has("live reason", watch("slices/cut/live?tab=overview&was="+was[1], func() { slice("", "disk full.") }), "event: word\n")
+	slice("", "")
+	set := regexp.MustCompile(`live\?tab=settings&amp;was=([0-9a-z]+)`).FindStringSubmatch(get("slices/cut?tab=settings"))
+	lacks("settings stays", watch("slices/cut/live?tab=settings&was="+set[1], func() { login("pending", "") }), "event: word\n")
+	login("", "")
+	m0, err := s.Store.OperatedInstances.GetByTile(ctx, inst.ID)
+	must(err)
+	must(s.Store.OperatedInstances.SetReplayed(ctx, m0.ID, "an earlier start"))
+	page = get("instances/store")
+	has("starting", page, ">starting<", "instances/store/stop")
+	lacks("starting", page, ">Deploy<")
+	starting := watch("instances/store/live?tab=overview&was=running", nil)
+	has("starting live", starting, "event: word\n", "instances/store/stop")
+	lacks("starting live", starting, ">Deploy<")
+	must(s.Store.OperatedInstances.SetReplayed(ctx, m0.ID, m0.ReplayedStart))
+	list := watch("instances/store/live?tab=overview&was=running", func() { slice("pending", "no room.") })
+	has("live slice list", list, ">starting<", "no room. stackr keeps trying.")
+	slice("", "")
 
 	_, err = s.Orch.SetSliceOnRemove(ctx, sl.ID, "drop")
 	must(err)

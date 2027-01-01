@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"mime/multipart"
@@ -624,7 +625,7 @@ func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form
 		Tab:        instance.Tab(tab),
 		Status:     st.Word,
 		Was:        st.Word,
-		Running:    st.Word == "running",
+		Running:    st.Word == "running" || st.Word == "starting", // running, logins not back yet
 		ReadOnly:   !can(c, s, "tile.write"),
 		Location:   s.Stack.Name + " / " + s.Env.Name,
 		EnvColor:   s.Env.Color,
@@ -1402,6 +1403,14 @@ func sliceWord(sv service.SliceView) string {
 	return cmp.Or(sv.Waiting, "provisioned")
 }
 
+// sliceKey is what an imported engine's slice drawer shows that can change:
+// the header word, and where the slice and each of its logins stand.
+func sliceKey(sv service.SliceView, w service.SliceWords) string {
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "%q %q %q %q", sliceWord(sv), w.State, w.Reason, w.Logins) // map keys print sorted
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
 // slice is the slice tile drawer: SliceOf and Bindings. A GET opens ?tab=;
 // a save answers Settings with its row open, a refusal in that row.
 func (h *handler) slice(c *echo.Context, note string, actErr error) error {
@@ -1475,7 +1484,11 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 		v.Job, v.JobWhen = &j, js[0].CreatedAt
 	}
 	if eng.Label != "" { // an imported engine: the stream draws the badge again when it moves
-		v.Thing, v.Live = eng.Noun, v.Base+"/live?was="+url.QueryEscape(word)
+		shown := words
+		if v.Tab != slice.Tabs[0] { // only Overview draws them; a redraw elsewhere closes the open row
+			shown = service.SliceWords{}
+		}
+		v.Thing, v.Live = eng.Noun, v.Base+"/live?tab="+v.Tab+"&was="+sliceKey(sv, shown)
 	}
 	if eng.Extensions {
 		ev, err := h.orch.SliceExtensions(ctx, t.ID)
