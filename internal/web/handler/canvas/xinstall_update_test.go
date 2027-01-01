@@ -64,6 +64,9 @@ func TestXInstallUpdateOfferAtBothLevels(t *testing.T) {
 		body := c.as.do(t, "GET", c.settings, nil, true).Body.String()
 		has(t, body, "Update available", "1.3.0", `hx-get="`+c.base+`/update/review"`, "The list names another image for this version.")
 		lacks(t, body, `/update?modal=1"`)
+		status := c.as.do(t, "GET", strings.Replace(c.settings, "tab=settings", "tab=status", 1), nil, true).Body.String()
+		has(t, status, "The list names another image for this version. The installed one stays.")
+		lacks(t, status, "No warnings.")
 
 		rec := c.as.do(t, "GET", c.base+"/update/review", nil, true)
 		if rec.Code != http.StatusOK {

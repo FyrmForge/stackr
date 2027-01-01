@@ -267,7 +267,7 @@ templ row(r Row) {
 			<p class="font-mono text-xs text-rw-faint break-all">{ r.Detail }</p>
 		}
 		if r.UpdateWarn != "" {
-			<p class="text-xs text-rw-faint">{ r.UpdateWarn }</p>
+			<p class="text-xs text-rw-warn">{ r.UpdateWarn }</p>
 		}
 		if r.bar() {
 		<div class="flex flex-wrap items-center gap-2">

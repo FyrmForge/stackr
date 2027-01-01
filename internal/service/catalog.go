@@ -305,7 +305,7 @@ func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInsta
 			for _, v := range e.Versions {
 				other := catalog.Digest(v.Image) != in.Digest
 				if other && strings.TrimPrefix(v.Version, "v") == strings.TrimPrefix(version, "v") {
-					m.Warning = "The list names another image for this version."
+					m.Warning = "The list names another image for this version. The installed one stays."
 				}
 				fits, _ := catalog.Fits(v, o.cfg.Version, extmanifest.LifecycleContract)
 				if other && fits && catalog.Newer(v.Version, version) && (m.Update == "" || catalog.Newer(v.Version, m.Update)) {

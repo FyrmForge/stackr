@@ -166,6 +166,9 @@ func (x xinst) status() xui.StatusView {
 	for _, p := range x.v.Problems {
 		s.Problems = append(s.Problems, xui.Problem{Message: p.Message, Since: p.Since})
 	}
+	if m := x.v.Catalog; m != nil && m.Warning != "" {
+		s.Problems = append(s.Problems, xui.Problem{Message: m.Warning})
+	}
 	return s
 }
 

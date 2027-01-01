@@ -179,7 +179,9 @@ templ LiveStatus(s StatusView) {
 						</span>
 						<span class="flex-1 min-w-0 break-words text-rw-text">
 							{ p.Message }
-							<span class="text-rw-muted">Since @c.Time(p.Since, "02-01 15:04")</span>
+							if !p.Since.IsZero() {
+								<span class="text-rw-muted">Since @c.Time(p.Since, "02-01 15:04")</span>
+							}
 						</span>
 					</li>
 				}
@@ -441,7 +443,7 @@ templ version(v SettingsView) {
 		}
 	</div>
 	if v.UpdateWarn != "" {
-		<p class="mt-3 text-xs text-rw-faint">{ v.UpdateWarn }</p>
+		<p class="mt-3 text-xs text-rw-warn">{ v.UpdateWarn }</p>
 	}
 	if v.UpdateReview != "" {
 		<div class="mt-3 flex flex-wrap items-center gap-2">
