@@ -130,13 +130,22 @@ actions:
       #   migrate (talks to other servers), swapdb and move (other databases)
       #   cluster, monitor (see every command), client (except the connect calls):
       #     client kill, list and pause (CLIENT INFO is allowed: it shows only the caller's own connection)
-      #   function load, delete, flush, restore, kill (functions are shared by the
-      #     whole server, so one app must not replace another's code)
+      #   function (all of it: load, delete, flush, restore, kill, list, stats, dump;
+      #     functions are shared by the whole server, so one app must not replace
+      #     another's code or read it)
       #   restore, restore-asking (load a raw payload), script flush and kill,
       #     latency, slowlog (server internals)
+      #   commandlog, hotkeys: the slow and large-request logs hold the arguments of
+      #     other apps' commands (keys, values, script arguments) and the client address;
+      #     hotkeys lists the busiest keys of every database
+      #   lastsave, role: server state (last save time, replication role), not needed
+      #   memory doctor, stats, malloc-stats, purge: server-wide memory report and
+      #     actions, not needed (memory usage on one key stays allowed)
+      #   pfdebug, pfselftest: HyperLogLog internals and self test, admin only
+      #   script show (prints another app's script body), script debug (debugger)
       # Read login: the read commands only, pub/sub without publish, INFO, COMMAND,
       # the connect calls, and EVAL_RO and FCALL_RO as the only script calls.
-      blocked='-flushall -flushdb -config -acl -debug -module -shutdown -failover -save -bgsave -bgrewriteaof -replicaof -slaveof -sync -psync -replconf -migrate -swapdb -move -cluster -monitor -client -function|load -function|delete -function|flush -function|restore -function|kill -restore -restore-asking -script|flush -script|kill -latency -slowlog'
+      blocked='-flushall -flushdb -config -acl -debug -module -shutdown -failover -save -bgsave -bgrewriteaof -replicaof -slaveof -sync -psync -replconf -migrate -swapdb -move -cluster -monitor -client -function -restore -restore-asking -script|flush -script|kill -script|show -script|debug -latency -slowlog -commandlog -hotkeys -lastsave -role -memory|doctor -memory|stats -memory|malloc-stats -memory|purge -pfdebug -pfselftest'
       # the connect calls: HELLO AUTH SELECT PING ECHO QUIT RESET, CLIENT SETNAME
       # SETINFO GETNAME ID INFO (own connection only), and WHOAMI
       connect='+hello +auth +select +ping +echo +quit +reset +client|setname +client|setinfo +client|getname +client|id +client|info +acl|whoami +info +command'

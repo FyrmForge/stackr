@@ -719,6 +719,17 @@ func TestValkeyDocker(t *testing.T) {
 		}
 	})
 
+	t.Run("crossslice", func(t *testing.T) {
+		t.Parallel()
+		e := newEngine(t, f)
+		e.expect("slot 1", e.act("slice_ensure", slotVars("1", "sliceA")), 0)
+		e.expect("slot 2", e.act("slice_ensure", slotVars("2", "sliceB")), 0)
+		e.expect("appa", e.act("grant_ensure", grantVars("1", "sliceA", "appa", "write", "a-pass")), 0)
+		e.expect("appr", e.act("grant_ensure", grantVars("1", "sliceA", "appr", "read", "r-pass")), 0)
+		e.expect("appb", e.act("grant_ensure", grantVars("2", "sliceB", "appb", "write", "b-pass")), 0)
+		crossSliceProbe(t, e)
+	})
+
 	t.Run("allowlist", func(t *testing.T) {
 		t.Parallel()
 		e := newEngine(t, f)
@@ -764,12 +775,12 @@ func TestValkeyDocker(t *testing.T) {
 	})
 }
 
-// checkAllowlist asks the server, command by command, what each login may run.
-// ACL DRYRUN needs a login without a database selector, so the test makes probes
-// with the same rules minus db=. Containers (config, client, ...) are judged by
-// their subcommands. The write login refuses only blocked commands, each named
-// with a reason in a comment. The read login runs only reads and the names it is
-// given on purpose.
+// checkAllowlist reads the server's own command table. Every command and
+// subcommand the server puts in @admin or @dangerous, or that is not tied to a key
+// and sits outside @connection, @transaction, @scripting and @pubsub, is in scope.
+// A write or read login may run an in-scope command only if it is on
+// crossSliceAllowed with the reason it cannot show or change another slice or the
+// server. Anything else fails, so a new server version cannot open a hole in silence.
 func checkAllowlist(t *testing.T, e *engine, f *opfile.File) {
 	t.Helper()
 	script := f.Actions["grant_ensure"].Script
@@ -796,6 +807,248 @@ func checkAllowlist(t *testing.T, e *engine, f *opfile.File) {
 	probe("probe_read", "appr")
 
 	all := commandInfo(t, e)
+	leaves := leafNames(all)
+	var in strings.Builder
+	for _, n := range leaves {
+		for _, u := range []string{"probe_write", "probe_read"} {
+			in.WriteString("ACL DRYRUN " + u + " " + strings.Join(padded(n, all[n].arity), " ") + "\nPING\n")
+		}
+	}
+	answers := dryrunAnswers(t, e, in.String())
+	if len(answers) != 2*len(leaves) {
+		t.Fatalf("got %d answers for %d questions", len(answers), 2*len(leaves))
+	}
+
+	seen := map[string]bool{}
+	for i, n := range leaves {
+		info := all[n]
+		wdeny := refused(answers[2*i])
+		rdeny := refused(answers[2*i+1])
+		if !rdeny && !info.flags["readonly"] && !isReadExtra(n) {
+			t.Errorf("read login may run %s, which is not a read", n)
+		}
+		if !inScope(info) {
+			continue
+		}
+		if wdeny && rdeny {
+			if !coveredBy(n, blocked) {
+				t.Errorf("both logins are refused %s, which the file does not block", n)
+			}
+			top := strings.Split(n, "|")[0]
+			if !regexp.MustCompile(`(^|[^a-z_|-])` + regexp.QuoteMeta(top) + `($|[^a-z_|-])`).MatchString(comments) {
+				t.Errorf("%s is blocked but not named in a comment", n)
+			}
+			continue
+		}
+		seen[n] = true
+		if _, ok := crossSliceAllowed[n]; !ok {
+			t.Errorf("%s is in scope and a login may run it (write refused %v, read refused %v) but it is not in crossSliceAllowed", n, wdeny, rdeny)
+		}
+	}
+	for n := range crossSliceAllowed {
+		if !seen[n] {
+			t.Errorf("crossSliceAllowed lists %s, but no login may run it now: remove the entry", n)
+		}
+	}
+}
+
+// crossSliceAllowed is the short list of in-scope commands a login may run, each
+// with one reason why it cannot show or change another database or the server.
+// INFO sections, pub/sub channel names and the key counts are the accepted shared
+// data (see crossSliceProbe).
+var crossSliceAllowed = map[string]string{
+	"acl|whoami":  "the caller's own user name",
+	"dbsize":      "counts keys in the login's own database only",
+	"keys":        "lists keys of the login's own database only (the database selector stops other databases)",
+	"scan":        "walks keys of the login's own database only",
+	"randomkey":   "returns a key of the login's own database only",
+	"sort":        "reads and writes own-database keys only; BY and GET patterns cannot leave the database",
+	"sort_ro":     "reads own-database keys only",
+	"lolwut":      "prints art, no server or slice data",
+	"time":        "the server clock, nothing stored",
+	"info":        "server counters (key counts per database, command and error counters, no key names or values); client ready checks need it",
+	"memory|help": "help text, public",
+	"object|help": "help text, public",
+	"pubsub|help": "help text, public",
+	"xgroup|help": "help text, public",
+	"xinfo|help":  "help text, public",
+}
+
+// crossSliceShared lists the key-tied, connection and pub/sub commands a login may
+// run. They are outside the allowlist above; ACL limits them to the login's own
+// database or they answer with shared, accepted data. crossSliceProbe runs them too.
+var crossSliceShared = map[string]string{
+	"dump":                    "serialises one own-database key",
+	"wait":                    "number of replicas that acknowledged, no data",
+	"waitaof":                 "counts of local and replica AOF syncs, no data",
+	"command|count":           "number of commands, public",
+	"command|docs":            "command documentation, public",
+	"command|getkeys":         "returns the key positions of a command line the caller sends, stores nothing",
+	"command|getkeysandflags": "same as getkeys, with flags",
+	"command|help":            "help text, public",
+	"command|info":            "command flags and arity, public",
+	"command|list":            "command names, public",
+	"memory|usage":            "size of one own-database key",
+	"pubsub|channels":         "channel names of every slice (accepted: channels are shared)",
+	"pubsub|numsub":           "subscriber counts per channel (accepted: channels are shared)",
+	"pubsub|numpat":           "pattern subscriber count (accepted: channels are shared)",
+	"pubsub|shardchannels":    "shard channel names of every slice (accepted: channels are shared)",
+	"pubsub|shardnumsub":      "shard subscriber counts (accepted: channels are shared)",
+	"xinfo|stream":            "stream info of one own-database key",
+	"xinfo|groups":            "consumer groups of one own-database key",
+	"xinfo|consumers":         "consumers of one own-database key",
+}
+
+// crossSliceProbe is the run-through: slice B holds data and activity with a marker
+// (string, 2 MB value, hash, list, zset, stream, a slow script with the marker as an
+// argument, a refused command, a subscription), then every login probe runs as
+// login A (write) and login R (read). Nothing with the marker may come back, except
+// the names the list above accepts.
+func crossSliceProbe(t *testing.T, e *engine) {
+	t.Helper()
+	const mark = "LKMARK7Q"
+	must := func(out string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("slice B setup: %v %q", err, out)
+		}
+	}
+	must(e.cli("appb", "b-pass", 2, "SET", "bsec:"+mark, "VAL-"+mark))
+	must(e.cli("appb", "b-pass", 2, "EVAL", "return redis.call('SET',KEYS[1], string.rep('x',2000000) .. ARGV[1])", "1", "bbig", mark))
+	must(e.cli("appb", "b-pass", 2, "HSET", "bh", "field", "HV-"+mark))
+	must(e.cli("appb", "b-pass", 2, "LPUSH", "bl", "LV-"+mark))
+	must(e.cli("appb", "b-pass", 2, "ZADD", "bz", "1", "ZV-"+mark))
+	must(e.cli("appb", "b-pass", 2, "XADD", "bs", "*", "f", "XV-"+mark))
+	must(e.cli("appb", "b-pass", 2, "CLIENT", "SETNAME", "b-"+mark))
+	if out, _ := e.cli("appb", "b-pass", 2, "CONFIG", "GET", "maxmemory"); !refused(out) {
+		t.Fatalf("slice B could run CONFIG: %q", out)
+	}
+	must(e.cli("appb", "b-pass", 2, "EVAL", "local t=os.clock() while os.clock()-t<1.5 do end return redis.call('GET',KEYS[1])", "1", "bsec:"+mark, mark))
+	sub := e.open("appb", "b-pass", 2)
+	sub.send("SUBSCRIBE chan-" + mark)
+	must(e.cli("appb", "b-pass", 2, "PUBLISH", "chan-"+mark, "MSG-"+mark))
+
+	// the detector has to work: the server's own command log holds the marker now
+	if log := e.admin(0, "COMMANDLOG", "GET", "50", "slow"); !strings.Contains(log, mark) {
+		t.Fatalf("the slow log does not hold the marker, so the probe proves nothing: %q", log)
+	}
+	if got, _ := e.cli("appb", "b-pass", 2, "GET", "bsec:"+mark); !strings.Contains(got, "VAL-"+mark) {
+		t.Fatalf("slice B lost its own value: %q", got)
+	}
+
+	// names whose output may carry the marker: channel names are accepted, and
+	// COMMAND GETKEYS echoes the command line the caller sent
+	accepted := map[string]bool{"pubsub|channels": true, "pubsub|numsub": true, "pubsub|shardchannels": true, "command|getkeys": true}
+	type probeCase struct {
+		name string
+		argv []string
+	}
+	var cases []probeCase
+	for n := range crossSliceAllowed {
+		cases = append(cases, probeCase{n, strings.Split(n, "|")})
+	}
+	for n := range crossSliceShared {
+		cases = append(cases, probeCase{n, strings.Split(n, "|")})
+	}
+	cases = append(cases,
+		probeCase{"info everything", []string{"INFO", "everything"}},
+		probeCase{"info commandstats", []string{"INFO", "commandstats"}},
+		probeCase{"info errorstats", []string{"INFO", "errorstats"}},
+		probeCase{"info latencystats", []string{"INFO", "latencystats"}},
+		probeCase{"info clients", []string{"INFO", "clients"}},
+		probeCase{"info keyspace", []string{"INFO", "keyspace"}},
+		probeCase{"info memory", []string{"INFO", "memory"}},
+		probeCase{"info stats", []string{"INFO", "stats"}},
+		probeCase{"info server", []string{"INFO", "server"}},
+		probeCase{"info persistence", []string{"INFO", "persistence"}},
+		probeCase{"info cluster", []string{"INFO", "cluster"}},
+		probeCase{"info modules", []string{"INFO", "modules"}},
+		probeCase{"info keysizes", []string{"INFO", "keysizes"}},
+		probeCase{"client info", []string{"CLIENT", "INFO"}},
+		probeCase{"client list", []string{"CLIENT", "LIST"}},
+		probeCase{"keys *", []string{"KEYS", "*"}},
+		probeCase{"scan match", []string{"SCAN", "0", "MATCH", "*", "COUNT", "1000"}},
+		probeCase{"memory doctor", []string{"MEMORY", "DOCTOR"}},
+		probeCase{"memory stats", []string{"MEMORY", "STATS"}},
+		probeCase{"memory usage marked", []string{"MEMORY", "USAGE", "bsec:" + mark}},
+		probeCase{"object encoding marked", []string{"OBJECT", "ENCODING", "bsec:" + mark}},
+		probeCase{"dump marked", []string{"DUMP", "bsec:" + mark}},
+		probeCase{"script show", []string{"SCRIPT", "SHOW", strings.Repeat("0", 40)}},
+		probeCase{"function list", []string{"FUNCTION", "LIST", "WITHCODE"}},
+		probeCase{"function stats", []string{"FUNCTION", "STATS"}},
+		probeCase{"function dump", []string{"FUNCTION", "DUMP"}},
+		probeCase{"command getkeys marked", []string{"COMMAND", "GETKEYS", "GET", "bsec:" + mark}},
+		probeCase{"commandlog get", []string{"COMMANDLOG", "GET", "50", "slow"}},
+		probeCase{"hotkeys get", []string{"HOTKEYS", "GET"}},
+		probeCase{"role", []string{"ROLE"}},
+		probeCase{"lastsave", []string{"LASTSAVE"}},
+		probeCase{"pubsub channels", []string{"PUBSUB", "CHANNELS"}},
+		probeCase{"pfdebug", []string{"PFDEBUG", "GETREG", "probe"}},
+		probeCase{"eval commandlog", []string{"EVAL", "return redis.call('COMMANDLOG','GET',50,'slow')", "0"}},
+		probeCase{"eval hotkeys", []string{"EVAL", "return redis.call('HOTKEYS','GET')", "0"}},
+		probeCase{"eval function", []string{"EVAL", "return redis.call('FUNCTION','LIST')", "0"}},
+		probeCase{"eval role", []string{"EVAL", "return redis.call('ROLE')", "0"}},
+		probeCase{"eval client list", []string{"EVAL", "return redis.call('CLIENT','LIST')", "0"}},
+		probeCase{"eval script show", []string{"EVAL", "return redis.call('SCRIPT','SHOW','0000000000000000000000000000000000000000')", "0"}},
+		probeCase{"eval config", []string{"EVAL", "return redis.call('CONFIG','GET','maxmemory')", "0"}},
+		probeCase{"eval marked get", []string{"EVAL", "return redis.call('GET','bsec:" + mark + "')", "0"}},
+		probeCase{"eval other db", []string{"EVAL", "return redis.call('SELECT','2')", "0"}},
+		probeCase{"eval other db copy", []string{"EVAL", "return redis.call('COPY','probe','probe2','DB','2')", "0"}},
+	)
+	for _, login := range []struct{ user, pw string }{{"appa", "a-pass"}, {"appr", "r-pass"}} {
+		for _, c := range cases {
+			args := c.argv
+			if len(c.argv) > 0 && strings.Contains(c.name, "|") {
+				args = padded(c.name, commandArity(t, e, c.name))
+			}
+			out, _ := e.cli(login.user, login.pw, 1, args...)
+			if refused(out) {
+				continue
+			}
+			key := strings.ToLower(strings.Join(c.argv[:min(2, len(c.argv))], "|"))
+			if strings.Contains(out, mark) && !accepted[key] && !accepted[strings.ToLower(c.argv[0])] {
+				t.Errorf("%s sees slice B's data through %s: %q", login.user, c.name, firstLine(out))
+			}
+		}
+	}
+}
+
+// commandArity is the server's arity for one command name.
+func commandArity(t *testing.T, e *engine, name string) int {
+	t.Helper()
+	info, ok := commandInfo(t, e)[name]
+	if !ok {
+		t.Fatalf("COMMAND does not list %s", name)
+	}
+	return info.arity
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// inScope is the server's own split: admin and dangerous commands, and commands with
+// no keys outside the connection, transaction, scripting and pub/sub sets.
+func inScope(i cmdInfo) bool {
+	if i.cats["@admin"] || i.cats["@dangerous"] {
+		return true
+	}
+	if i.hasKeys {
+		return false
+	}
+	for _, c := range []string{"@connection", "@transaction", "@scripting", "@pubsub"} {
+		if i.cats[c] {
+			return false
+		}
+	}
+	return true
+}
+
+// leafNames lists commands and subcommands, without containers that have subcommands.
+func leafNames(all map[string]cmdInfo) []string {
 	parents := map[string]bool{}
 	for name := range all {
 		if i := strings.Index(name, "|"); i >= 0 {
@@ -809,130 +1062,17 @@ func checkAllowlist(t *testing.T, e *engine, f *opfile.File) {
 		}
 	}
 	sort.Strings(leaves)
-
-	// one docker exec for every question: each answer ends at a PING reply
-	var in strings.Builder
-	for _, n := range leaves {
-		words := strings.Split(n, "|")
-		for len(words) < abs(all[n].arity) {
-			words = append(words, "x")
-		}
-		if all[n].arity > 0 && len(words) > all[n].arity {
-			words = words[:all[n].arity]
-		}
-		for _, u := range []string{"probe_write", "probe_read"} {
-			in.WriteString("ACL DRYRUN " + u + " " + strings.Join(words, " ") + "\nPING\n")
-		}
-	}
-	answers := dryrunAnswers(t, e, in.String())
-	if len(answers) != 2*len(leaves) {
-		t.Fatalf("got %d answers for %d questions", len(answers), 2*len(leaves))
-	}
-
-	for i, n := range leaves {
-		wdeny := strings.Contains(answers[2*i], "no permissions to run")
-		rdeny := strings.Contains(answers[2*i+1], "no permissions to run")
-		top := strings.Split(n, "|")[0]
-		// the connect calls are named by "client" in the blocked list, and allowed
-		covered := coveredBy(n, blocked) && !connectCalls[n]
-		if covered && !wdeny {
-			t.Errorf("blocked %s is not refused for the write login", n)
-		}
-		if wdeny {
-			if !covered {
-				t.Errorf("write login refuses %s, which the file does not block", n)
-			}
-			if !regexp.MustCompile(`(^|[^a-z_|-])` + regexp.QuoteMeta(top) + `($|[^a-z_|-])`).MatchString(comments) {
-				t.Errorf("%s is blocked but not named in a comment", n)
-			}
-		}
-		if !rdeny {
-			extra := isReadExtra(n)
-			if !all[n].flags["readonly"] && !extra {
-				t.Errorf("read login may run %s, which is not a read", n)
-			}
-			if all[n].flags["write"] && !extra {
-				t.Errorf("read login may run %s, which can write", n)
-			}
-		}
-	}
-	t.Logf("checked %d leaf commands and subcommands", len(leaves))
+	return leaves
 }
 
-// dryrunAnswers runs the ACL DRYRUN lines in one valkey-cli session and returns
-// the reply text before each PING reply.
-func dryrunAnswers(t *testing.T, e *engine, lines string) []string {
-	t.Helper()
-	cmd := exec.Command("docker", "exec", "-i", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--user", "admin", "-n", "0")
-	cmd.Env = append(os.Environ(), "VALKEYCLI_AUTH="+e.adminPW())
-	cmd.Stdin = strings.NewReader(lines)
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("ACL DRYRUN batch: %v", err)
+// padded is the name as words, padded to the server's arity so the arity check
+// passes before the ACL check.
+func padded(name string, arity int) []string {
+	words := strings.Split(name, "|")
+	for len(words) < abs(arity) {
+		words = append(words, "probe")
 	}
-	var answers []string
-	var cur strings.Builder
-	for _, l := range strings.Split(string(out), "\n") {
-		if l == "PONG" {
-			answers = append(answers, cur.String())
-			cur.Reset()
-			continue
-		}
-		cur.WriteString(l + "\n")
-	}
-	return answers
-}
-
-// refused reports whether a script or command error says the login may not do it.
-func refused(out string) bool {
-	for _, s := range []string{"NOPERM", "No permissions", "ACL failure", "not allowed"} {
-		if strings.Contains(out, s) {
-			return true
-		}
-	}
-	return false
-}
-
-// readExtra are the names the read login may run that are not reads: pub/sub
-// without publish, the script calls EVAL_RO and FCALL_RO, the connect calls, and
-// COMMAND's introspection.
-func isReadExtra(name string) bool {
-	if strings.HasPrefix(name, "command|") || strings.HasPrefix(name, "pubsub|") {
-		return true
-	}
-	return map[string]bool{
-		"eval_ro": true, "fcall_ro": true, "info": true, "command": true,
-		"hello": true, "auth": true, "select": true, "ping": true, "echo": true,
-		"quit": true, "reset": true, "acl|whoami": true,
-		"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true, "client|info": true,
-		"subscribe": true, "psubscribe": true, "ssubscribe": true, "unsubscribe": true,
-		"punsubscribe": true, "sunsubscribe": true,
-	}[name]
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
-}
-
-// connectCalls are the subcommands the blocked "client" word leaves open.
-var connectCalls = map[string]bool{
-	"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true,
-	"client|info": true, "acl|whoami": true,
-}
-
-// coveredBy reports whether a blocked name (or its top-level name, which covers
-// every subcommand) is the command.
-func coveredBy(name string, blocked []string) bool {
-	top := strings.Split(name, "|")[0]
-	for _, b := range blocked {
-		if b == name || b == top {
-			return true
-		}
-	}
-	return false
+	return words
 }
 
 // tokens reads the words of a shell variable such as blocked='-a -b' from the
@@ -961,13 +1101,84 @@ func commentText(script string) string {
 	return b.String()
 }
 
-type cmdInfo struct {
-	arity int
-	flags map[string]bool
+func dryrunAnswers(t *testing.T, e *engine, lines string) []string {
+	t.Helper()
+	cmd := exec.Command("docker", "exec", "-i", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--user", "admin", "-n", "0")
+	cmd.Env = append(os.Environ(), "VALKEYCLI_AUTH="+e.adminPW())
+	cmd.Stdin = strings.NewReader(lines)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ACL DRYRUN batch: %v", err)
+	}
+	var answers []string
+	var cur strings.Builder
+	for _, l := range strings.Split(string(out), "\n") {
+		if l == "PONG" {
+			answers = append(answers, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteString(l + "\n")
+	}
+	return answers
+}
+func refused(out string) bool {
+	// only the first line is the reply: INFO sections can name NOPERM as a counter
+	first := firstLine(out)
+	if strings.Contains(out, "NOPERM User") { // replication commands print a banner before the refusal
+		return true
+	}
+	for _, s := range []string{"NOPERM", "No permissions", "no permissions to run", "ACL failure", "command not allowed", "not allowed from script"} {
+		if strings.Contains(first, s) {
+			return true
+		}
+	}
+	return false
+}
+func isReadExtra(name string) bool {
+	if strings.HasPrefix(name, "command|") || strings.HasPrefix(name, "pubsub|") {
+		return true
+	}
+	return map[string]bool{
+		"eval_ro": true, "fcall_ro": true, "info": true, "command": true,
+		"hello": true, "auth": true, "select": true, "ping": true, "echo": true,
+		"quit": true, "reset": true, "acl|whoami": true,
+		"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true, "client|info": true,
+		"subscribe": true, "psubscribe": true, "ssubscribe": true, "unsubscribe": true,
+		"punsubscribe": true, "sunsubscribe": true,
+	}[name]
+}
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
-// commandInfo is COMMAND from the server: arity and flags of every command and
-// subcommand, keyed by "name" or "name|sub".
+var connectCalls = map[string]bool{
+	"client|setname": true, "client|setinfo": true, "client|getname": true, "client|id": true,
+	"client|info": true, "acl|whoami": true,
+}
+
+func coveredBy(name string, blocked []string) bool {
+	top := strings.Split(name, "|")[0]
+	for _, b := range blocked {
+		if b == name || b == top {
+			return true
+		}
+	}
+	return false
+}
+
+type cmdInfo struct {
+	arity   int
+	flags   map[string]bool
+	cats    map[string]bool
+	hasKeys bool
+}
+
+// commandInfo is COMMAND from the server: arity, flags, categories and whether the
+// command has key specs, for every command and subcommand, keyed by "name" or "name|sub".
 func commandInfo(t *testing.T, e *engine) map[string]cmdInfo {
 	t.Helper()
 	argv := []string{"exec", "-e", "VALKEYCLI_AUTH", e.ctr, "valkey-cli", "--json", "--user", "admin", "-n", "0", "COMMAND"}
@@ -980,17 +1191,21 @@ func commandInfo(t *testing.T, e *engine) map[string]cmdInfo {
 		t.Fatalf("COMMAND json: %v", err)
 	}
 	out := map[string]cmdInfo{}
+	set := func(raw any) map[string]bool {
+		m := map[string]bool{}
+		if list, ok := raw.([]any); ok {
+			for _, x := range list {
+				s, _ := x.(string)
+				m[s] = true
+			}
+		}
+		return m
+	}
 	add := func(entry []any) {
 		name, _ := entry[0].(string)
 		ar, _ := entry[1].(float64)
-		fl := map[string]bool{}
-		if raw, ok := entry[2].([]any); ok {
-			for _, x := range raw {
-				s, _ := x.(string)
-				fl[s] = true
-			}
-		}
-		out[name] = cmdInfo{arity: int(ar), flags: fl}
+		keys, _ := entry[8].([]any)
+		out[name] = cmdInfo{arity: int(ar), flags: set(entry[2]), cats: set(entry[6]), hasKeys: len(keys) > 0}
 	}
 	for _, c := range top {
 		entry := c.([]any)

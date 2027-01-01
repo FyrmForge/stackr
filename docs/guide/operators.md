@@ -187,16 +187,21 @@ Blocked for both:
 | --- | --- |
 | `FLUSHALL`, `SWAPDB`, `MOVE` | They reach other databases. |
 | `FLUSHDB` | It empties the whole database at once, and no app we tried needs it. |
-| `CONFIG`, `ACL`, `DEBUG`, `MODULE`, `SHUTDOWN`, `FAILOVER`, `CLUSTER`, `LATENCY`, `SLOWLOG` | They control the server or look inside it. |
+| `CONFIG`, `ACL`, `DEBUG`, `MODULE`, `SHUTDOWN`, `FAILOVER`, `CLUSTER`, `LATENCY`, `ROLE`, `LASTSAVE`, `PFDEBUG`, `PFSELFTEST`, and `MEMORY DOCTOR`, `STATS`, `MALLOC-STATS`, `PURGE` | They control the server or look inside it. |
+| `SLOWLOG`, `COMMANDLOG`, `HOTKEYS` | They show the keys and values of other apps. |
 | `SAVE`, `BGSAVE`, `BGREWRITEAOF` | They write the server's files. |
 | `REPLICAOF`, `SLAVEOF`, `SYNC`, `PSYNC`, `REPLCONF`, `MIGRATE` | They copy data to or from other servers. |
 | `MONITOR`, `CLIENT LIST`, `CLIENT KILL`, `CLIENT PAUSE` and the other `CLIENT` commands | They see or stop other apps. |
-| `FUNCTION LOAD`, `DELETE`, `FLUSH`, `RESTORE`, `KILL`, and `SCRIPT FLUSH`, `KILL` | Functions and scripts are shared by the whole server. |
+| `FUNCTION` (all of it), and `SCRIPT FLUSH`, `KILL`, `SHOW`, `DEBUG` | Functions and scripts are shared by the whole server. Calling them with `FCALL` and `EVAL` works. |
 | `RESTORE` | It loads raw data. |
 
 `COPY` works inside the login's own database.
 
-A login can still see two things about its neighbours: how many keys each database holds, through `INFO`, and the names of channels in use, through `PUBSUB CHANNELS`. Apps that must not see that need their own instance.
+A login can still see three things about its neighbours: how many keys each database holds and which commands the server runs, through `INFO`, and the names of channels in use, through `PUBSUB CHANNELS`. Apps that must not see that need their own instance.
+
+### What the slices share
+
+Memory has no limit per slice. One app that fills the memory makes writes fail for every app on the instance, or the node runs out. A script that runs longer than 5 seconds makes the other apps get `BUSY` until it ends. Restart the instance to stop it. Give an app that can do either of these its own instance.
 
 Python RQ logs `CLIENT LIST command not supported` when it starts. It works without it.
 
