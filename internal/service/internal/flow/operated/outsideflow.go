@@ -281,12 +281,21 @@ func (f *Flow) outsideReconcile(ctx context.Context, it store.Tile, m store.Oper
 			continue
 		}
 		if p.State == "deleting" {
-			if err := f.dropSlice(ctx, it, m, o, p, true); err != nil && !isAnswer(err) {
+			drop, err := f.dropWanted(ctx, p)
+			if err != nil {
 				return err
 			}
-			continue
+			if drop {
+				if err := f.dropSlice(ctx, it, m, o, p, true); err != nil && !isAnswer(err) {
+					return err
+				}
+				continue
+			}
+			// set to keep since: the data waits for the next removal, only the
+			// logins on their way out still go
+		} else {
+			live = append(live, p)
 		}
-		live = append(live, p)
 		bs, err := f.Instances.Bindings(ctx, p.ID)
 		if err != nil {
 			return err
@@ -520,12 +529,26 @@ func (f *Flow) forgetSlice(ctx context.Context, instanceID string, p store.Provi
 	return f.Instances.ReleaseSlot(ctx, instanceID, p.DBName)
 }
 
+// dropWanted says p's removal still means to drop its data: On remove can be
+// set to keep after a drop failed, and an ephemeral env drops whatever it says.
+func (f *Flow) dropWanted(ctx context.Context, p store.Provision) (bool, error) {
+	t, err := f.Tiles.Get(ctx, p.TileID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil || t.OnRemove != nil && *t.OnRemove == tile.Drop {
+		return err == nil, err
+	}
+	e, err := f.Envs.Get(ctx, t.EnvironmentID)
+	return err == nil && e.Type == environment.Ephemeral, err
+}
+
 // dropFailed is a failed slice_drop with the way out: a removal with on_remove
 // keep calls the drop off. An ephemeral env drops whatever the tile says, and
 // an unheard outcome is not a failure yet.
 func (f *Flow) dropFailed(ctx context.Context, p store.Provision, err error) error {
-	c, ok := errs.IsConflict(err)
-	if !isAnswer(err) || !ok {
+	var a answered
+	if !errors.As(err, &a) {
 		return fmt.Errorf("drop %s: %w", p.DBName, err)
 	}
 	t, terr := f.Tiles.Get(ctx, p.TileID)
@@ -540,7 +563,7 @@ func (f *Flow) dropFailed(ctx context.Context, p store.Provision, err error) err
 	if t.OnRemove == nil || *t.OnRemove != tile.Drop { // set already: a slice never made
 		way = "Remove it again to keep what is there."
 	}
-	return answered{errs.Conflictf("drop %s: %s. %s", p.DBName, strings.TrimSuffix(c.Msg, "."), way), refused(err)}
+	return answered{errs.Conflictf("drop %s: %s. %s", p.DBName, strings.TrimSuffix(a.Error(), "."), way), a.refused}
 }
 
 // dropDone says p's own slice_drop ran and ended well though nobody heard it.

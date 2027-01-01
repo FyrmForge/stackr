@@ -249,6 +249,7 @@ func TestOutsideLostOutcome(t *testing.T) {
 	_, err := k.f.Bind(ctx, p, k.api, "write")
 	must(t, err)
 	k.kv.Answer("slice_drop", lost)
+	k.onRemove(t, "drop")
 	if err := k.f.Drop(ctx, p, true, &bytes.Buffer{}); err == nil {
 		t.Fatal("drop answered")
 	}
@@ -578,18 +579,32 @@ func (k *kvWorld) gone(t *testing.T) {
 func TestOutsideKeepWhileDropping(t *testing.T) {
 	k := kvSetup(t)
 	p, _ := k.bound(t)
-	s, err := k.st.Tiles.Get(ctx, k.orders.ID)
-	must(t, err)
-	drop := "drop"
-	s.OnRemove = &drop
-	must(t, k.st.Tiles.Update(ctx, s))
-	k.kv.Answer("slice_drop", servicetest.KVAnswer{Code: 1})
-	err = k.f.Drop(ctx, p, true, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "On remove: keep") {
-		t.Fatalf("drop = %v", err)
+	k.onRemove(t, "drop")
+	for _, code := range []int{1, 20} { // failed, refused
+		k.kv.Answer("slice_drop", servicetest.KVAnswer{Code: code})
+		err := k.f.Drop(ctx, p, true, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "On remove: keep") {
+			t.Fatalf("drop, exit %d = %v", code, err)
+		}
+	}
+	// the setting alone stops the retry, before the next removal
+	k.onRemove(t, "keep")
+	n := len(k.kv.Calls)
+	k.tick()
+	if slices.Contains(k.kv.Actions()[n:], "slice_drop") || len(k.kv.Slices) != 1 {
+		t.Fatal("the loop dropped data set to keep")
 	}
 	must(t, k.f.Drop(ctx, p, false, &bytes.Buffer{}))
 	k.keptWith(t, p.DBName)
+}
+
+// onRemove sets what removing the orders slice does.
+func (k *kvWorld) onRemove(t *testing.T, to string) {
+	t.Helper()
+	s, err := k.st.Tiles.Get(ctx, k.orders.ID)
+	must(t, err)
+	s.OnRemove = &to
+	must(t, k.st.Tiles.Update(ctx, s))
 }
 
 // A drop nobody heard the end of is settled before it is called off.

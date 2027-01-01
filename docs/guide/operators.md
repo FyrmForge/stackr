@@ -142,6 +142,8 @@ When a slice is removed, what happens to its data depends on its `on_remove` set
 
 Set it in the slice's drawer, under On remove, or with `stkr slice on-remove <slice> keep|drop`. The CLI asks first when you set `drop`. Removing a slice with `drop` asks `Drop <slice> and delete its data? stackr backs up <instance> first, which stops it briefly for every app on it.`
 
+If the drop fails, stackr keeps trying while On remove is `drop`. Set it to `keep` to stop that, then remove the slice again: it goes and its data stays.
+
 To free the slot of kept data:
 
 1. Add the same slice back: same stack, same env and same name. It gets the same slot, and its data is back.
