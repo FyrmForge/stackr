@@ -19,8 +19,9 @@ type Change = planfile.Change
 
 // Plan is what applying the file would do, in the order apply walks it:
 // server params, connector shares, settings and the cascade rung, backup
-// dests, domains, routes, orgs, Postgres recipes, nodes and placements, then the ticked removals. Blockers refuse
-// the apply; Notes do not. Flat in JSON: the stored row reads the same as
+// dests, domains, routes, orgs, Postgres recipes, nodes and placements, then
+// the ticked removals, then connector lists. Blockers refuse the apply; Notes do
+// not. Flat in JSON: the stored row reads the same as
 // planfile.Plan.
 type Plan struct{ planfile.Plan }
 
@@ -29,7 +30,7 @@ type Plan struct{ planfile.Plan }
 func (p *Plan) Summary() string {
 	return p.Plan.Summary(func(kind string) bool {
 		switch kind {
-		case "org-create", "placement", "route", "dest", "domain", "param", "connector-share", "pg-extension":
+		case "org-create", "placement", "route", "dest", "domain", "param", "connector-share", "pg-extension", "catalog-add":
 			return true
 		}
 		return false

@@ -99,6 +99,7 @@ type Tables struct {
 	ConnectorGrants           ConnectorGrantStore
 	ConnectorKV               ConnectorKVStore
 	IngressCutovers           IngressCutoverStore
+	CatalogLists              CatalogListStore
 }
 
 func bind(q querier, box *secrets.Box) Tables {
@@ -171,6 +172,7 @@ func bind(q querier, box *secrets.Box) Tables {
 		ConnectorGrants:           connectorGrants{q},
 		ConnectorKV:               connectorKV{q, box},
 		IngressCutovers:           ingressCutovers{q},
+		CatalogLists:              catalogLists{crud[CatalogList]{q, box, catalogListsT}},
 	}
 }
 

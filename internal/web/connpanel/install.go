@@ -12,6 +12,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -29,7 +31,7 @@ const installSteps = 3
 // InstallKind is the picker's last row, for a level whose viewer may
 // install.
 func (p Panel) InstallKind(c *echo.Context) connectors.Kind {
-	return connectors.Kind{Name: "Install a connector", Hint: "Run one somebody else wrote.", URL: p.Base(c) + "/install"}
+	return connectors.Kind{Name: "Install from an image", Hint: "Type the image of a connector somebody else wrote.", URL: p.Base(c) + "/install"}
 }
 
 // MountInstall adds the install and update screens under prefix behind
@@ -37,11 +39,16 @@ func (p Panel) InstallKind(c *echo.Context) connectors.Kind {
 // guard like their neighbours.
 func (p Panel) MountInstall(g *echo.Group, prefix string, gate echo.MiddlewareFunc) {
 	g.GET(prefix+"/tailscale", p.tailscaleInstalled, gate)
-	g.POST(prefix+"/tailscale", p.tailscalePick, gate)
 	g.GET(prefix+"/install", p.installForm, gate)
 	g.POST(prefix+"/install", p.installPlan, gate)
 	g.POST(prefix+"/install/apply", p.installApply, gate)
+	g.GET(prefix+"/catalog/results", p.catalogResults, gate)
+	g.GET(prefix+"/catalog/refresh", p.catalogRefresh, gate)
+	stream.GET(g, prefix+"/catalog/live", wire.Flip, p.catalogLive, gate)
+	g.POST(prefix+"/catalog/pick", p.catalogPick, gate)
+	g.POST(prefix+"/catalog/retry", p.catalogTry, gate)
 	g.GET(prefix+"/installs/:install/update", p.updateForm, gate)
+	g.GET(prefix+"/installs/:install/update/review", p.updateReview, gate)
 	g.POST(prefix+"/installs/:install/update", p.updatePlan, gate)
 	g.POST(prefix+"/installs/:install/update/apply", p.updateApply, gate)
 }
@@ -263,7 +270,7 @@ func (p Panel) tsDetails(c *echo.Context, installID string) *connectors.ReviewVi
 // GET <base>/tailscale: the form of a Tailscale connector that is installed
 // and not connected; nothing is installed by a GET.
 func (p Panel) tailscaleInstalled(c *echo.Context) error {
-	if p.Org(c) != nil || p.Orch.TailscaleInstallRef() == "" {
+	if p.Org(c) != nil {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
 	live := p.joinLive(c) // before the join is read: one that ends in between still sends
@@ -292,50 +299,6 @@ func (p Panel) tailscaleInstalled(c *echo.Context) error {
 		v.JoiningLive = live
 	}
 	return respond.HTML(c, http.StatusOK, connectors.Setup(v))
-}
-
-// POST <base>/tailscale opens the bundled image's review or existing setup.
-func (p Panel) tailscalePick(c *echo.Context) error {
-	ctx, by := applyCtx(c), middleware.Principal(c)
-	ref := p.Orch.TailscaleInstallRef()
-	if p.Org(c) != nil || ref == "" {
-		return middleware.HTTPError(errs.ErrNotFound)
-	}
-	status, err := p.Orch.TailscaleStatus(ctx, by)
-	if err != nil {
-		return middleware.HTTPError(err)
-	}
-	if !status.Installed {
-		plan, err := p.Orch.PlanConnectorInstall(ctx, by, service.ConnectorPlanIn{Image: ref, SupportsLifecycle: true})
-		if err != nil {
-			return p.tailscalePickFailed(c, err)
-		}
-		if plan.Contract >= 2 {
-			v := p.reviewView(c, plan, ref, "", false, nil, posted{}, "")
-			v.Back = p.Back(c)
-			return respond.HTML(c, http.StatusOK, templ.Join(connectors.InstallReview(v), connectors.ModalTitle(tsAddTitle)))
-		}
-	}
-	id, fresh, err := p.Orch.InstallTailscale(ctx, by)
-	if err != nil {
-		return p.tailscalePickFailed(c, err)
-	}
-	view, err := p.Orch.ConnectorInstallOf(ctx, by, nil, id)
-	if err != nil {
-		return middleware.HTTPError(err)
-	}
-	if view.Lifecycle != nil {
-		return lifecycleDrawer(c, id)
-	}
-	return p.tailscaleSetup(c, id, fresh)
-}
-
-func (p Panel) tailscalePickFailed(c *echo.Context, err error) error {
-	msg, ok := refusal(err)
-	if !ok {
-		msg = "Could not install the connector."
-	}
-	return respond.HTML(c, http.StatusUnprocessableEntity, templ.Join(connectors.InstallFailed(msg, p.Base(c)+"/tailscale", p.Back(c)), connectors.ModalTitle(tsAddTitle)))
 }
 
 // GET <base>/install (?image=, ?reg_user= kept from a step back): step 1,
@@ -422,7 +385,7 @@ func (p Panel) installApply(c *echo.Context) error {
 		view, err = p.Orch.InstallConnector(ctx, middleware.Principal(c), in)
 		if err == nil && view.Lifecycle == nil && p.Org(c) == nil && p.Orch.IsTailscaleInstall(ctx, view.ID) {
 			// one dialog: the install is done, the connector's setup follows
-			return p.tailscaleSetup(c, view.ID, false)
+			return p.tailscaleSetup(c, view.ID, true)
 		}
 	}
 	if err != nil {
@@ -452,6 +415,9 @@ func (p Panel) installRefused(ctx context.Context, c *echo.Context, in service.C
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, false, cmp.Or(in.Source, in.Image), in.User, msg)))
 	}
 	v := p.reviewView(c, pl, cmp.Or(in.Source, in.Image), in.User, in.User != "" || in.Password != "", nil, got, msg)
+	if from := c.FormValue("from"); from != "" { // picked from a list: back to the search, not to a typed image
+		v.From, v.Back = from, p.Back(c)
+	}
 	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallReview(v))
 }
 
@@ -471,6 +437,35 @@ func (p Panel) updateForm(c *echo.Context) error {
 		return respond.HTML(c, http.StatusOK, body)
 	}
 	return respond.HTML(c, http.StatusOK, connectors.Modal("Update "+cur.Label, "", body))
+}
+
+// GET <base>/installs/:install/update/review: the review of the list's newer
+// version for this install, today's, with no typing step. Without an offer
+// the typed step answers.
+func (p Panel) updateReview(c *echo.Context) error {
+	ctx, by, org, id := c.Request().Context(), middleware.Principal(c), p.Org(c), c.Param("install")
+	cur, err := p.Orch.ConnectorInstallOf(ctx, by, org, id)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	image := ""
+	if cur.Catalog != nil {
+		image = cur.Catalog.UpdateImage
+	}
+	if image == "" {
+		return p.updateForm(c)
+	}
+	pl, err := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: image, SupportsLifecycle: true})
+	if err != nil {
+		msg, ok := refusal(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.Modal("Update "+cur.Label, "", connectors.InstallImage(p.imageView(c, true, image, "", msg))))
+	}
+	v := p.reviewView(c, pl, image, "", false, &cur, posted{}, "")
+	v.Back = p.updateURL(c) + "?" + url.Values{"body": {"1"}, "image": {image}}.Encode()
+	return respond.HTML(c, http.StatusOK, connectors.Modal("Update "+cur.Label, "", connectors.InstallReview(v)))
 }
 
 // POST <base>/installs/:install/update (image, reg_user, reg_pass): read the

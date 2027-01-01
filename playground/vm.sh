@@ -6,7 +6,7 @@
 #   playground/vm.sh deploy                push the bundle and upgrade the running cluster to it
 #   playground/vm.sh sync                  push playground/ to the VM and nixos-rebuild switch
 #   playground/vm.sh connector-example     build the example connector images (1.0.0, 1.1.0), put them in the VM's registry
-#   playground/vm.sh connector-tailscale  build the dev Tailscale connector (fake API, playground Headscale, Pebble CA baked in), put it in the VM's registry
+#   playground/vm.sh connector-tailscale  build the dev Tailscale connector from ../stackr-connectors (fake API, playground Headscale, Pebble CA baked in), put it in the VM's registry
 #   playground/vm.sh nodes [args]          run nodes.sh on the VM (default: up --local /root/out)
 #   playground/vm.sh ssh [cmd]             a shell (or one command) on the VM
 #   playground/vm.sh start | stop          boot it, or shut it down cleanly
@@ -322,18 +322,20 @@ connector_example() {
 	nodes connector-example
 }
 
-# The Tailscale connector of this checkout on top of the release Dockerfile: the fake Tailscale API,
-# the playground Headscale as control server, and the Pebble API CA (headscale.stackr.test is signed by it).
-# The label with the manifest comes from the base image. nodes.sh connector-tailscale pushes it and prints the digest ref.
+# The Tailscale connector from the FyrmForge/stackr-connectors checkout (STACKR_CONNECTORS, default ../stackr-connectors)
+# on top of the release Dockerfile: the fake Tailscale API, the playground Headscale as control server, and the Pebble
+# API CA (headscale.stackr.test is signed by it). The label with the manifest comes from the base image.
+# nodes.sh connector-tailscale pushes it and prints the digest ref.
 connector_tailscale() {
-	local dir=cmd/stackr-tailscale tag=203.0.113.1:5002/stackr-tailscale:dev ctx
+	local src="${STACKR_CONNECTORS:-$ROOT/../stackr-connectors}/connectors/tailscale" tag=203.0.113.1:5002/stackr-tailscale:dev ctx
+	[[ -f $src/manifest.yml ]] || { echo "no connector at $src: clone FyrmForge/stackr-connectors next to this checkout, or set STACKR_CONNECTORS" >&2; exit 1; }
 	mkdir -p "$CACHE"
 	ctx="$(mktemp -d "$CACHE/ctx.XXXXXX")"
-	cp -r "$ROOT/$dir" "$ctx/src"
+	cp -r "$src" "$ctx/src"
 	# debug logs: tsnet's own output goes through the connector's logger at debug level
 	sed -i 's/slog.NewTextHandler(os.Stderr, nil)/slog.NewTextHandler(os.Stderr, \&slog.HandlerOptions{Level: slog.LevelDebug})/' "$ctx/src/main.go"
 	grep -q LevelDebug "$ctx/src/main.go" || { echo "main.go changed: fix connector_tailscale in $0" >&2; exit 1; }
-	docker build -q -f "$ctx/src/Dockerfile" --build-arg "MANIFEST=$(cat "$ROOT/$dir/manifest.yml")" -t stackr-tailscale-base "$ctx/src"
+	docker build -q -f "$ctx/src/Dockerfile" --build-arg "MANIFEST=$(cat "$src/manifest.yml")" -t stackr-tailscale-base "$ctx/src"
 	# api root (headscale.stackr.test) plus every ACME issuing root Pebble has had (the private listener's chain)
 	vssh 'cat /var/lib/playground/pebble/api-root.pem /var/lib/playground/pebble/roots.pem' >"$ctx/api-root.pem"
 	cat >"$ctx/Dockerfile" <<'DOCKER'

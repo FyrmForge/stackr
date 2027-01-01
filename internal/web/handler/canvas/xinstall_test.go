@@ -630,6 +630,26 @@ func TestXInstallLiveWordFromDraw(t *testing.T) {
 
 var _ = service.CanvasHome
 
+// An update or a warning from the lists changes the word, so the open drawer
+// draws it again; with no match the word is what it was.
+func TestXInstallWordMovesWithTheLists(t *testing.T) {
+	v := service.ConnectorInstallView{NodeID: "n1", Version: "1.0.0", Digest: "sha256:a"}
+	base := canvas.XWord(v)
+	if got := canvas.XWord(service.ConnectorInstallView{NodeID: "n1", Version: "1.0.0", Digest: "sha256:a", Catalog: &service.CatalogMatch{List: "Acme"}}); got != base {
+		t.Errorf("a match with no update moved the word")
+	}
+	for name, m := range map[string]*service.CatalogMatch{
+		"update":  {Update: "1.1.0", UpdateImage: "ghcr.io/acme/x:1.1.0@sha256:b"},
+		"warning": {Warning: "The list names another image for this version."},
+	} {
+		w := v
+		w.Catalog = m
+		if canvas.XWord(w) == base {
+			t.Errorf("%s: the word did not move", name)
+		}
+	}
+}
+
 // dropOwners takes the owner role of the org away from everyone, while
 // streams are open.
 func (r xrig) dropOwners(t *testing.T) {
@@ -806,7 +826,7 @@ func TestXInstallTailscaleLifecycleRemovalWarnsOfPanelLoss(t *testing.T) {
 		Label: "Tailscale", Perms: []string{"lifecycle.remove.storage", "lifecycle.remove.public_internet", "lifecycle.remove.account_settings"},
 	})
 	ctx := t.Context()
-	raw, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	raw, err := os.ReadFile("../../../service/internal/extmanifest/testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

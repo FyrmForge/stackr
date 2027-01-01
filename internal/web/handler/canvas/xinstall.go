@@ -94,9 +94,14 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 	return x, err
 }
 
-// xword is the word the drawer draws and its stream compares.
+// xword is the word the drawer draws and its stream compares. The lists'
+// update and warning are in it, so one that appears is drawn at once.
 func xword(v service.ConnectorInstallView) string {
-	return v.Word() + "/" + v.NodeID + "/" + strconv.Itoa(v.MemoryMB) + "/" + strconv.FormatFloat(v.CPU, 'f', -1, 64) + "/" + v.Digest + "/" + v.Version + "/" + strconv.Itoa(v.Connections) + "/" + strconv.FormatBool(v.Lifecycle != nil)
+	var up, img, warn string
+	if m := v.Catalog; m != nil {
+		up, img, warn = m.Update, m.UpdateImage, m.Warning
+	}
+	return v.Word() + "/" + v.NodeID + "/" + strconv.Itoa(v.MemoryMB) + "/" + strconv.FormatFloat(v.CPU, 'f', -1, 64) + "/" + v.Digest + "/" + v.Version + "/" + strconv.Itoa(v.Connections) + "/" + strconv.FormatBool(v.Lifecycle != nil) + "/" + up + "/" + img + "/" + warn
 }
 
 // frame is the shell the tile drawer uses: title, status word, the tab strip
@@ -161,6 +166,9 @@ func (x xinst) status() xui.StatusView {
 	for _, p := range x.v.Problems {
 		s.Problems = append(s.Problems, xui.Problem{Message: p.Message, Since: p.Since})
 	}
+	if m := x.v.Catalog; m != nil && m.Warning != "" {
+		s.Problems = append(s.Problems, xui.Problem{Message: m.Warning})
+	}
 	return s
 }
 
@@ -202,6 +210,13 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 		UpdateURL:   x.panel + "/installs/" + x.id + "/update?modal=1",
 		Connections: x.v.Connections,
 		ListURL:     x.list,
+	}
+	// an update on offer is reviewed at once; the typed step stays for another image
+	if m := x.v.Catalog; m != nil {
+		v.UpdateWarn = m.Warning
+		if m.UpdateImage != "" {
+			v.UpdateReview, v.UpdateTo = x.panel+"/installs/"+x.id+"/update/review", m.Update
+		}
 	}
 	if ns, err := h.orch.ConnectorNodes(ctx, x.p, x.org, x.id); err == nil {
 		for _, n := range ns {

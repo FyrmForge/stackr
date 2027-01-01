@@ -100,9 +100,14 @@ func (l *Leaf) Latest(ctx context.Context, installID string) (store.ConnectorLif
 	return l.runs.GetLatest(ctx, installID)
 }
 
-// Activated reports whether this installation finished its install run.
+// Activated reports whether this installation finished a run that activated
+// it: its install, or the upgrade that moved a contract 1 install here.
 func (l *Leaf) Activated(ctx context.Context, installID string) (bool, error) {
-	return l.runs.HasResult(ctx, installID, Install, Done)
+	done, err := l.runs.HasResult(ctx, installID, Install, Done)
+	if done || err != nil {
+		return done, err
+	}
+	return l.runs.HasResult(ctx, installID, Upgrade, Done)
 }
 
 func (l *Leaf) ListOpen(ctx context.Context) ([]store.ConnectorLifecycleRun, error) {

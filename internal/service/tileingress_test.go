@@ -57,8 +57,9 @@ func TestTileIngressDefaultApplies(t *testing.T) {
 	if v.Set != "" || v.Picked != "proxy" || v.Label != "Fake proxy" || v.Why != "From acme.dev." || v.Connector == "" || v.ConnectorID != conn {
 		t.Errorf("view = %+v", v)
 	}
-	if len(v.Choices) != 2 || v.Choices[0].Name != tileingress.Direct || v.Choices[1].Hint == "" {
-		t.Errorf("choices = %+v, want direct and proxy", v.Choices)
+	// Tailscale shows disabled: the built-in connector list offers it
+	if len(v.Choices) != 3 || v.Choices[0].Name != tileingress.Direct || v.Choices[1].Hint == "" || !v.Choices[2].Disabled {
+		t.Errorf("choices = %+v, want direct, proxy and tailscale off", v.Choices)
 	}
 	rows, _ := env.Store.DNSRecords.List(ctx)
 	if len(rows) != 1 || rows[0].Options["proxied"] != "true" {

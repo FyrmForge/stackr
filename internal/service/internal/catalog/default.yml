@@ -1,0 +1,18 @@
+catalog: 1
+name: FyrmForge
+entries:
+  - kind: connector
+    name: tailscale
+    label: Tailscale
+    hint: Serves private sites over your tailnet or Headscale.
+    publisher: FyrmForge
+    source: https://github.com/FyrmForge/stackr-connectors/tree/master/connectors/tailscale
+    versions:
+      - version: 0.8.74
+        image: ghcr.io/fyrmforge/stackr-tailscale:0.8.74@sha256:e2f5352a521e11416a76b70593657ccf94dad36fe58a8872b78ebc28aaca150b
+        contract: 2
+        stackr: ">=0.8.74"
+      - version: 0.8.75
+        image: ghcr.io/fyrmforge/stackr-tailscale:0.8.75@sha256:8db751e4cd7c385a38a75b20b313c594aa2cf4cf593ec89d063a6856e74dc318
+        contract: 2
+        stackr: ">=0.8.74"

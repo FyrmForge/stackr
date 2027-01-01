@@ -586,3 +586,52 @@ func TestServerWizardCertificates(t *testing.T) {
 		t.Error("summary does not name the managed domain")
 	}
 }
+
+// The certificates step lists the DNS connector with its newer version on a
+// list, but that step has no install route: the row offers no Update.
+func TestServerDNSStepRowOffersNoUpdate(t *testing.T) {
+	s := newSrvSite(t)
+	ctx := context.Background()
+	root := s.env.User(t, "root@x.test", true)
+	adm := s.env.Session(t, root)
+	by, err := s.env.Orch.SessionPrincipal(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.env.Connectors(t).Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read", "nodes.read"))
+	in, err := s.env.Orch.InstallConnector(ctx, by, service.ConnectorInstallIn{
+		SupportsLifecycle: true, Image: "ghcr.io/acme/dns:1", Digest: servicetest.Digest("a"), Approved: []string{"addresses.read", "nodes.read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.env.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: service.ConnectorKindName(in.ID), Values: map[string]string{"token": "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	list := `catalog: 1
+name: Acme
+entries:
+  - kind: connector
+    name: example-dns
+    label: Example DNS
+    hint: Keeps your records.
+    publisher: Acme
+    versions:
+      - version: 1.0.0
+        image: ghcr.io/acme/dns:1@` + servicetest.Digest("a") + `
+        contract: 2
+      - version: 1.1.0
+        image: ghcr.io/acme/dns:2@` + servicetest.Digest("b") + `
+        contract: 2
+`
+	s.env.CatalogList(t, "Acme", "https://lists.example/acme.yml", list, "")
+	body := s.do(adm, "GET", setup.ServerBase+"/ui/certificates", nil, false).Body.String()
+	if !strings.Contains(body, "Example DNS") {
+		t.Fatalf("the DNS connector is not listed:\n%s", body)
+	}
+	for _, w := range []string{"Update available", "/update/review", ">Update</button>"} {
+		if strings.Contains(body, w) {
+			t.Errorf("the setup step offers an update (%q):\n%s", w, body)
+		}
+	}
+}

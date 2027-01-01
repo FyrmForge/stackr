@@ -89,11 +89,8 @@ func TestUpdateAndJobsExcludeEachOther(t *testing.T) {
 		if up, _ := w.orch.TailscaleUpdate(ctx); up {
 			t.Errorf("%s: TailscaleUpdate says yes", name)
 		}
-		if err := w.orch.StartUpdateTailscale(ctx, adminP()); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: StartUpdateTailscale = %v", name, err)
-		}
-		if _, err := w.orch.UpdateTailscale(ctx, adminP()); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: UpdateTailscale = %v", name, err)
+		if err := updateTS(w); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: UpdateConnectorInstall = %v", name, err)
 		}
 		if w.orch.ts.updating(id) {
 			t.Errorf("%s: an update started", name)
@@ -146,9 +143,11 @@ func TestFirstJoinHoldBlocksUpdate(t *testing.T) {
 		if st.Blocked != want {
 			t.Fatalf("%s: Blocked = %v", why, st.Blocked)
 		}
-		err1, err2 := w.orch.StartUpdateTailscale(ctx, adminP()), error(nil)
-		_, err2 = w.orch.UpdateTailscale(ctx, adminP())
-		if want && (err1 == nil || !strings.Contains(err1.Error(), "still joining") || err2 == nil || !strings.Contains(err2.Error(), "still joining")) {
+		if !want {
+			return
+		}
+		err1, err2 := updateTS(w), updateTS(w)
+		if err1 == nil || !strings.Contains(err1.Error(), "still joining") || err2 == nil || !strings.Contains(err2.Error(), "still joining") {
 			t.Fatalf("%s: update paths %v / %v", why, err1, err2)
 		}
 	}

@@ -48,6 +48,8 @@ func ServerPlanView(p service.ServerConfigPlan) components.PlanView {
 				cv.Kind = "create"
 				cv.Tile = strings.TrimSpace(strings.TrimSuffix(ch.Kind, "-create") + " " + ch.Tile)
 			}
+		case "catalog-add":
+			cv.Kind, cv.Tile = "create", "catalog "+ch.Tile
 		}
 		pv.Changes = append(pv.Changes, cv)
 	}

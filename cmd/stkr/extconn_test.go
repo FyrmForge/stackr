@@ -161,3 +161,15 @@ func TestInstallTailscaleAliasCLI(t *testing.T) {
 		}
 	}
 }
+
+// The install sends the reference as typed as its source, so the next update
+// form shows the tag the person picked; the image installed stays the reviewed one.
+func TestInstallConnectorKeepsTypedSourceCLI(t *testing.T) {
+	r := plansrv(t)
+	if code, _, errw := cli(t, "org", "connectors", "install", "ghcr.io/acme/dns:1", "-y"); code != 0 {
+		t.Fatalf("install = %d %s", code, errw)
+	}
+	if len(r.reqs) != 2 || !strings.Contains(r.reqs[1], `"image":"ghcr.io/acme/dns@sha256:aa"`) || !strings.Contains(r.reqs[1], `"source":"ghcr.io/acme/dns:1"`) {
+		t.Fatalf("install request = %q", r.reqs)
+	}
+}

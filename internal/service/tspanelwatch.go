@@ -53,7 +53,7 @@ func (o *Orchestrator) TailscalePanelNote(ctx context.Context) string {
 	if err != nil || !bound || b.State != tsActive || b.ConnectorID == "" {
 		return "The panel is tailnet-only and its connector is unavailable."
 	}
-	if o.tsSilent(b.InstallID, time.Now()) {
+	if !o.tsUpdating(ctx, b.InstallID) && o.tsSilent(b.InstallID, time.Now()) {
 		return "The panel is tailnet-only and its connector is not answering."
 	}
 	return ""

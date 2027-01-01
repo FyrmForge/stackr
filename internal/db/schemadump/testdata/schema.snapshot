@@ -128,6 +128,19 @@ table bindings
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (provision_id,consumer_tile_id)
   sql CREATE TABLE bindings ( id TEXT PRIMARY KEY, provision_id TEXT NOT NULL REFERENCES provisions (id) ON DELETE CASCADE, consumer_tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, access TEXT NOT NULL CHECK (access IN ('read', 'write')), db_user TEXT NOT NULL, db_password TEXT NOT NULL, -- encrypted outputs TEXT NOT NULL, -- encrypted JSON created_at DATETIME NOT NULL, UNIQUE (provision_id, consumer_tile_id) )
+table catalog_lists
+  col id TEXT notnull=0 default=- pk=1
+  col url TEXT notnull=1 default=- pk=0
+  col name TEXT notnull=1 default=- pk=0
+  col enabled INTEGER notnull=1 default=1 pk=0
+  col body TEXT notnull=1 default='' pk=0
+  col fetched_at TIMESTAMP notnull=0 default=- pk=0
+  col tried_at TIMESTAMP notnull=0 default=- pk=0
+  col error TEXT notnull=1 default='' pk=0
+  col created_at TIMESTAMP notnull=1 default=- pk=0
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (url)
+  sql CREATE TABLE catalog_lists ( id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, body TEXT NOT NULL DEFAULT '', fetched_at TIMESTAMP, tried_at TIMESTAMP, error TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL )
 table cluster_ca
   col id INTEGER notnull=0 default=- pk=1
   col current_fp TEXT notnull=1 default=- pk=0

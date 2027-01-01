@@ -2481,6 +2481,7 @@ stkr org connectors install <image> [flags]
 ```
       --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
       --cpu float                         CPU limit in cores (default: what the connector asks for)
+      --list string                       the connector list to take a name from, by name or id (needed when two lists have it)
       --memory int                        memory limit in MB (default: what the connector asks for)
       --node string                       the node it runs on, by name or id (default: the controller)
       --org string                        the org (default: the logged-in one)
@@ -2672,6 +2673,19 @@ stkr org connectors rm <id> [flags]
       --org string         the org (default: the logged-in one)
 ```
 
+#### `stkr org connectors search`
+
+Search the connector lists for connectors by name, label, hint or publisher
+
+```
+stkr org connectors search [words] [flags]
+```
+
+```
+      --org string             the org (default: the logged-in one)
+      --refresh[=true|false]   read the lists that are due first
+```
+
 #### `stkr org connectors takeover`
 
 Switch a domain to its provider's DNS; records at its current DNS host stop applying
@@ -2726,10 +2740,10 @@ stkr org connectors unmanage <connector> <domain> [flags]
 
 #### `stkr org connectors update`
 
-Move an installed connector to a new image: shows what changes, then updates it
+Move an installed connector to a new image, or to the update its connector list offers: shows what changes, then updates it
 
 ```
-stkr org connectors update <install> <image> [flags]
+stkr org connectors update <install> [image] [flags]
 ```
 
 ```
@@ -3427,6 +3441,66 @@ stkr server bind [flags]
       --unbind[=true|false]   drop the binding (asks first; -y skips)
 ```
 
+### `stkr server catalogs`
+
+The connector lists the server offers connectors from (admin)
+
+#### `stkr server catalogs add`
+
+Add a connector list from its https address; it is read and checked first
+
+```
+stkr server catalogs add <url>
+```
+
+#### `stkr server catalogs edit`
+
+Change a connector list's address; the new one is read and checked first
+
+```
+stkr server catalogs edit <list> <url>
+```
+
+#### `stkr server catalogs ls`
+
+List the connector lists and when each was last read
+
+```
+stkr server catalogs ls
+```
+
+#### `stkr server catalogs off`
+
+Turn a connector list off; its connectors stop showing in searches
+
+```
+stkr server catalogs off <list>
+```
+
+#### `stkr server catalogs on`
+
+Turn a connector list on
+
+```
+stkr server catalogs on <list>
+```
+
+#### `stkr server catalogs refresh`
+
+Read a connector list now; with no list, every enabled one
+
+```
+stkr server catalogs refresh [list]
+```
+
+#### `stkr server catalogs rm`
+
+Remove a connector list; its connectors stop showing in searches
+
+```
+stkr server catalogs rm <list>
+```
+
 ### `stkr server connectors`
 
 Git and DNS connectors the server owns, and the connectors it installed (admin)
@@ -3488,6 +3562,7 @@ stkr server connectors install <image> [flags]
 ```
       --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
       --cpu float                         CPU limit in cores (default: what the connector asks for)
+      --list string                       the connector list to take a name from, by name or id (needed when two lists have it)
       --memory int                        memory limit in MB (default: what the connector asks for)
       --node string                       the node it runs on, by name or id (default: the controller)
       --user string                       registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
@@ -3649,6 +3724,18 @@ Remove a server connector
 stkr server connectors rm <id>
 ```
 
+#### `stkr server connectors search`
+
+Search the connector lists for connectors by name, label, hint or publisher
+
+```
+stkr server connectors search [words] [flags]
+```
+
+```
+      --refresh[=true|false]   read the lists that are due first
+```
+
 #### `stkr server connectors share`
 
 Set who may use a server connector: --org ids, --all, or neither to stop sharing
@@ -3722,10 +3809,10 @@ stkr server connectors unmanage <connector> <domain>
 
 #### `stkr server connectors update`
 
-Move an installed connector to a new image: shows what changes, then updates it
+Move an installed connector to a new image, or to the update its connector list offers: shows what changes, then updates it
 
 ```
-stkr server connectors update <install> <image> [flags]
+stkr server connectors update <install> [image] [flags]
 ```
 
 ```

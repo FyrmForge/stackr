@@ -13,6 +13,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/service/internal/catalog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/route"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -38,6 +39,22 @@ type File struct {
 	// PGExtensions are Postgres extension recipes by name: admin-added ones,
 	// or a built-in switched off. A nil map says nothing about them.
 	PGExtensions map[string]RecipeConf `yaml:"pg_extensions,omitempty"`
+	// Catalogs are the connector lists. A nil block says nothing about them.
+	Catalogs *Catalogs `yaml:"catalogs,omitempty"`
+}
+
+// Catalogs is the connector lists block. Builtin nil says nothing about the
+// built-in list; Lists nil says nothing about the added ones, and present
+// (even empty) it is the whole list.
+type Catalogs struct {
+	Builtin *bool         `yaml:"builtin,omitempty"`
+	Lists   []CatalogList `yaml:"lists,omitempty"`
+}
+
+// CatalogList is one added list, by address. Enabled nil = on.
+type CatalogList struct {
+	URL     string `yaml:"url"`
+	Enabled *bool  `yaml:"enabled,omitempty"`
 }
 
 // RecipeConf is one pg_extensions entry: the recipe definition
@@ -181,6 +198,7 @@ func Parse(data []byte) (*File, error) {
 		f.checkDomains,
 		f.checkConnectors,
 		f.checkPGExtensions,
+		f.checkCatalogs,
 		f.checkOrgs,
 		f.checkNodes,
 		f.checkPlacements,
@@ -467,6 +485,27 @@ func (f *File) checkPGExtensions() error {
 				return fmt.Errorf("pg_extensions.%s: %q is not an org slug", name, o)
 			}
 		}
+	}
+	return nil
+}
+
+// checkCatalogs normalises each address the way the orchestrator stores it.
+// Errors name the entry by position, never the address: it may hold a token.
+func (f *File) checkCatalogs() error {
+	if f.Catalogs == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for i, l := range f.Catalogs.Lists {
+		addr, err := catalog.CheckURL(l.URL)
+		if err != nil {
+			return fmt.Errorf("catalogs.lists entry %d: %w", i+1, err)
+		}
+		if seen[addr] {
+			return fmt.Errorf("catalogs.lists entry %d: the address is listed twice", i+1)
+		}
+		seen[addr] = true
+		f.Catalogs.Lists[i].URL = addr
 	}
 	return nil
 }

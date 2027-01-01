@@ -21,7 +21,7 @@ type Migration interface {
 }
 
 // goMigrations is every Go migration, in order.
-func goMigrations() []Migration { return []Migration{m047{}} }
+func goMigrations() []Migration { return []Migration{m047{}, m048{}} }
 
 // Migrator is what a Migration runs against.
 type Migrator struct{ db *sqlx.DB }

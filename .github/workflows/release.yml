@@ -96,27 +96,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push the Tailscale connector
-        id: tailscale
-        if: steps.next.outputs.version != ''
-        shell: bash
-        env:
-          VERSION: ${{ steps.next.outputs.version }}
-        run: |
-          make release-tailscale RELEASE="v${VERSION}"
-          image="ghcr.io/fyrmforge/stackr-tailscale:${VERSION}"
-          receipt=$(mktemp)
-          trap 'rm -f "$receipt"' EXIT
-          docker push "$image" | tee "$receipt"
-          digest=$(awk -v tag="${VERSION}:" '$1 == tag && $2 == "digest:" && $4 == "size:" && NF == 5 { print $3 }' "$receipt")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no verified digest for $image after the push"; exit 1; }
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
       - name: Build the panel and observer images
         if: steps.next.outputs.version != ''
         env:
           VERSION: ${{ steps.next.outputs.version }}
-          TAILSCALE_DIGEST: ${{ steps.tailscale.outputs.digest }}
         run: make release-images RELEASE="v${VERSION}"
 
       - name: Push version images

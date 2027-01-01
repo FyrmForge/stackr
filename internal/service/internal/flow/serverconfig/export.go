@@ -103,6 +103,7 @@ func Export(live Live) ([]byte, error) {
 	f.exportConnectors(live)
 	f.exportOrgs(live)
 	f.exportPGExtensions(live)
+	f.exportCatalogs(live)
 	f.exportPlacements(live)
 	if len(f.Params) == 0 {
 		f.Params = nil
@@ -221,6 +222,34 @@ func (f *File) exportConnectors(live Live) {
 		if c.CanThrough && c.Through != "" {
 			f.Connectors = append(f.Connectors, Connector{Name: c.Connector.Name, ThroughNode: &c.Through})
 		}
+	}
+}
+
+// exportCatalogs writes the added lists by address, and the built-in only
+// when it is off. Nothing is written when there is nothing to say.
+func (f *File) exportCatalogs(live Live) {
+	var c Catalogs
+	var own []CatalogList
+	for _, l := range live.Catalogs {
+		off := false
+		if l.Builtin {
+			if !l.Enabled {
+				c.Builtin = &off
+			}
+			continue
+		}
+		cl := CatalogList{URL: l.URL}
+		if !l.Enabled {
+			cl.Enabled = &off
+		}
+		own = append(own, cl)
+	}
+	if len(own) > 0 {
+		slices.SortFunc(own, func(a, b CatalogList) int { return strings.Compare(a.URL, b.URL) })
+		c.Lists = own
+	}
+	if c.Builtin != nil || c.Lists != nil {
+		f.Catalogs = &c
 	}
 }
 

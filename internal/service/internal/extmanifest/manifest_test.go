@@ -235,7 +235,7 @@ func TestPrivateIngressWithStackrProxy(t *testing.T) {
 // The connector image's own manifest is a server level, ingress only, private
 // ingress manifest that reaches the private listener.
 func TestTailscaleManifestIsAccepted(t *testing.T) {
-	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	b, err := os.ReadFile("testdata/tailscale.yml")
 	if err != nil {
 		t.Fatal(err)
 	}

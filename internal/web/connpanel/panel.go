@@ -49,6 +49,11 @@ type Panel struct {
 	Drawer  func(c *echo.Context, conn service.Connector) string
 	Live    func(c *echo.Context) string // the list's stream, ?was= the state it is in now (nil = Refresh + "/live", no mark)
 	Only    string                       // the capability the level lists ("" = every connector)
+	// CatalogsURL is the server's Catalogs settings section; the server level only.
+	CatalogsURL string
+	// CatalogsLive is the stream of that section's lists, without its mark;
+	// the server level only.
+	CatalogsLive string
 }
 
 // joinLive is what a Joining dialog watches: the list's stream and the GET that
@@ -631,6 +636,15 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	// what the lists say about the installs here; a viewer who may not manage gets none
+	var ins []service.ConnectorInstallView
+	if got, err := p.Orch.ConnectorInstalls(ctx, middleware.Principal(c), org); err == nil {
+		ins = got
+	}
+	installs := map[string]service.ConnectorInstallView{}
+	for _, in := range ins {
+		installs[service.ConnectorKindName(in.ID)] = in
+	}
 	var out []connectors.Row
 	for _, k := range cs {
 		if p.Only != "" && !slices.Contains(k.Capabilities, p.Only) {
@@ -675,12 +689,16 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		default:
 			r.Actions = []connectors.Action{{Label: "Settings", URL: settings}}
 		}
+		held := false
 		if org == nil && p.Orch.TailscaleRowSub(ctx, k.ID) != "" {
 			st, _ := p.Orch.TailscaleUpdateState(ctx)
 			r.Updating, r.UpdateErr = st.Updating, st.Err
-			if st.Available && !st.Updating && !st.Blocked {
-				r.UpdateURL = p.Base(c) + "/" + k.ID + "/tailscale/update"
-			}
+			held = st.Updating || st.Blocked
+		}
+		// the update is the review of the list's version, never a button that installs;
+		// the setup lists have no install route, so they offer none
+		if p.Only == "" {
+			UpdateRow(&r, installs[k.Kind], p.Base(c), held)
 		}
 		if org == nil && r.Idle == "" {
 			r.Idle = p.Orch.TailscaleBusyChip(ctx, k.ID)
@@ -701,7 +719,48 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		}
 		out = append(out, r)
 	}
+	// the first-run setup lists are not shown these: a row there would mark the step done
+	if p.Only == "" {
+		out = append(out, p.unconnected(c, ins, cs)...)
+	}
 	return out, nil
+}
+
+// unconnected is a row for each installed connector in ins that no
+// connection in cs uses yet, in ins' order: the row finishes its setup
+// and carries its update.
+func (p Panel) unconnected(c *echo.Context, ins []service.ConnectorInstallView, cs []service.Connector) []connectors.Row {
+	ctx, org := c.Request().Context(), p.Org(c)
+	used := map[string]bool{}
+	for _, k := range cs {
+		used[k.Kind] = true
+	}
+	var out []connectors.Row
+	for _, in := range ins {
+		kind := service.ConnectorKindName(in.ID)
+		// the server's Tailscale row is the admin's own
+		if used[kind] || org == nil && p.Orch.IsTailscaleInstall(ctx, in.ID) {
+			continue
+		}
+		drawer, push := "/-/xconnectors/"+in.ID, "/?drawer=xinstall:"+in.ID
+		if org != nil {
+			drawer, push = "/"+middleware.ScopeOf(c).Org.Slug+drawer, "?drawer=xinstall:"+in.ID
+		}
+		r := connectors.Row{ID: in.ID, Kind: in.Label, Idle: "Setup not finished"}
+		install := connectors.Action{Label: "Installation", URL: drawer, Drawer: true, Push: push}
+		if in.Lifecycle != nil {
+			r.Idle, r.UpdateErr = in.Lifecycle.StatusText, in.Lifecycle.Error
+			r.Actions = []connectors.Action{install}
+		} else {
+			if in.ManifestOK {
+				r.Actions = append(r.Actions, connectors.Action{Label: "Finish setup", URL: p.Base(c) + "/new/" + kind + "?modal=1"})
+			}
+			r.Actions = append(r.Actions, install)
+		}
+		UpdateRow(&r, in, p.Base(c), in.Lifecycle != nil)
+		out = append(out, r)
+	}
+	return out
 }
 
 // Warning is what removing connection k does, by its capabilities.

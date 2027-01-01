@@ -411,10 +411,14 @@ The connector appears in the "Add connector" picker as a server level connector.
 
 ### A real install
 
-Push your image to a registry, then use Install a connector in the panel and give the image name. See [Install a connector](connector-installs.md) for the screens.
+Push your image to a registry, then pick "Install from an image" under "+ Add connector" in the panel and give the image name. See [Install a connector](connector-installs.md) for the screens.
 
 The playground VM (`playground/README.md`) has a registry for the example and one command that fills it. It builds two versions of the example, so you can try an update that asks for one more permission. Use it as a pattern for your own tests.
 
 When you update, a new version that asks for more permissions keeps the old version running until a person approves them. The token is replaced at every update. Your container gets the new one in its environment, so never cache the token on disk.
 
 An install cannot be removed while a connection of its kind exists. Remove the connections first.
+
+## Get listed
+
+A server finds connectors through connector lists. To have yours offered under "+ Add connector" on every stackr that reads the FyrmForge list, read [Get listed](https://github.com/FyrmForge/stackr-connectors/blob/master/docs/get-listed.md) in the stackr-connectors repository. To host your own list, see [Connector lists](connector-installs.md#connector-lists).

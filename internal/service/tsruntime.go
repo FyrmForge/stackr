@@ -218,13 +218,15 @@ func (r *tsRuntime) jobOf(m map[string]tsUpd, id string) tsUpd {
 	return m[id]
 }
 
-// startUpdate marks install id updating; false when one already runs.
+// startUpdate marks install id updating; false when one already runs or its
+// new device has yet to report.
 // It refuses while a join, rejoin or move runs; the check and the
 // start are one step under the lock. updateBlock says why.
 func (r *tsRuntime) startUpdate(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.upd[id].Running || r.updateBlockLocked(id) != "" {
+	u := r.upd[id]
+	if u.Running || (u.Again && time.Since(u.Ended) < tsRejoinMax) || r.updateBlockLocked(id) != "" {
 		return false
 	}
 	if r.upd == nil {
@@ -264,8 +266,24 @@ func (r *tsRuntime) stopStuckRejoins(now time.Time) {
 	}
 }
 
-// endUpdate ends the update of id, keeping why it failed.
-func (r *tsRuntime) endUpdate(id, why string) { r.end(&r.upd, id, why) }
+// endUpdate ends the running update of id, keeping why it failed.
+func (r *tsRuntime) endUpdate(id, why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.upd[id].Running {
+		r.upd[id] = tsUpd{Err: why}
+	}
+}
+
+// release drops the running mark of id with nothing to wait for: the update's
+// lifecycle run says the rest, or there is no device.
+func (r *tsRuntime) release(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.upd[id].Running {
+		delete(r.upd, id)
+	}
+}
 
 func (r *tsRuntime) updateOf(id string) tsUpd { return r.jobOf(r.upd, id) }
 
@@ -275,12 +293,31 @@ func (r *tsRuntime) updating(id string) bool {
 	return u.Running || (u.Again && time.Since(u.Ended) < tsRejoinMax)
 }
 
-// endUpdateWell ends the update of id that moved the install: the job goes on
-// owning the row until the new device reports (finishUpdateJoin).
+// endUpdateWell ends the running update of id that moved the install: the job
+// goes on owning the row until the new device reports (finishUpdateJoin).
 func (r *tsRuntime) endUpdateWell(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.upd[id].Running {
+		r.upd[id] = tsUpd{Again: true, Ended: time.Now()}
+	}
+}
+
+// holdUpdate is endUpdateWell for a lifecycle run, which may hold no mark (a
+// restarted panel). undo puts back what was there.
+func (r *tsRuntime) holdUpdate(id string) (undo func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.upd == nil {
+		r.upd = map[string]tsUpd{}
+	}
+	was := r.upd[id]
 	r.upd[id] = tsUpd{Again: true, Ended: time.Now()}
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.upd[id] = was
+	}
 }
 
 // finishUpdateJoin ends that wait when a report taken at at says joined or failed.

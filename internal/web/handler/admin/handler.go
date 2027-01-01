@@ -151,6 +151,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	}), dests)
 	g.POST(b+"/dests/:dest/share", h.act("backups", h.share), dests)
 	h.mountConnectors(g, a)
+	h.mountCatalogs(g, a)
 	h.mountNodes(g, a)
 	h.mountRegistry(g, a)
 	h.mountObserve(g, a)
@@ -460,6 +461,8 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		return ui.Domains(ui.DomainsView{Address: ac, Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
+	case "catalogs":
+		return h.catalogsTab(c)
 	case "managed-dns":
 		ds, err := h.orch.ManagedDomains(ctx, nil)
 		pv := connpanel.ManagedPage(ds, ui.Href("connectors"))

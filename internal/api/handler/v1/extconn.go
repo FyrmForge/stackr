@@ -58,7 +58,7 @@ func (h *H) PlanConnectorInstall(l Level) Endpoint {
 		in.OrgID = l.org(c)
 		in.SupportsLifecycle = true
 		return h.Orch.PlanConnectorInstall(rc(c), middleware.Principal(c), in)
-	}).Describe("Stores nothing. The login, if any, is used for this read only.")
+	}).Describe("Stores nothing. The login, if any, is used for this read only. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.")
 }
 
 func (h *H) InstallConnector(l Level) Endpoint {
@@ -66,7 +66,7 @@ func (h *H) InstallConnector(l Level) Endpoint {
 		in.OrgID = l.org(c)
 		in.SupportsLifecycle = true
 		return h.Orch.InstallConnector(rc(c), middleware.Principal(c), in)
-	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress.")
+	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. A bare word image is a connector name from the connector lists; list (id or name) narrows it to one list.")
 }
 
 func (h *H) PlanConnectorUpdate(l Level) Endpoint {

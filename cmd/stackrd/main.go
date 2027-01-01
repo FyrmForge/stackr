@@ -309,7 +309,9 @@ func run(log *slog.Logger, generate bool) error {
 		MeshWGPort:      config.GetEnvOrDefaultInt("STACKR_MESH_WG_PORT", 0),
 		ControllerName:  config.GetEnvOrDefault("STACKR_NODE_NAME", ""),
 		HostRoot:        config.GetEnvOrDefault("STACKR_HOST_ROOT", ""),
-		TailscaleImage:  config.GetEnvOrDefault("STACKR_TAILSCALE_IMAGE", installspec.TailscaleRef(version)),
+		// a dev override only: the built-in connector list names the image
+		TailscaleImage: config.GetEnvOrDefault("STACKR_TAILSCALE_IMAGE", ""),
+		CatalogURL:     installspec.CatalogURL,
 
 		PanelDomain:    config.GetEnvOrDefault("PANEL_DOMAIN", ""),
 		RootDomain:     config.GetEnvOrDefault("ROOT_DOMAIN", ""),

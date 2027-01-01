@@ -39,6 +39,7 @@ func TestNewBuildsEachOnce(t *testing.T) {
 		"leaf/stack",
 		"leaf/environment",
 		"leaf/tile",
+		"leaf/catalog",
 		"leaf/image",
 		"leaf/params",
 		"leaf/volume",
