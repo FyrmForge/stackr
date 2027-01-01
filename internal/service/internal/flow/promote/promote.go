@@ -358,7 +358,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		}
 		logf(log, "created %s\n", t.Slug) // lockLog takes the new tile into the job's lock on this line
 		if t.Kind == tile.Operated {
-			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine); err != nil {
+			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine, w.revs[t.Slug]); err != nil {
 				return err
 			}
 		}
@@ -621,10 +621,10 @@ func (f *Flow) applyInstances(ctx context.Context, w *work, e store.Environment,
 // createInstance is the instance row of a new operated tile. An engine with
 // standbys gets its primary member row; a versioned one records the major its
 // image names, which its data path and flags follow.
-func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine string) error {
+func (f *Flow) createInstance(ctx context.Context, t store.Tile, engine, revision string) error {
 	return f.Tx(ctx, func(tx store.Tx) error {
 		ml := operated.New(tx.OperatedInstances, tx.Provisions, tx.Bindings, tx.KeptSlices, tx.OperatedSlots)
-		m, err := ml.CreateFromRevision(ctx, t.ID, engine, "stackr", "", deploy.RevisionOf(engine))
+		m, err := ml.CreateFromRevision(ctx, t.ID, engine, "stackr", "", revision)
 		if err != nil {
 			return err
 		}
@@ -788,6 +788,14 @@ func (f *Flow) Remove(ctx context.Context, e store.Environment, ts []store.Tile,
 					stop()
 					if err != nil {
 						return removed, fmt.Errorf("backup before dropping %s: %w", p.DBName, err)
+					}
+					// the backup can outlast a switch to keep: read the mode again
+					cur, err := d.Tiles.Get(ctx, t.ID)
+					if err != nil {
+						return removed, err
+					}
+					if mode := cmp.Or(deref(cur.OnRemove), tile.Keep); mode != tile.Drop && e.Type != environment.Ephemeral {
+						return removed, errs.Conflictf("On remove is %s now. Nothing was dropped.", mode)
 					}
 				}
 				dropSlice := d.Engines.Drop

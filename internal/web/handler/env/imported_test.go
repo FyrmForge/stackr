@@ -230,3 +230,38 @@ func importedSite(t *testing.T) (*webtest.Site, *servicetest.KV, service.Tile, s
 
 	return s, kv, inst, sl
 }
+
+// Another tab switched On remove to drop after this drawer opened on keep.
+// The open drawer redraws, and Delete sent with the mode it showed is refused.
+func TestImportedSliceDrawerFollowsOnRemove(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, sl := importedSite(t)
+	was := regexp.MustCompile(`live\?tab=overview&amp;was=([0-9a-z]+)`).FindStringSubmatch(s.Do(t, "GET", "/acme/shop/dev/-/slices/cut", nil).Body.String())
+	if was == nil {
+		t.Fatal("the slice drawer names no stream")
+	}
+	if _, err := s.Orch.SetSliceOnRemove(ctx, sl.ID, "drop"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(s.Do(t, "GET", "/acme/shop/dev/-/slices/cut?tab=settings&open=delete", nil).Body.String(), "on_remove") {
+		t.Error("the delete confirm posts no on_remove")
+	}
+	w := s.Do(t, "POST", "/acme/shop/dev/-/slices/cut/delete", url.Values{"on_remove": {"keep"}})
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "On remove is drop now. Look again before you delete it.") {
+		t.Errorf("delete = %d %s", w.Code, w.Body.String())
+	}
+	if js, err := s.Orch.TileJobs(ctx, []string{sl.ID}, 50); err != nil || len(js) != 0 {
+		t.Errorf("a refused delete queued a job: %v %v", js, err)
+	}
+
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	time.AfterFunc(time.Second, cancel)
+	live := s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/slices/cut/live?tab=overview&was="+was[1], nil).Body.String()
+	if !strings.Contains(live, "event: word") {
+		t.Errorf("the open drawer was not told On remove moved: %q", live)
+	}
+}

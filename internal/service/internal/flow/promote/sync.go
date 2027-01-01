@@ -432,6 +432,7 @@ func (f *Flow) syncKind(
 			p.block("%s", why)
 			return nil
 		}
+		w.planRev(want.Slug, tc.Engine)
 		if !exists { // the plan of a new instance reads the image it starts on
 			tc.Image = want.ImageRef
 		}
@@ -794,7 +795,7 @@ func (f *Flow) applySync(ctx context.Context, w *work, log io.Writer, swap func(
 		}
 		logf(log, "created %s\n", t.Slug) // lockLog takes the new tile into the job's lock on this line
 		if t.Kind == tile.Operated {
-			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine); err != nil {
+			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine, w.revs[t.Slug]); err != nil {
 				return err
 			}
 		}

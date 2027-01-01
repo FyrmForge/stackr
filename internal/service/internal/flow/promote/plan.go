@@ -263,6 +263,7 @@ type work struct {
 	hosts       []string                       // the file's literal hostnames, for the records checks
 	instances   map[string]instanceWork        // operated tiles whose allow or env_pairs moved, by slug
 	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
+	revs        map[string]string              // the operator revision each new operated tile was checked against, by slug
 	list        Lister                         // reads the config repo's tree at the pinned commit
 	sliced      []string                       // slice tiles created or moved: their consumers redeploy
 	cuts        []sliceWant                    // the desired slices, for the slot limit
@@ -638,6 +639,7 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 				p.block("%s", why)
 				continue
 			}
+			w.planRev(name, tc.Engine)
 		}
 		row := toRow(name, tc, w.st, e)
 		if tc.Type == tile.Operated && deploy.RevisionOf(tc.Engine) != "" {

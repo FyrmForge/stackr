@@ -569,6 +569,7 @@ func deleteConfirm(v View) c.ConfirmView {
 		Word:    v.Name,
 		Action:  v.Base + "/delete",
 		Target:  "#" + Root,
+		Vals:    onRemoveVals(v.OnRemove),
 	}
 	if v.Confirm != "" { // the backup is not listed as kept: the panel may not restore it
 		cv.Warning = "Its consumers lose their access. " + v.Confirm
@@ -623,6 +624,15 @@ func kept(v View, onRemove string) string {
 		return "backups already in a destination"
 	}
 	return "the " + thing(v) + ", orphaned for its instance to keep"
+}
+
+// onRemoveVals is the mode the drawer shows, posted with Delete so the service
+// refuses when it has moved; a slice with no mode shows keep.
+func onRemoveVals(w string) string {
+	if w == "drop" {
+		return `{"on_remove":"drop"}`
+	}
+	return `{"on_remove":"keep"}`
 }
 
 func onRemoveWord(w string) string {

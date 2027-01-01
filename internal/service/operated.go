@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -662,6 +663,9 @@ type SliceView struct {
 	OnRemove      string `json:"on_remove"`
 	URL           string `json:"url"` // direct | pooled: what url, host and port point at
 	Provisioned   bool   `json:"provisioned"`
+	// Status is the drawer's header word: "idle", "starting", "removing" or
+	// "provisioned".
+	Status string `json:"status"`
 	// Waiting is "starting" or "removing" while an imported engine does not
 	// serve the slice yet or any more, else "".
 	Waiting string `json:"waiting,omitempty"`
@@ -685,6 +689,21 @@ type SliceView struct {
 // own rule. A target that does not resolve (moved allow list, env pairs,
 // unset param) is the view's Blocker, not an error.
 func (o *Orchestrator) SliceOf(ctx context.Context, sliceTileID string) (SliceView, error) {
+	v, err := o.sliceOf(ctx, sliceTileID)
+	v.Status = sliceStatus(v)
+	return v, err
+}
+
+// sliceStatus is whether a slice is provisioned, or what an imported engine is
+// still doing with it.
+func sliceStatus(v SliceView) string {
+	if !v.Provisioned && v.Waiting == "" {
+		return "idle"
+	}
+	return cmp.Or(v.Waiting, "provisioned")
+}
+
+func (o *Orchestrator) sliceOf(ctx context.Context, sliceTileID string) (SliceView, error) {
 	s, err := o.sliceTile(ctx, sliceTileID)
 	if err != nil {
 		return SliceView{}, err

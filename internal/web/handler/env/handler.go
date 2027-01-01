@@ -1377,9 +1377,9 @@ func (h *handler) SliceBranch(c *echo.Context) error {
 	return h.slice(c, "Branch "+br.Slug+" is filling in.", err)
 }
 
-// POST …/-/slices/:tile/delete
+// POST …/-/slices/:tile/delete: on_remove is the mode the drawer showed.
 func (h *handler) SliceDelete(c *echo.Context) error {
-	if _, err := h.orch.DeleteTile(c.Request().Context(), scope(c).Tile.ID); err != nil {
+	if _, err := h.orch.DeleteTileAs(c.Request().Context(), scope(c).Tile.ID, c.FormValue("on_remove")); err != nil {
 		return h.slice(c, "", err)
 	}
 	return deleting(c)
@@ -1394,20 +1394,12 @@ func deleting(c *echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
-// sliceWord is a slice drawer's header word: a slice has no container, so it
-// is whether it is provisioned, or what an imported engine is still doing.
-func sliceWord(sv service.SliceView) string {
-	if !sv.Provisioned && sv.Waiting == "" {
-		return "idle"
-	}
-	return cmp.Or(sv.Waiting, "provisioned")
-}
-
 // sliceKey is what an imported engine's slice drawer shows that can change:
-// the header word, and where the slice and each of its logins stand.
+// the header word, On remove (the Confirm words of Delete), and where the
+// slice and each of its logins stand.
 func sliceKey(sv service.SliceView, w service.SliceWords) string {
 	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%q %q %q %q", sliceWord(sv), w.State, w.Reason, w.Logins) // map keys print sorted
+	_, _ = fmt.Fprintf(h, "%q %q %q %q %q", sv.Status, sv.OnRemove, w.State, w.Reason, w.Logins) // map keys print sorted
 	return strconv.FormatUint(h.Sum64(), 36)
 }
 
@@ -1445,7 +1437,7 @@ func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	word := sliceWord(sv)
+	word := sv.Status
 	eng := sv.Info
 	v := slice.View{
 		Node:          t.ID,

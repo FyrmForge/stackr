@@ -480,7 +480,29 @@ func (o *Orchestrator) RenameTile(ctx context.Context, id, name string) (Tile, [
 }
 
 // DeleteTile queues the tile's removal: containers, ingress, slices, row.
+// A slice's data is kept or dropped as On remove says now: the job refuses when
+// that has changed by the time it runs.
 func (o *Orchestrator) DeleteTile(ctx context.Context, id string) (Job, error) {
+	return o.DeleteTileAs(ctx, id, "")
+}
+
+// DeleteTileAs is DeleteTile for a caller that showed On remove as onRemove (a
+// slice drawer's Delete). It is refused when the tile's mode is another now,
+// and the queued job refuses the same way if it changes before the job runs.
+// "" reads the mode now.
+func (o *Orchestrator) DeleteTileAs(ctx context.Context, id, onRemove string) (Job, error) {
+	t, err := o.tiles.Get(ctx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return Job{}, err
+	}
+	mode := cmp.Or(deref(t.OnRemove), tile.Keep)
+	if onRemove != "" && onRemove != mode && e.Type != environment.Ephemeral {
+		return Job{}, onRemoveMoved(mode)
+	}
 	// a database still holding slices is refused here, where the drawer
 	// shows it; the job would fail on it out of sight
 	if m, err := o.operated.GetByTile(ctx, id); err == nil {
@@ -492,7 +514,12 @@ func (o *Orchestrator) DeleteTile(ctx context.Context, id string) (Job, error) {
 			return Job{}, err
 		}
 	}
-	return o.enqueue(ctx, kindDelete, tileJob{TileID: id}, id)
+	return o.enqueue(ctx, kindDelete, tileJob{TileID: id, OnRemove: mode}, id)
+}
+
+// onRemoveMoved refuses a delete whose drawer showed another On remove.
+func onRemoveMoved(mode string) error {
+	return errs.Conflictf("On remove is %s now. Look again before you delete it.", mode)
 }
 
 // slicesAimedAt counts the slice tiles not cut anywhere yet whose target a

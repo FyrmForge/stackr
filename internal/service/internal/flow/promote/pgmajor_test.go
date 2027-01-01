@@ -118,7 +118,7 @@ func TestCreateInstanceWithoutImageRecordsMajor(t *testing.T) {
 	staging := w.envs["staging"]
 	tl, err := w.f.D.Tiles.Create(ctx, store.Tile{StackID: staging.StackID, EnvironmentID: staging.ID, Name: "bare", Slug: "bare", Kind: "operated"})
 	must(t, err)
-	must(t, w.f.createInstance(ctx, tl, "postgres"))
+	must(t, w.f.createInstance(ctx, tl, "postgres", ""))
 	m, err := w.f.D.Operated.GetByTile(ctx, tl.ID)
 	must(t, err)
 	if m.Major == 0 {
@@ -132,7 +132,7 @@ func TestCreateInstanceWithoutImageRecordsMajor(t *testing.T) {
 	// path (TestNewInstanceMemberRowAndMajor)
 	s3, err := w.f.D.Tiles.Create(ctx, store.Tile{StackID: staging.StackID, EnvironmentID: staging.ID, Name: "files", Slug: "files", Kind: "operated"})
 	must(t, err)
-	must(t, w.f.createInstance(ctx, s3, "s3"))
+	must(t, w.f.createInstance(ctx, s3, "s3", ""))
 	m, err = w.f.D.Operated.GetByTile(ctx, s3.ID)
 	must(t, err)
 	if ms, err := w.f.Members.List(ctx, m.ID); err != nil || len(ms) != 0 || m.Major != 0 {

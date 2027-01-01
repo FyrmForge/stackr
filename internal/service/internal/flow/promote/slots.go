@@ -45,6 +45,15 @@ func (f *Flow) engineRefusal(ctx context.Context, w *work, name, engine string, 
 	return fmt.Sprintf("tile %s: engine %q is not supported (%s)", name, engine, strings.Join(usable, " or ")), nil
 }
 
+// planRev remembers the revision of engine that tile name was checked
+// against; the apply makes the instance at it, not at whatever is current then.
+func (w *work) planRev(name, engine string) {
+	if w.revs == nil {
+		w.revs = map[string]string{}
+	}
+	w.revs[name] = deploy.RevisionOf(engine)
+}
+
 // sliceWant is one slice tile of the desired state and the instance it
 // resolves to; moved = new, or aimed somewhere else than before.
 type sliceWant struct {
@@ -102,12 +111,19 @@ func (f *Flow) stillUsable(ctx context.Context, w *work) error {
 		if row.Kind != tile.Operated {
 			continue
 		}
-		why, err := f.engineRefusal(ctx, w, row.Slug, w.re.Tiles[row.Slug].Engine, store.Tile{}, false)
+		engine := w.re.Tiles[row.Slug].Engine
+		why, err := f.engineRefusal(ctx, w, row.Slug, engine, store.Tile{}, false)
 		if err != nil {
 			return err
 		}
 		if why != "" {
 			return errs.Conflictf("%s", why)
+		}
+		// an operator removed since the plan reads as "" here, which is only
+		// right for a built-in engine
+		rev := deploy.RevisionOf(engine)
+		if rev != w.revs[row.Slug] || rev == "" && !slices.Contains(deploy.EngineNames(), engine) {
+			return errs.Conflictf("%s changed since this was planned. Try again.", engine)
 		}
 	}
 	return nil
