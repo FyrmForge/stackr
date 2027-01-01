@@ -695,8 +695,11 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 			r.Updating, r.UpdateErr = st.Updating, st.Err
 			held = st.Updating || st.Blocked
 		}
-		// the update is the review of the list's version, never a button that installs
-		UpdateRow(&r, installs[k.Kind], p.Base(c), held)
+		// the update is the review of the list's version, never a button that installs;
+		// the setup lists have no install route, so they offer none
+		if p.Only == "" {
+			UpdateRow(&r, installs[k.Kind], p.Base(c), held)
+		}
 		if org == nil && r.Idle == "" {
 			r.Idle = p.Orch.TailscaleBusyChip(ctx, k.ID)
 		}

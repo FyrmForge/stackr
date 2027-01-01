@@ -12,6 +12,8 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/api/stream/wire"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -42,6 +44,7 @@ func (p Panel) MountInstall(g *echo.Group, prefix string, gate echo.MiddlewareFu
 	g.POST(prefix+"/install/apply", p.installApply, gate)
 	g.GET(prefix+"/catalog/results", p.catalogResults, gate)
 	g.GET(prefix+"/catalog/refresh", p.catalogRefresh, gate)
+	stream.GET(g, prefix+"/catalog/live", wire.Flip, p.catalogLive, gate)
 	g.POST(prefix+"/catalog/pick", p.catalogPick, gate)
 	g.POST(prefix+"/catalog/retry", p.catalogTry, gate)
 	g.GET(prefix+"/installs/:install/update", p.updateForm, gate)
@@ -267,7 +270,7 @@ func (p Panel) tsDetails(c *echo.Context, installID string) *connectors.ReviewVi
 // GET <base>/tailscale: the form of a Tailscale connector that is installed
 // and not connected; nothing is installed by a GET.
 func (p Panel) tailscaleInstalled(c *echo.Context) error {
-	if p.Org(c) != nil || p.Orch.TailscaleInstallRef() == "" {
+	if p.Org(c) != nil {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
 	live := p.joinLive(c) // before the join is read: one that ends in between still sends

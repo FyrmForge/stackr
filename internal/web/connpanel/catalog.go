@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
@@ -55,6 +56,14 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 			return connectors.CatalogView{}, err
 		}
 	}
+	var orgMark string
+	if org != nil { // an org's mark is its search with no words: what the stream watches
+		ms, err := p.Orch.SearchCatalog(ctx, by, org, "")
+		if err != nil {
+			return connectors.CatalogView{}, err
+		}
+		orgMark = orgCatalogMark(ms)
+	}
 	join := p.joinLive(c)
 	s, err := p.Orch.SearchCatalog(ctx, by, org, q)
 	if err != nil {
@@ -80,6 +89,7 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 		for _, n := range s.Notes {
 			v.Notes = append(v.Notes, connectors.CatalogNote{Text: n})
 		}
+		v.Live = base + "/catalog/live?was=" + stream.Mark(orgMark)
 	}
 	// Tailscale being removed is kept as it is: muted, and the picker draws again when the list moves
 	removing := false
@@ -107,9 +117,43 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 func CatalogMark(ls []service.CatalogList) string {
 	var b strings.Builder
 	for _, l := range ls {
-		fmt.Fprintf(&b, "%s|%s|%s|%t|%t|%d|%s|%s\n", l.ID, l.Name, l.URL, l.Builtin, l.Enabled, l.Entries, l.Age, l.Error)
+		var fetched string
+		if l.FetchedAt != nil {
+			fetched = l.FetchedAt.UTC().Format(time.RFC3339Nano)
+		}
+		fmt.Fprintf(&b, "%s|%s|%s|%t|%t|%d|%s|%s|%s\n", l.ID, l.Name, l.URL, l.Builtin, l.Enabled, l.Entries, l.Age, l.Error, fetched)
 	}
 	return b.String()
+}
+
+// orgCatalogMark is what an org's search shows, as text, with no list address:
+// the results and the notes, the stream's change is a change of them.
+func orgCatalogMark(s service.CatalogSearch) string {
+	var b strings.Builder
+	for _, r := range s.Results {
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|%s|%t|%t|%s\n", r.ListID, r.List, r.Name, r.Label, r.Hint, r.Publisher, r.Version, r.Fits, r.Installed, r.Why)
+	}
+	for _, n := range s.Notes {
+		b.WriteString(n + "\n")
+	}
+	return b.String()
+}
+
+// orgCatalogEvery is how often an org's picker stream re-reads its search.
+var orgCatalogEvery = 2 * time.Second
+
+// GET <base>/catalog/live?was=<mark>: an org's picker stream, sends "catalogs"
+// when its search (no words) moves from the mark the picker drew. The server
+// has its own stream (CatalogsLive), so this answers nothing there.
+func (p Panel) catalogLive(c *echo.Context) error {
+	if p.Org(c) == nil {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	by, org := middleware.Principal(c), p.Org(c)
+	return stream.Watch(c, stream.Flips("catalogs", orgCatalogEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
+		s, err := p.Orch.SearchCatalog(ctx, by, org, "")
+		return orgCatalogMark(s), err
+	}))
 }
 
 // UpdateRow puts what the lists say about install in what it is: the list's

@@ -6,9 +6,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
+	"github.com/FyrmForge/stackr/internal/web/connpanel"
 )
 
 // acme is a list naming the example connector (fits) and one that needs a
@@ -233,9 +237,65 @@ func TestCatalogPickerFollowsLists(t *testing.T) {
 		r.addList(t, "acme", acme("Acme DNS"), "")
 		body := r.do("GET", r.base+"/new?pick=1", nil).Body.String()
 		if !r.srv {
-			lack(t, body, "sse-connect=")
+			need(t, body, `sse-connect="`+r.base+`/catalog/live?was=`, `hx-trigger="sse:catalogs" hx-include="#catalog-q"`)
 			return
 		}
 		need(t, body, `sse-connect="/-/admin/catalogs/live?was=`, `hx-trigger="sse:catalogs" hx-include="#catalog-q"`)
 	})
+}
+
+// An org's picker follows its catalog search: its stream sends "catalogs" when
+// the mark it was drawn with is not what the search holds now, and a viewer who
+// may not manage gets no stream.
+func TestOrgCatalogLiveSendsOnChange(t *testing.T) {
+	levels(t, func(t *testing.T, r *rig) {
+		if r.srv {
+			return
+		}
+		r.addList(t, "acme", acme("Acme DNS"), "")
+		synctest.Test(t, func(t *testing.T) {
+			u := r.base + "/catalog/live?was=" + stream.Mark("old")
+			got := sseEvents(r.s.Stream(t, u, nil))
+			if len(got) != 1 || !strings.HasPrefix(got[0], "catalogs\n") {
+				t.Fatalf("stream = %q, want one catalogs event", got)
+			}
+		})
+		m := r.s.Session(t, r.s.User(t, "nobody@x.test", false))
+		if rec := r.s.As(t, m, "GET", r.base+"/catalog/live?was=x", nil); rec.Code == http.StatusOK {
+			t.Errorf("a non-member reads the org's catalog stream: %d", rec.Code)
+		}
+	})
+}
+
+// Two reads a second apart with different content in a list's last fetch give
+// different marks, even when both ages read "just now".
+func TestCatalogMarkMovesWithFetchedAt(t *testing.T) {
+	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	later := at.Add(time.Second)
+	a := []service.CatalogList{{ID: "acme", Entries: 1, Age: "just now", FetchedAt: &at}}
+	b := []service.CatalogList{{ID: "acme", Entries: 1, Age: "just now", FetchedAt: &later}}
+	if connpanel.CatalogMark(a) == connpanel.CatalogMark(b) {
+		t.Fatalf("mark is the same for fetches a second apart: %q", connpanel.CatalogMark(a))
+	}
+}
+
+// sseEvents is the event blocks of a stream's body as "name\ndata".
+func sseEvents(body string) []string {
+	var out []string
+	for _, block := range strings.Split(body, "\n\n") {
+		var name string
+		var data []string
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				name = line[len("event: "):]
+			case strings.HasPrefix(line, "data: "):
+				data = append(data, line[len("data: "):])
+			}
+		}
+		if name != "" {
+			out = append(out, name+"\n"+strings.Join(data, "\n"))
+		}
+	}
+	return out
 }

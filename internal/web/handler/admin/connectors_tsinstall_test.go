@@ -275,3 +275,36 @@ entries:
 `, "")
 	tsHas(t, do("GET", "/-/admin/connectors", nil), "Setup not finished", "Update available", "/update/review")
 }
+
+// The join dialog of an installed Tailscale still opens with the built-in list
+// switched off (no Tailscale image to install now): the connector was installed
+// before, so its form answers.
+func TestAdminTailscaleFormOpensWithNoInstallImage(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	l, err := s.Store.CatalogLists.Get(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Enabled = false
+	if err := s.Store.CatalogLists.Update(ctx, l); err != nil {
+		t.Fatal(err)
+	}
+	s.Connectors(t).Release(tsRef, servicetest.Digest("a"), legacyTSManifest(t))
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	plan := s.As(t, root, "POST", "/-/admin/connectors/install", url.Values{"image": {tsRef}})
+	if plan.Code != http.StatusOK {
+		t.Fatalf("plan = %d\n%s", plan.Code, plan.Body)
+	}
+	if rec := s.As(t, root, "POST", "/-/admin/connectors/install/apply", reviewForm(plan.Body.String())); rec.Code != http.StatusOK {
+		t.Fatalf("install = %d\n%s", rec.Code, rec.Body)
+	}
+	if s.Orch.TailscaleInstallRef() != "" {
+		t.Fatal("the install image is still offered; the list is not off")
+	}
+	rec := s.As(t, root, "GET", "/-/admin/connectors/tailscale", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tailscale form = %d\n%s", rec.Code, rec.Body)
+	}
+	tsHas(t, rec.Body.String(), `name="mode"`)
+}

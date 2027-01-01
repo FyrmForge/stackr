@@ -76,7 +76,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 				image = planned
 			}
 			body := map[string]any{
-				"image": image, "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
+				"image": image, "source": args[0], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
 			}
 			if list != "" {
 				body["list"] = list
