@@ -1188,10 +1188,13 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if !bound || req.Digest == "" {
 		return o.updateConnectorInstall(ctx, by, org, id, req)
 	}
-	if err := o.startTSUpdate(b); err != nil {
+	if err := o.startTSUpdate(ctx, b); err != nil {
 		return ConnectorInstallView{}, err
 	}
 	v, err := o.updateConnectorInstall(ctx, by, org, id, req)
+	if err == nil && b.ConnectorID == "" {
+		o.ts.release(id) // no connection, no device to wait for
+	}
 	o.endTSUpdate(id, err)
 	return v, err
 }
@@ -1222,6 +1225,7 @@ func (o *Orchestrator) updateConnectorInstall(ctx context.Context, by *Principal
 		if err != nil {
 			return ConnectorInstallView{}, err
 		}
+		o.ts.release(id) // the queued run says Updating from here
 		return o.connectorLifecycleInstallView(ctx, run)
 	}
 	defer o.xinst.lock(org)()

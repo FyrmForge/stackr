@@ -17,6 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // tsui.go is what the Tailscale connector screen and its API read and do:
@@ -530,11 +531,11 @@ const PanelHeldNote = "Tailnet DNS waits: stackr can't reach the panel over the 
 
 // TailscaleUpdateState is the connector's update as every screen draws it:
 // Available (the built-in list has a newer version, or the dev override names
-// another digest), Updating (one runs now, held by the server), and Err (why
-// the last one failed).
+// another digest), Updating (one runs now: its lifecycle run, else held by the
+// server), and Err (why the last one failed).
 type TailscaleUpdateState struct {
 	Available, Updating bool
-	// Blocked: a join, removal or move runs, so an update is not offered now.
+	// Blocked: a join, removal, move or unfinished upgrade run, so an update is not offered now.
 	Blocked bool
 	Err     string
 }
@@ -563,7 +564,40 @@ func (o *Orchestrator) tsUpdateState(ctx context.Context) (st TailscaleUpdateSta
 	if m := o.catalogMatch(ctx, in, version, true); m != nil {
 		image = m.UpdateImage
 	}
-	return TailscaleUpdateState{Available: image != "", Updating: o.ts.updating(b.InstallID), Blocked: b.State == tsRemoving || o.ts.updateBlock(b.InstallID) != "", Err: o.ts.updateOf(b.InstallID).Err}, b, image, nil
+	// the run first: one that ended had set its hold before, so the mark read after sees it
+	run, ok, err := o.tsUpgradeRun(ctx, b.InstallID)
+	st = TailscaleUpdateState{Available: image != "", Updating: o.ts.updating(b.InstallID), Blocked: b.State == tsRemoving || o.ts.updateBlock(b.InstallID) != "", Err: o.ts.updateOf(b.InstallID).Err}
+	switch {
+	case err != nil || !ok:
+		return st, b, image, err
+	case run.FinishedAt == nil:
+		st = TailscaleUpdateState{Updating: run.Status != connectorlifecycle.Attention, Blocked: true}
+		if !st.Updating {
+			st.Err = cmp.Or(run.Error, connectorLifecycleStatusText(run))
+		}
+	// rolled back, and still on the version it went back to
+	case run.Status == connectorlifecycle.Abandoned && run.SourceVersion == version && !st.Updating && st.Err == "":
+		st.Err = run.Error
+	}
+	return st, b, image, nil
+}
+
+// tsUpgradeRun is install id's latest lifecycle run when that is an upgrade.
+func (o *Orchestrator) tsUpgradeRun(ctx context.Context, id string) (store.ConnectorLifecycleRun, bool, error) {
+	run, err := o.connectorLifecycle.Latest(ctx, id)
+	if errors.Is(err, errs.ErrNotFound) {
+		return run, false, nil
+	}
+	return run, err == nil && run.Stage == connectorlifecycle.Upgrade, err
+}
+
+// tsUpdating says install id updates now: its unfinished upgrade run while that
+// needs no attention, else the held mark.
+func (o *Orchestrator) tsUpdating(ctx context.Context, id string) bool {
+	if run, ok, err := o.tsUpgradeRun(ctx, id); err == nil && ok && run.FinishedAt == nil {
+		return run.Status != connectorlifecycle.Attention
+	}
+	return o.ts.updating(id)
 }
 
 // TailscaleUpdate says an update can be started now: one is on offer, none running.
@@ -574,19 +608,30 @@ func (o *Orchestrator) TailscaleUpdate(ctx context.Context) (bool, error) {
 
 // startTSUpdate marks the bound install updating, so any screen that draws
 // meanwhile shows it. It refuses a removal, a join, a move and a second update.
-func (o *Orchestrator) startTSUpdate(b tsBinding) error {
+func (o *Orchestrator) startTSUpdate(ctx context.Context, b tsBinding) error {
 	if b.State == tsRemoving {
 		return errs.Conflictf("Tailscale is being removed.")
 	}
-	// an ended update holds the row until the new device reports: a second
-	// one must not take the mark over
-	if !o.ts.updating(b.InstallID) && o.ts.startUpdate(b.InstallID) {
+	busy := errs.Conflictf("Tailscale is already updating.")
+	if !o.ts.startUpdate(b.InstallID) {
+		if why := o.ts.updateBlock(b.InstallID); why != "" {
+			return errs.Conflictf("%s", why)
+		}
+		return busy
+	}
+	// read after the mark is taken, so two callers cannot both pass
+	run, ok, err := o.tsUpgradeRun(ctx, b.InstallID)
+	if err == nil && (!ok || run.FinishedAt != nil) {
 		return nil
 	}
-	if why := o.ts.updateBlock(b.InstallID); why != "" {
-		return errs.Conflictf("%s", why)
+	o.ts.release(b.InstallID)
+	switch {
+	case err != nil:
+		return err
+	case run.Status == connectorlifecycle.Attention:
+		return errs.Conflictf("The Tailscale update needs attention. Open the installation.")
 	}
-	return errs.Conflictf("Tailscale is already updating.")
+	return busy
 }
 
 // endTSUpdate ends the mark: a failure keeps its words, a success keeps the job
@@ -701,7 +746,7 @@ func (o *Orchestrator) TailscaleBusyChip(ctx context.Context, id string) string 
 	if err != nil || !bound || b.ConnectorID == "" || b.ConnectorID != id {
 		return ""
 	}
-	if o.ts.updating(b.InstallID) {
+	if o.tsUpdating(ctx, b.InstallID) {
 		return "Updating"
 	}
 	if j := o.ts.joinOf(b.InstallID); j.Running && j.Again {
@@ -739,11 +784,11 @@ func (o *Orchestrator) tsDevice(ctx context.Context, id string) (sub string, s t
 		return tsJoiningAgain, tsRun{}, false
 	}
 	s, ok := o.ts.get(b.InstallID)
+	if o.tsUpdating(ctx, b.InstallID) { // the new container joins again: the old report is not the state
+		return tsRejoining, s, false
+	}
 	if !ok { // the status is memory only: none since the panel started
 		return "Waiting for the connector's report", s, false
-	}
-	if o.ts.updating(b.InstallID) { // the new container joins again: the old report is not the state
-		return tsRejoining, s, false
 	}
 	if s.Phase == "joining" {
 		return "Joining the tailnet", s, false

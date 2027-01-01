@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -123,6 +124,8 @@ func (h *handler) connectorRows(c *echo.Context) ([]connectors.Row, error) {
 			Push: "/?" + url.Values{"drawer": {"xinstall:" + t.InstallID}}.Encode(),
 		}
 		r := connectors.Row{ID: "tailscale", Kind: "Tailscale", Idle: "Setup not finished", UpdateErr: t.Error}
+		ctx := c.Request().Context()
+		st, _ := h.orch.TailscaleUpdateState(ctx)
 		switch {
 		case t.Lifecycle != nil:
 			r.Idle, r.UpdateErr = t.Lifecycle.StatusText, t.Lifecycle.Error
@@ -131,11 +134,13 @@ func (h *handler) connectorRows(c *echo.Context) ([]connectors.Row, error) {
 			r.Idle, r.UpdateErr, r.Busy = "Removing", "", "Removing. This can take a minute."
 		case t.Joining:
 			r.Idle, r.UpdateErr, r.Busy = "Joining", "", "Joining your tailnet. This can take a minute."
+		case st.Updating: // an upgrade before its run is queued: the image is still copied
+			r.Idle, r.UpdateErr, r.Updating = "Updating", "", true
+			r.Actions = []connectors.Action{install}
 		default:
+			r.UpdateErr = cmp.Or(t.Error, st.Err)
 			r.Actions = []connectors.Action{{Label: "Finish setup", URL: connBase + "/new/" + service.ConnectorKindName(t.InstallID) + "?modal=1"}, install}
-			// the lists' update, as a connected row has it; held while one runs
-			ctx := c.Request().Context()
-			st, _ := h.orch.TailscaleUpdateState(ctx)
+			// the lists' update, as a connected row has it
 			if in, err := h.orch.ConnectorInstallOf(ctx, middleware.Principal(c), nil, t.InstallID); err == nil {
 				connpanel.UpdateRow(&r, in, connBase, st.Updating || st.Blocked)
 			}

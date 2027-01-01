@@ -331,7 +331,7 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	// a Tailscale connection told to join again is held as joining from here, until the new device reports
 	if installID, was, ok := o.tsRejoinWanted(ctx, orgID, id, values); ok {
 		if !o.ts.startRejoin(installID, was) {
-			if o.ts.updating(installID) {
+			if o.tsUpdating(ctx, installID) {
 				return Connector{}, errs.Conflictf("Tailscale is updating. Join again after that.")
 			}
 			return Connector{}, errs.Conflictf("Tailscale is already joining.")

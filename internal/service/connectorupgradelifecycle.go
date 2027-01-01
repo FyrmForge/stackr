@@ -257,6 +257,15 @@ func (o *Orchestrator) finishConnectorUpgrade(ctx context.Context, run store.Con
 	if m.Lifecycle == nil && (!rolledBack || !declaresTailscale(m)) {
 		return jobs.ErrPauseChanged
 	}
+	b, bound, err := o.tsBoundTo(ctx, in.ID)
+	if err != nil {
+		return err
+	}
+	// a connected Tailscale waits for its new device; held before the run ends, so no screen sees neither
+	undo := func() {}
+	if bound && b.ConnectorID != "" && !rolledBack {
+		undo = o.ts.holdUpdate(in.ID)
+	}
 	if err := o.jobs.ResolveWith(ctx, run.ID, jobID, func(ctx context.Context, tx store.Tx) error {
 		status, reason, action := connectorlifecycle.Done, "", securitylog.ConnectorUpdate
 		if rolledBack {
@@ -274,6 +283,7 @@ func (o *Orchestrator) finishConnectorUpgrade(ctx context.Context, run store.Con
 		}
 		return connectorsnapshot.New(tx.ConnectorUpgradeSnapshots).Delete(ctx, run.ID, run.InstallID)
 	}); err != nil {
+		undo()
 		return err
 	}
 	if err := o.addInstallKind(in, m); err != nil {
