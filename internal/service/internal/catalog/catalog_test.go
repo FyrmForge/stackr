@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 )
@@ -223,4 +224,57 @@ func TestCatalogFile(t *testing.T) {
 		}
 	}
 	t.Fatal("no connector named tailscale")
+}
+
+// Hostile files are refused fast: a flat mapping with many keys, and many
+// entries that merge one big anchor. Each must fail well inside the limit.
+func TestParseRefusesHostileFilesFast(t *testing.T) {
+	var flat strings.Builder
+	flat.WriteString("catalog:\n")
+	for i := range 40000 {
+		fmt.Fprintf(&flat, "  k%05d: v\n", i)
+	}
+	var merged strings.Builder
+	merged.WriteString("catalog: 1\nname: Acme\nbig: &big\n")
+	for i := range 3000 {
+		fmt.Fprintf(&merged, "  k%d: v\n", i)
+	}
+	merged.WriteString("entries:\n")
+	for i := range 300 {
+		fmt.Fprintf(&merged, "  - <<: *big\n    kind: tool\n    name: t%d\n", i)
+	}
+	for name, data := range map[string]string{"flat": flat.String(), "merged": merged.String()} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := Parse([]byte(data))
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: not refused within 2 seconds", name)
+		}
+	}
+	if Default() == nil {
+		t.Fatal("the built-in list does not parse")
+	}
+}
+
+// A message that quotes list text never carries a control character to the
+// terminal: the text is cut to what is printable.
+func TestRefusalQuotesNoControlCharacters(t *testing.T) {
+	// the escapes are written as YAML escapes, so the text reaches the message
+	data := "catalog: 1\nname: Acme\nentries:\n  - kind: connector\n    name: tool\n    label: Tool\n    publisher: Acme\n    versions:\n      - version: \"1.0\\e[31m\\a\\x9b\"\n        image: ghcr.io/acme/tool@" + "sha256:" + strings.Repeat("a", 64) + "\n        contract: 1\n        stackr: \"\"\n"
+	_, err := Parse([]byte(data))
+	if err == nil {
+		t.Fatal("accepted a version that is not semver")
+	}
+	for _, r := range err.Error() {
+		if r == 0x1b || r == 0x07 || (r >= 0x80 && r < 0xa0) {
+			t.Fatalf("control character in %q", err.Error())
+		}
+	}
 }

@@ -660,3 +660,177 @@ func TestCatalogPickNamesTheListImage(t *testing.T) {
 		}
 	}
 }
+
+// A legacy connector is offered only contract 1 versions; a newer contract 2
+// version does not hide an older contract 1 one that is offered.
+func TestCatalogLegacyInstallOffersContractOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	x := xsetup(t, w)
+	x.release("ghcr.io/acme/example:1.0.0", dg("a"), xManifest("1.0.0", allPerms...))
+	v1 := listVersion("1.0.0", acmeImage("1.0.0", "a"), "")
+	web.set(acmeURL, acmeList(v1))
+	acme, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	req := installIn(nil, "example-dns", dg("a"))
+	req.List = acme.ID
+	v, err := w.orch.InstallConnector(ctx, adminP(), req)
+	must(t, err)
+	contract2 := func(version, c string) string {
+		return "      - version: " + version + "\n        image: " + acmeImage(version, c) + "\n        contract: 2\n        stackr: \"\"\n"
+	}
+	for _, c := range []struct {
+		name, body, update string
+	}{
+		{"only a newer contract 2", acmeList(v1, contract2("1.1.0", "b")), ""},
+		{"newer contract 2 over a newer contract 1", acmeList(v1, contract2("1.1.0", "b"), listVersion("1.2.0", acmeImage("1.2.0", "d"), "")), "1.2.0"},
+	} {
+		web.set(acmeURL, c.body)
+		_, err := w.orch.RefreshCatalogList(ctx, adminP(), acme.ID)
+		must(t, err)
+		got, err := w.orch.ConnectorInstallOf(ctx, adminP(), nil, v.ID)
+		must(t, err)
+		if got.Catalog == nil && c.update != "" || got.Catalog != nil && got.Catalog.Update != c.update {
+			t.Errorf("%s: %+v", c.name, got.Catalog)
+		}
+	}
+}
+
+// A save made while an edit's read is in flight, and that moves the address,
+// is not written over: the edit is refused in words.
+func TestCatalogEditRefusedWhenMovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	const moved, third = "https://lists.example/moved.yml", "https://lists.example/third.yml"
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
+	web.set(moved, listFile("Moved"))
+	web.set(third, listFile("Third"))
+	l, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	asked, release := make(chan struct{}), make(chan struct{})
+	web.hold = func(u string) {
+		if u == moved {
+			close(asked)
+			<-release
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.orch.SetCatalogListURL(ctx, adminP(), l.ID, moved)
+		done <- err
+	}()
+	<-asked
+	_, err = w.orch.SetCatalogListURL(ctx, adminP(), l.ID, third)
+	must(t, err)
+	close(release)
+	err = <-done
+	web.hold = nil
+	if err == nil || !strings.Contains(err.Error(), "Look at it again and retry.") {
+		t.Fatalf("the older edit was not refused: %v", err)
+	}
+	if row, _ := w.orch.catalogs.Get(ctx, l.ID); row.URL != third {
+		t.Fatalf("the older edit was written over the newer one: %s", row.URL)
+	}
+}
+
+// A refresh that finishes while an edit's read is in flight changes the try
+// time, not the address, so the edit still goes through.
+func TestCatalogEditSurvivesRefreshMeanwhile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	const moved = "https://lists.example/moved.yml"
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
+	web.set(moved, listFile("Moved"))
+	l, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	asked, release := make(chan struct{}), make(chan struct{})
+	web.hold = func(u string) {
+		if u == moved {
+			close(asked)
+			<-release
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.orch.SetCatalogListURL(ctx, adminP(), l.ID, moved)
+		done <- err
+	}()
+	<-asked
+	_, err = w.orch.RefreshCatalogList(ctx, adminP(), l.ID)
+	must(t, err)
+	close(release)
+	must(t, <-done)
+	web.hold = nil
+	if row, _ := w.orch.catalogs.Get(ctx, l.ID); row.URL != moved {
+		t.Fatalf("the edit did not go through: %s", row.URL)
+	}
+}
+
+// The built-in list is found by its id: it is first for readers whatever its
+// name sorts to, and the Tailscale image still comes from it.
+func TestCatalogBuiltinFoundByID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	const aard = "https://lists.example/aardvark.yml"
+	web.set(aard, listFile("Aardvark", listEntry("aard", "Aard", listVersion("1.0.0", acmeImage("1.0.0", "a"), ""))))
+	_, err := w.orch.AddCatalogList(ctx, adminP(), aard)
+	must(t, err)
+	ls, err := w.orch.CatalogLists(ctx, adminP())
+	must(t, err)
+	if len(ls) < 2 || ls[0].ID != "default" {
+		t.Fatalf("built-in list not first: %+v", ls)
+	}
+	if ref := w.orch.tailscaleRef(ctx); ref == "" {
+		t.Fatal("no Tailscale image with a list named before the built-in one")
+	}
+}
+
+// An install is offered only versions in its own repository. A list that
+// names the same version in its own repository, and a newer one elsewhere,
+// takes nothing: the genuine update stays, with its own list's name.
+func TestCatalogMatchIgnoresOtherRepositories(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), ""), listVersion("1.1.0", acmeImage("1.1.0", "b"), "")))
+	const evil = "https://lists.example/evil.yml"
+	web.set(evil, listFile("Evil", listEntry("example-dns", "Imposter",
+		listVersion("1.0.0", acmeImage("1.0.0", "a"), ""),
+		listVersion("99.0.0", "ghcr.io/evil/example:99.0.0@"+dg("e"), ""))))
+	_, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	_, err = w.orch.AddCatalogList(ctx, adminP(), evil)
+	must(t, err)
+	org := store.ConnectorInstall{Name: "example-dns", Source: acmeImage("1.0.0", "a"), Digest: dg("a")}
+	if m := w.orch.catalogMatch(ctx, org, "1.0.0", false); m == nil || m.Update != "1.1.0" || m.List != "Acme" {
+		t.Errorf("org install: %+v", m)
+	}
+
+	// the bound Tailscale install: the built-in list's newest stays the update
+	tsRepo := catalog.Repo(stampedTS)
+	const tsEvil = "https://lists.example/ts-evil.yml"
+	web.set(tsEvil, listFile("TS Evil", listEntry("tailscale", "Imposter",
+		listVersion("0.0.2", tsRepo+":0.0.2@"+dg("b"), ""),
+		listVersion("99.0.0", "ghcr.io/evil/tailscale:99.0.0@"+dg("e"), ""))))
+	_, err = w.orch.AddCatalogList(ctx, adminP(), tsEvil)
+	must(t, err)
+	ts := store.ConnectorInstall{Name: TailscaleAlias, Source: stampedTS, Digest: dg("old")}
+	m := w.orch.catalogMatch(ctx, ts, "0.0.1", true)
+	if m == nil || m.List != "FyrmForge" || !strings.HasPrefix(m.UpdateImage, tsRepo+":") {
+		t.Errorf("bound Tailscale: %+v", m)
+	}
+}

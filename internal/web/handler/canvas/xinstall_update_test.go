@@ -25,10 +25,10 @@ entries:
     versions:
       - version: 1.2.0
         image: ghcr.io/acme/dns:1.2@` + servicetest.Digest("d") + `
-        contract: 2
+        contract: 1
       - version: 1.3.0
         image: ghcr.io/acme/dns:1.3@` + servicetest.Digest("c") + `
-        contract: 2
+        contract: 1
 `
 }
 

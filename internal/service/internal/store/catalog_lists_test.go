@@ -10,7 +10,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
-// A fresh database holds the built-in row first; added lists follow by name.
+// Lists come back by name only; the built-in row is not put first here.
 func TestCatalogListsOrderAndCRUD(t *testing.T) {
 	s := servicetest.Store(t)
 	ctx := context.Background()
@@ -27,7 +27,7 @@ func TestCatalogListsOrderAndCRUD(t *testing.T) {
 	for _, r := range rows {
 		names = append(names, r.Name)
 	}
-	if len(names) != 3 || names[0] != "FyrmForge" || names[1] != "Alpha" || names[2] != "zeta" {
+	if len(names) != 3 || names[0] != "Alpha" || names[1] != "FyrmForge" || names[2] != "zeta" {
 		t.Fatalf("order = %v", names)
 	}
 

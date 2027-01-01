@@ -49,7 +49,7 @@ A list can name a newer version of an installed connector. The connector's Setti
 
 If a list names another digest for the version you have installed, the row and the drawer show "The list names another image for this version. The installed one stays." Nothing changes by itself. The same version with a new digest never offers an update, only this warning.
 
-An install made by typing an image name is matched to a list by its image name without the tag, so it can get offers too. Tailscale also shows "Update available" on its row under Connectors. An installed connector with no connection yet has a row under Connectors too, marked "Setup not finished", with the same update offer.
+An install made by typing an image name is matched to a list by its image name without the tag, so it can get offers too. Only versions in that same image name are offered, and only ones the installed connector can move to. Tailscale also shows "Update available" on its row under Connectors. An installed connector with no connection yet has a row under Connectors too, marked "Setup not finished", with the same update offer.
 
 ### File format for your own list
 
@@ -105,7 +105,7 @@ Each version:
 
 A version fits when its contract is one this stackr runs and the running stackr is in its range. A `-dev.N` build counts as its release, so `0.9.0-dev.3` is in `>=0.9.0`. A version that does not fit shows its reason, such as "Needs stackr >=0.9.0.". The picker greys it out.
 
-Limits on the file: at most 512 KB. The address must be https, with no login and no `#` part, and it must be a public host. Private and loopback addresses are refused. A read gives up after 10 seconds. Redirects must stay on https.
+Limits on the file: at most 512 KB. The address must be https, with no login and no `#` part, and it must be a public host. Private and loopback addresses are refused. A read gives up after 10 seconds. Redirects must stay on https. YAML aliases and merge keys are refused, and so is a mapping with more than 64 keys.
 
 No text field may hold control characters. A file with one bad entry is refused as a whole, and the refusal names that entry.
 

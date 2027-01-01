@@ -136,7 +136,7 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 // catalogsLive reads the connector list rows from the store. It does not go
 // through CatalogLists, which needs a principal; nothing here fetches.
 func (o *Orchestrator) catalogsLive(ctx context.Context, live *serverconfig.Live) error {
-	rows, err := o.catalogs.List(ctx)
+	rows, err := o.catalogRows(ctx)
 	if err != nil {
 		return err
 	}
@@ -927,7 +927,11 @@ func (w *serverWalk) removals() error {
 			err = fmt.Errorf("no verb for a %s row", c.Kind)
 		}
 		if err != nil {
-			return fmt.Errorf("%s %s: %w", c.Kind, c.Tile, err)
+			label := c.Tile
+			if c.Kind == "catalog-delete" {
+				label = hostOfURL(c.Tile) // an address may hold a token
+			}
+			return fmt.Errorf("%s %s: %w", c.Kind, label, err)
 		}
 	}
 	return nil
@@ -1059,8 +1063,9 @@ func (w *serverWalk) recipeOrder(cs []serverconfig.Change) []serverconfig.Change
 
 // catalogs applies the connector lists the plan names: an address is read and
 // added (one that cannot be read fails its row with that reason), then the
-// switches go through EnableCatalogList. A list added here is found by its
-// address for the switch that follows it.
+// switches go through updateCatalogList. A list the plan adds takes the state
+// its switch row gives it in that one add. A list the plan names by address is
+// changed only while it still has that address.
 func (w *serverWalk) catalogs() error {
 	cs := w.pick("catalog-add", "catalog-switch")
 	if len(cs) == 0 {
@@ -1069,6 +1074,17 @@ func (w *serverWalk) catalogs() error {
 	by, err := w.by()
 	if err != nil {
 		return err
+	}
+	added, off := map[string]bool{}, map[string]bool{}
+	for _, c := range cs {
+		if c.Kind == "catalog-add" {
+			added[c.Tile] = true
+		}
+	}
+	for _, c := range cs {
+		if c.Kind == "catalog-switch" && c.New == "off" && added[c.Tile] {
+			off[c.Tile] = true
+		}
 	}
 	ids := map[string]string{}
 	for _, l := range w.live.Catalogs {
@@ -1082,18 +1098,26 @@ func (w *serverWalk) catalogs() error {
 		w.say(c)
 		switch c.Kind {
 		case "catalog-add":
-			v, err := w.o.AddCatalogList(w.ctx, by, c.Tile)
+			v, err := w.o.addCatalogList(w.ctx, by, c.Tile, !off[c.Tile])
 			if err != nil {
 				return fmt.Errorf("catalog-add: %w", err)
 			}
 			ids[c.Tile] = v.ID
 		case "catalog-switch":
+			if off[c.Tile] {
+				continue // the add wrote it off
+			}
 			id, ok := ids[c.Tile]
 			if !ok {
-				return fmt.Errorf("catalog-switch %s: no such list", c.Tile)
+				return fmt.Errorf("catalog-switch: no list at %s", hostOfURL(c.Tile))
 			}
-			if _, err := w.o.EnableCatalogList(w.ctx, by, id, c.New == "on"); err != nil {
-				return fmt.Errorf("catalog-switch %s: %w", c.Tile, err)
+			at := &c.Tile
+			if c.Tile == serverconfig.CatalogBuiltin {
+				at = nil
+			}
+			on := c.New == "on"
+			if _, err := w.o.updateCatalogList(w.ctx, by, id, nil, &on, at); err != nil {
+				return fmt.Errorf("catalog-switch: %w", err)
 			}
 		}
 	}
@@ -1110,7 +1134,7 @@ func (w *serverWalk) deleteCatalog(address string) error {
 	if i < 0 {
 		return errs.ErrNotFound
 	}
-	return w.o.RemoveCatalogList(w.ctx, by, w.live.Catalogs[i].ID)
+	return w.o.removeCatalogList(w.ctx, by, w.live.Catalogs[i].ID, &address)
 }
 
 func setRecipeDef(v *PGRecipeView, c serverconfig.RecipeConf) {

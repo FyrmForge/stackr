@@ -26,8 +26,8 @@ func TestFetch(t *testing.T) {
 		{"server error", http.StatusInternalServerError, "", "", "That address answered with an error (500)."},
 		{"too big", http.StatusOK, strings.Repeat("#", MaxSize+1), "", "larger than 512 KB"},
 		{"not a catalog", http.StatusOK, "catalog: 2\n", "", `must start with "catalog: 1"`},
-		{"aliases", http.StatusOK, "catalog: 1\nname: x\nbase: &b x\nentries:\n" + strings.Repeat("  - *b\n", 1000), "", "at most 500 entries"},
-		{"alias bomb", http.StatusOK, "catalog: 1\nname: x\na: &a [x, x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\nentries:\n  - *d\n", "", "Entry 1 is not a mapping"},
+		{"aliases", http.StatusOK, "catalog: 1\nname: x\nbase: &b x\nentries:\n" + strings.Repeat("  - *b\n", 1000), "", "YAML aliases"},
+		{"alias bomb", http.StatusOK, "catalog: 1\nname: x\na: &a [x, x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\nentries:\n  - *d\n", "", "YAML aliases"},
 		{"redirect to http", http.StatusOK, "", "http://127.0.0.1:1/c", "Could not reach that address"},
 	}
 	for _, tt := range tests {

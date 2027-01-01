@@ -23,12 +23,12 @@ entries:
     versions:
       - version: 1.0.0
         image: ghcr.io/acme/dns:1@` + servicetest.Digest("a") + `
-        contract: 2
+        contract: 1
 `
 	if newer {
 		body += `      - version: 1.1.0
         image: ghcr.io/acme/dns:2@` + servicetest.Digest("b") + `
-        contract: 2
+        contract: 1
 `
 	}
 	return body

@@ -39,27 +39,14 @@ func (h *H) AddCatalogList() Endpoint {
 	}).Describe("Reads the list and checks it first. Nothing is saved when the read or the check fails.")
 }
 
-// PatchCatalogList changes the address first, then whether the list is on. A
-// refused address saves nothing, so a refused patch never leaves half of it.
+// PatchCatalogList changes the address, whether the list is on, or both, in
+// one save. A refused address saves nothing.
 func (h *H) PatchCatalogList() Endpoint {
 	return JSON(200, func(c *echo.Context, in CatalogPatchIn) (service.CatalogList, error) {
 		if in.URL == nil && in.Enabled == nil {
 			return service.CatalogList{}, errs.Invalidf("body", "send url, enabled or both")
 		}
-		by, id := middleware.Principal(c), c.Param("list")
-		var v service.CatalogList
-		var err error
-		if in.URL != nil {
-			if v, err = h.Orch.SetCatalogListURL(rc(c), by, id, *in.URL); err != nil {
-				return v, err
-			}
-		}
-		if in.Enabled != nil {
-			if v, err = h.Orch.EnableCatalogList(rc(c), by, id, *in.Enabled); err != nil {
-				return v, err
-			}
-		}
-		return v, nil
+		return h.Orch.UpdateCatalogList(rc(c), middleware.Principal(c), c.Param("list"), in.URL, in.Enabled)
 	}).Describe("Send url, enabled or both. A new url is read and checked first; a refused one changes nothing.")
 }
 

@@ -128,10 +128,39 @@ func (o *Orchestrator) parseList(row store.CatalogList) (c *catalog.Catalog, bak
 	return &catalog.Catalog{}, false
 }
 
+// catalogRows is every list, the built-in one first. Every reader of the lists
+// goes through it, so the order is decided here and nowhere else.
+func (o *Orchestrator) catalogRows(ctx context.Context) ([]store.CatalogList, error) {
+	rows, err := o.catalogs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(rows, func(a, b store.CatalogList) int {
+		switch {
+		case a.ID == lcatalog.Builtin && b.ID != lcatalog.Builtin:
+			return -1
+		case b.ID == lcatalog.Builtin && a.ID != lcatalog.Builtin:
+			return 1
+		}
+		return 0
+	})
+	return rows, nil
+}
+
+// builtinCopy is the built-in list's enabled copy, found by its id.
+func builtinCopy(copies []catalogCopy) (catalogCopy, bool) {
+	for _, cp := range copies {
+		if cp.row.ID == lcatalog.Builtin {
+			return cp, true
+		}
+	}
+	return catalogCopy{}, false
+}
+
 // catalogCopies are the enabled lists, the built-in one first. The dev override
 // takes the place of the built-in list's Tailscale image.
 func (o *Orchestrator) catalogCopies(ctx context.Context) ([]catalogCopy, error) {
-	rows, err := o.catalogs.List(ctx)
+	rows, err := o.catalogRows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +217,14 @@ func (o *Orchestrator) tailscaleRef(ctx context.Context) string {
 		return o.cfg.TailscaleImage
 	}
 	copies, err := o.catalogCopies(ctx)
-	if err != nil || len(copies) == 0 || copies[0].row.ID != lcatalog.Builtin {
+	if err != nil {
 		return ""
 	}
-	for _, e := range copies[0].c.Entries {
+	cp, ok := builtinCopy(copies)
+	if !ok {
+		return ""
+	}
+	for _, e := range cp.c.Entries {
 		if isTailscaleEntry(e) {
 			if v, ok, _ := o.bestVersion(e); ok {
 				return v.Image
@@ -272,7 +305,7 @@ func (o *Orchestrator) catalogEntryMatches(cp catalogCopy, e catalog.Entry, in s
 	if e.Kind != "connector" || e.Name != in.Name {
 		return false
 	}
-	ownTS := bound && cp.row.ID == lcatalog.Builtin && isTailscaleEntry(e)
+	ownTS := ownTailscale(cp, e, bound)
 	if ownTS && o.cfg.TailscaleImage != "" {
 		return true
 	}
@@ -282,11 +315,45 @@ func (o *Orchestrator) catalogEntryMatches(cp catalogCopy, e catalog.Entry, in s
 	return ownTS || slices.ContainsFunc(e.Versions, func(v catalog.Version) bool { return catalog.Digest(v.Image) == in.Digest })
 }
 
+// ownTailscale says e is the built-in list's Tailscale entry, for the bound install.
+func ownTailscale(cp catalogCopy, e catalog.Entry, bound bool) bool {
+	return bound && cp.row.ID == lcatalog.Builtin && isTailscaleEntry(e)
+}
+
+// installRepo is the repository the install's versions are in: its source, or
+// else the repository of the entry's version with the install's digest.
+func installRepo(e catalog.Entry, in store.ConnectorInstall) string {
+	if in.Source != "" {
+		return catalog.Repo(in.Source)
+	}
+	for _, v := range e.Versions {
+		if catalog.Digest(v.Image) == in.Digest {
+			return catalog.Repo(v.Image)
+		}
+	}
+	return ""
+}
+
+// installCanTake says an install can move to version v. A lifecycle install
+// only to a lifecycle one (updateConnectorInstall refuses the rest); a legacy
+// one to a contract 1 one. The bound Tailscale install may also migrate to a
+// lifecycle one.
+func installCanTake(v catalog.Version, lifecycle, bound bool) bool {
+	switch {
+	case lifecycle:
+		return v.Contract == extmanifest.LifecycleContract
+	case bound:
+		return true
+	}
+	return v.Contract == extmanifest.Contract
+}
+
 // catalogMatch is what the lists say about install in running version: the
 // matches of every enabled list merged, nil when none does. The newest update
 // that fits wins, with the list it came from; a warning from any list is kept;
-// List is the first matching list when there is no update. bound: it is the
-// bound Tailscale install. It reads the cached copies only.
+// List is the first matching list when there is no update. Only versions in
+// the install's own repository count. bound: it is the bound Tailscale install.
+// It reads the cached copies only.
 func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInstall, version string, bound bool) *CatalogMatch {
 	copies, err := o.catalogCopies(ctx)
 	if err != nil {
@@ -300,12 +367,13 @@ func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInsta
 			return nil
 		}
 		m := &CatalogMatch{UpdateImage: ref}
-		if len(copies) > 0 && copies[0].row.ID == lcatalog.Builtin {
-			m.List = copies[0].row.Name
+		if cp, ok := builtinCopy(copies); ok {
+			m.List = cp.row.Name
 		}
 		return m
 	}
 	var m *CatalogMatch
+	lifecycle := extmanifest.DeclaresLifecycle([]byte(in.Manifest))
 	for _, cp := range copies {
 		for _, e := range cp.c.Entries {
 			if !o.catalogEntryMatches(cp, e, in, bound) {
@@ -314,13 +382,20 @@ func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInsta
 			if m == nil {
 				m = &CatalogMatch{List: cp.row.Name}
 			}
+			repo := installRepo(e, in)
+			if ownTailscale(cp, e, bound) && in.Source == "" {
+				repo = "" // the bound Tailscale install with no source keeps every version
+			}
 			for _, v := range e.Versions {
+				if repo != "" && catalog.Repo(v.Image) != repo {
+					continue
+				}
 				other := catalog.Digest(v.Image) != in.Digest
 				if other && strings.TrimPrefix(v.Version, "v") == strings.TrimPrefix(version, "v") {
 					m.Warning = "The list names another image for this version. The installed one stays."
 				}
 				fits, _ := catalog.Fits(v, o.cfg.Version, extmanifest.LifecycleContract)
-				if other && fits && catalog.Newer(v.Version, version) && (m.Update == "" || catalog.Newer(v.Version, m.Update)) {
+				if other && fits && installCanTake(v, lifecycle, bound) && catalog.Newer(v.Version, version) && (m.Update == "" || catalog.Newer(v.Version, m.Update)) {
 					m.Update, m.UpdateImage, m.List = v.Version, v.Image, cp.row.Name
 				}
 			}
@@ -403,7 +478,7 @@ func (o *Orchestrator) refreshList(ctx context.Context, id string, due func(stor
 
 // refreshLists reads every enabled list that is due, in parallel.
 func (o *Orchestrator) refreshLists(ctx context.Context, due func(store.CatalogList) bool) {
-	rows, err := o.catalogs.List(ctx)
+	rows, err := o.catalogRows(ctx)
 	if err != nil {
 		slog.Warn("catalogs: not read", "err", err)
 		return
@@ -486,7 +561,7 @@ func (o *Orchestrator) CatalogLists(ctx context.Context, by *Principal) ([]Catal
 	if err := o.connAuth(by, nil); err != nil {
 		return nil, err
 	}
-	rows, err := o.catalogs.List(ctx)
+	rows, err := o.catalogRows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +597,12 @@ func reservedName(name string) bool { return strings.EqualFold(name, lcatalog.Bu
 // AddCatalogList reads and checks the list at url and then adds it; nothing is
 // saved when that fails.
 func (o *Orchestrator) AddCatalogList(ctx context.Context, by *Principal, url string) (CatalogList, error) {
+	return o.addCatalogList(ctx, by, url, true)
+}
+
+// addCatalogList is AddCatalogList with the list's state given, so a plan that
+// adds a list switched off writes it off in its one save.
+func (o *Orchestrator) addCatalogList(ctx context.Context, by *Principal, url string, on bool) (CatalogList, error) {
 	if err := o.connAuth(by, nil); err != nil {
 		return CatalogList{}, err
 	}
@@ -532,7 +613,7 @@ func (o *Orchestrator) AddCatalogList(ctx context.Context, by *Principal, url st
 	ctx = context.WithoutCancel(ctx)
 	now := time.Now().UTC()
 	row := store.CatalogList{
-		ID: uuid.NewString(), URL: addr, Name: c.Name, Enabled: true,
+		ID: uuid.NewString(), URL: addr, Name: c.Name, Enabled: on,
 		Body: string(body), FetchedAt: &now, TriedAt: &now, CreatedAt: now,
 	}
 	o.cat.rows.Lock()
@@ -540,25 +621,62 @@ func (o *Orchestrator) AddCatalogList(ctx context.Context, by *Principal, url st
 	if err := o.catalogs.Create(ctx, row); err != nil {
 		return CatalogList{}, err
 	}
-	o.auditCatalog(ctx, by, securitylog.CatalogAdd, row, "")
+	more := ""
+	if !on {
+		more = " on=false"
+	}
+	o.auditCatalog(ctx, by, securitylog.CatalogAdd, row, more)
 	return o.catalogListView(row), nil
+}
+
+// catalogMovedErr refuses a plan that named a list by an address the list no
+// longer has. Only the host is shown: an address may hold a token.
+func catalogMovedErr(at string) error {
+	if host := hostOfURL(at); host != "" {
+		return errs.Conflictf("The list at %s changed since this plan was made. Make a new plan.", host)
+	}
+	return errs.Conflictf("The list changed since this plan was made. Make a new plan.")
 }
 
 // SetCatalogListURL moves an added list to another address, after the same
 // check as an add.
 func (o *Orchestrator) SetCatalogListURL(ctx context.Context, by *Principal, id, url string) (CatalogList, error) {
+	return o.UpdateCatalogList(ctx, by, id, &url, nil)
+}
+
+// EnableCatalogList switches a list on or off; off, it stops counting at once.
+func (o *Orchestrator) EnableCatalogList(ctx context.Context, by *Principal, id string, on bool) (CatalogList, error) {
+	return o.UpdateCatalogList(ctx, by, id, nil, &on)
+}
+
+// UpdateCatalogList changes a list's address, whether it is on, or both, in one
+// save. The address is read and checked before the lock; a refused one saves
+// nothing.
+func (o *Orchestrator) UpdateCatalogList(ctx context.Context, by *Principal, id string, url *string, on *bool) (CatalogList, error) {
+	return o.updateCatalogList(ctx, by, id, url, on, nil)
+}
+
+// updateCatalogList is UpdateCatalogList for a plan too: at, when set, is the
+// address the plan was made with, and the row must still have it under the lock.
+func (o *Orchestrator) updateCatalogList(ctx context.Context, by *Principal, id string, url *string, on *bool, at *string) (CatalogList, error) {
 	if err := o.connAuth(by, nil); err != nil {
 		return CatalogList{}, err
 	}
-	if id == lcatalog.Builtin {
+	if url != nil && id == lcatalog.Builtin {
 		return CatalogList{}, errs.Refusedf("The built-in list has its own address.")
 	}
-	if _, err := o.catalogs.Get(ctx, id); err != nil {
-		return CatalogList{}, err
-	}
-	addr, body, c, err := o.checkList(ctx, url)
-	if err != nil {
-		return CatalogList{}, err
+	var first store.CatalogList
+	var addr string
+	var body []byte
+	var c *catalog.Catalog
+	var err error
+	if url != nil {
+		if first, err = o.catalogs.Get(ctx, id); err != nil {
+			return CatalogList{}, err
+		}
+		if addr, body, c, err = o.checkList(ctx, *url); err != nil {
+			return CatalogList{}, err
+		}
 	}
 	ctx = context.WithoutCancel(ctx)
 	o.cat.rows.Lock()
@@ -567,36 +685,41 @@ func (o *Orchestrator) SetCatalogListURL(ctx context.Context, by *Principal, id,
 	if err != nil {
 		return CatalogList{}, err
 	}
-	now := time.Now().UTC()
-	row.URL, row.Name, row.Body, row.FetchedAt, row.TriedAt, row.Error = addr, c.Name, string(body), &now, &now, ""
+	if at != nil && row.URL != *at {
+		return CatalogList{}, catalogMovedErr(*at)
+	}
+	if url != nil {
+		// an address changed while this one was read is not written over; a
+		// background read in the meantime only moves the try time, which is fine
+		if row.URL != first.URL {
+			return CatalogList{}, errs.Conflictf("Somebody else changed this list meanwhile. Look at it again and retry.")
+		}
+		now := time.Now().UTC()
+		row.URL, row.Name, row.Body, row.FetchedAt, row.TriedAt, row.Error = addr, c.Name, string(body), &now, &now, ""
+	}
+	if on != nil {
+		row.Enabled = *on
+	}
 	if err := o.catalogs.Save(ctx, row); err != nil {
 		return CatalogList{}, err
 	}
-	o.auditCatalog(ctx, by, securitylog.CatalogAddress, row, "")
-	return o.catalogListView(row), nil
-}
-
-// EnableCatalogList switches a list on or off; off, it stops counting at once.
-func (o *Orchestrator) EnableCatalogList(ctx context.Context, by *Principal, id string, on bool) (CatalogList, error) {
-	if err := o.connAuth(by, nil); err != nil {
-		return CatalogList{}, err
+	if url != nil {
+		o.auditCatalog(ctx, by, securitylog.CatalogAddress, row, "")
 	}
-	o.cat.rows.Lock()
-	defer o.cat.rows.Unlock()
-	row, err := o.catalogs.Get(ctx, id)
-	if err != nil {
-		return CatalogList{}, err
+	if on != nil {
+		o.auditCatalog(ctx, by, securitylog.CatalogSwitch, row, fmt.Sprintf(" on=%t", *on))
 	}
-	row.Enabled = on
-	if err := o.catalogs.Save(ctx, row); err != nil {
-		return CatalogList{}, err
-	}
-	o.auditCatalog(ctx, by, securitylog.CatalogSwitch, row, fmt.Sprintf(" on=%t", on))
 	return o.catalogListView(row), nil
 }
 
 // RemoveCatalogList drops an added list. Installs made from it stay.
 func (o *Orchestrator) RemoveCatalogList(ctx context.Context, by *Principal, id string) error {
+	return o.removeCatalogList(ctx, by, id, nil)
+}
+
+// removeCatalogList is RemoveCatalogList for a plan too: at, when set, is the
+// address the plan was made with, and the row must still have it.
+func (o *Orchestrator) removeCatalogList(ctx context.Context, by *Principal, id string, at *string) error {
 	if err := o.connAuth(by, nil); err != nil {
 		return err
 	}
@@ -605,6 +728,9 @@ func (o *Orchestrator) RemoveCatalogList(ctx context.Context, by *Principal, id 
 	row, err := o.catalogs.Get(ctx, id)
 	if err != nil {
 		return err
+	}
+	if at != nil && row.URL != *at {
+		return catalogMovedErr(*at)
 	}
 	if err := o.catalogs.Delete(ctx, id); err != nil {
 		return err

@@ -21,7 +21,7 @@ type CatalogList struct {
 }
 
 type CatalogListStore interface {
-	// List is the built-in list first, then the rest by name.
+	// List is every list by name. The service puts the built-in list first.
 	List(ctx context.Context) ([]CatalogList, error)
 	Get(ctx context.Context, id string) (CatalogList, error)
 	Create(ctx context.Context, l CatalogList) error
@@ -34,5 +34,5 @@ var catalogListsT = newTable[CatalogList]("catalog_lists", nil)
 type catalogLists struct{ crud[CatalogList] }
 
 func (s catalogLists) List(ctx context.Context) ([]CatalogList, error) {
-	return s.many(ctx, "1 = 1 ORDER BY id = 'default' DESC, name COLLATE NOCASE")
+	return s.many(ctx, "1 = 1 ORDER BY name COLLATE NOCASE")
 }

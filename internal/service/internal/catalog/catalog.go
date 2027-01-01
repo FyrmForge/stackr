@@ -26,6 +26,10 @@ const (
 	// maxImage is the longest image reference. The install refuses longer
 	// ones too: readImage in internal/service/extconn.go.
 	maxImage = 300
+	// maxKeys and maxDepth bound a file before it is decoded: decoding a
+	// mapping is quadratic in its keys, and the nesting is walked recursively.
+	maxKeys  = 64
+	maxDepth = 32
 )
 
 var (
@@ -108,8 +112,17 @@ func Parse(data []byte) (*Catalog, error) {
 		Name    string      `yaml:"name"`
 		Entries []yaml.Node `yaml:"entries"`
 	}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, refuse("This is not a catalog: the YAML is wrong.")
+	}
+	if err := checkNode(&doc, 0); err != nil {
+		return nil, err
+	}
+	if doc.Kind != 0 {
+		if err := doc.Decode(&raw); err != nil {
+			return nil, refuse("This is not a catalog: the YAML is wrong.")
+		}
 	}
 	if n, ok := raw.Catalog.(int); !ok || n != 1 {
 		return nil, refuse(`This is not a catalog: it must start with "catalog: 1".`)
@@ -136,6 +149,34 @@ func Parse(data []byte) (*Catalog, error) {
 		c.Entries = append(c.Entries, e)
 	}
 	return c, nil
+}
+
+// checkNode walks the parsed file once. Aliases and merge keys are refused,
+// and so is a mapping with more keys than a catalog needs, or nesting deeper
+// than one holds.
+func checkNode(n *yaml.Node, depth int) error {
+	if depth > maxDepth {
+		return refuse("This catalog nests too deep.")
+	}
+	switch n.Kind {
+	case yaml.AliasNode:
+		return refuse("This catalog uses YAML aliases, which are not read.")
+	case yaml.MappingNode:
+		if len(n.Content)/2 > maxKeys {
+			return refuse("A mapping in this catalog has more than %d keys.", maxKeys)
+		}
+		for i := 0; i < len(n.Content); i += 2 {
+			if n.Content[i].Value == "<<" {
+				return refuse("This catalog uses YAML merge keys, which are not read.")
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if err := checkNode(c, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseEntry(n *yaml.Node, idx int) (Entry, error) {
@@ -376,8 +417,16 @@ func textLen(s string, min, max int) bool {
 	return n >= min && n <= max && printable(s)
 }
 
-// shown is a name as a message quotes it: at most 60 characters of the file.
+// shown is a name as a message quotes it: at most 60 printable characters of
+// the file. Control characters are dropped, so a message never carries an
+// escape sequence to a terminal.
 func shown(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, s)
 	if r := []rune(s); len(r) > 60 {
 		s = string(r[:60])
 	}
