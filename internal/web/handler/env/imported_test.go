@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
@@ -18,6 +19,13 @@ import (
 // The drawers of an imported engine say its own words and nothing postgres or
 // bucket shaped.
 func TestImportedEngineDrawers(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	// on the fake clock the retry tick cannot finish a row the test left owed
+	synctest.Test(t, importedEngineDrawers)
+}
+
+func importedEngineDrawers(t *testing.T) {
 	ctx := context.Background()
 	s, kv, inst, sl := importedSite(t)
 	must := func(err error) {
@@ -103,18 +111,9 @@ func TestImportedEngineDrawers(t *testing.T) {
 	must(s.Store.Bindings.SetState(ctx, bs[0].ID, "deleting", "still in use", ""))
 	has("pending slice", get("slices/cut"), ">starting<", ">removing<", "no room. stackr keeps trying.", "still in use. stackr keeps trying.")
 	has("pending row", get("instances/store"), ">starting<", "no room. stackr keeps trying.")
-	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
-	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
-	// a stream held for a second, with change run halfway
 	watch := func(path string, change func()) string {
 		t.Helper()
-		cctx, cancel := context.WithCancel(ctx) // a stream ends on a cancel, not on a deadline
-		defer cancel()
-		time.AfterFunc(time.Second, cancel)
-		if change != nil {
-			defer time.AfterFunc(500*time.Millisecond, change).Stop()
-		}
-		return s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/"+path, nil).Body.String()
+		return s.Stream(t, "/acme/shop/dev/-/"+path, change)
 	}
 	login := func(state, reason string) {
 		if err := s.Store.Bindings.SetState(ctx, bs[0].ID, state, reason, ""); err != nil {
@@ -234,6 +233,12 @@ func importedSite(t *testing.T) (*webtest.Site, *servicetest.KV, service.Tile, s
 // Another tab switched On remove to drop after this drawer opened on keep.
 // The open drawer redraws, and Delete sent with the mode it showed is refused.
 func TestImportedSliceDrawerFollowsOnRemove(t *testing.T) {
+	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
+	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, importedSliceDrawerFollowsOnRemove)
+}
+
+func importedSliceDrawerFollowsOnRemove(t *testing.T) {
 	ctx := context.Background()
 	s, _, _, sl := importedSite(t)
 	was := regexp.MustCompile(`live\?tab=overview&amp;was=([0-9a-z]+)`).FindStringSubmatch(s.Do(t, "GET", "/acme/shop/dev/-/slices/cut", nil).Body.String())
@@ -255,12 +260,7 @@ func TestImportedSliceDrawerFollowsOnRemove(t *testing.T) {
 		t.Errorf("a refused delete queued a job: %v %v", js, err)
 	}
 
-	webtest.RestorePace(t, &stream.PollEvery, &env.LiveEvery)
-	stream.PollEvery, env.LiveEvery = 10*time.Millisecond, 0
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	time.AfterFunc(time.Second, cancel)
-	live := s.DoCtx(cctx, t, "GET", "/acme/shop/dev/-/slices/cut/live?tab=overview&was="+was[1], nil).Body.String()
+	live := s.Stream(t, "/acme/shop/dev/-/slices/cut/live?tab=overview&was="+was[1], nil)
 	if !strings.Contains(live, "event: word") {
 		t.Errorf("the open drawer was not told On remove moved: %q", live)
 	}
