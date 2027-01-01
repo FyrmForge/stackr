@@ -326,6 +326,10 @@ func TestImportedRestoreRefusals(t *testing.T) {
 	if r.count("UntarVolume") != 0 || r.count("Stop") != stops+1 || r.count("Start") != starts+1 {
 		t.Errorf("untar %d stops %d", r.count("UntarVolume"), r.count("Stop")-stops)
 	}
+	// a swap that fails leaves the row as it was
+	if m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID); err != nil || m.RestoreOwed != store.RestoreNone {
+		t.Errorf("owed %v after a failed swap, err %v", m.RestoreOwed, err)
+	}
 }
 
 func TestImportedDropBackup(t *testing.T) {
@@ -532,4 +536,186 @@ func TestImportedBackupShutdownStartsTheEngine(t *testing.T) {
 	if r.count("Start") != starts+1 || m.RestoreOwed != store.RestoreNone {
 		t.Errorf("starts %d owed %d", r.count("Start")-starts, m.RestoreOwed)
 	}
+}
+
+// An imported engine with two volumes is stopped once for the drop's backups:
+// both archives are taken while it is stopped, and it starts once after them.
+func TestImportedDropBackupStopsOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	ps, err := r.env.Store.Provisions.ListByInstance(ctx, r.m.ID)
+	r.must(err)
+	r.must(r.env.Store.Volumes.Create(ctx, store.Volume{
+		ID: uuid.NewString(), ScopeKind: "env", ScopeID: r.inst.EnvironmentID, InstanceID: &r.m.ID,
+		Slug: "data2", Name: "data2", CreatedAt: time.Now(),
+	}))
+	// the engine and archive calls of one drop backup, in order
+	seq := func(from int) []string {
+		var out []string
+		for _, c := range r.env.Docker.Calls()[from:] {
+			if c.Method == "Stop" || c.Method == "Start" || c.Method == "TarVolume" {
+				out = append(out, c.Method)
+			}
+		}
+		return out
+	}
+	want := []string{"Stop", "TarVolume", "TarVolume", "Start"}
+
+	from := len(r.env.Docker.Calls())
+	r.must(r.o.DumpBeforeDrop(ctx, ps[0]))
+	if got := seq(from); !slices.Equal(got, want) {
+		t.Fatalf("calls %v, want %v", got, want)
+	}
+
+	// the second archive fails: the engine still starts
+	from = len(r.env.Docker.Calls())
+	tars := 0
+	r.env.Docker.OnTar = func(string) {
+		if tars++; tars == 2 {
+			r.env.Docker.Locked(func() { r.env.Docker.Err = map[string]error{"TarVolume": errors.New("disk full")} })
+		}
+	}
+	err = r.o.DumpBeforeDrop(ctx, ps[0])
+	r.env.Docker.OnTar = nil
+	r.env.Docker.Locked(func() { r.env.Docker.Err = nil })
+	if err == nil {
+		t.Fatal("a failed archive did not stop the drop")
+	}
+	if got := seq(from); !slices.Equal(got, want) {
+		t.Fatalf("calls after a failed archive %v, want %v", got, want)
+	}
+
+	// a stopped engine stays stopped: archives only
+	r.must(r.env.Docker.Stop(ctx, r.container))
+	from = len(r.env.Docker.Calls())
+	r.must(r.o.DumpBeforeDrop(ctx, ps[0]))
+	if got := seq(from); !slices.Equal(got, []string{"TarVolume", "TarVolume"}) {
+		t.Fatalf("calls with the engine stopped %v", got)
+	}
+}
+
+// The panel dies in a restore just after it stops the engine: the row must
+// already say a start is owed, so boot starts it.
+func TestImportedRestoreStopKeepsStartOwed(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	run := r.backup()
+	owed := func() int {
+		m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+		r.must(err)
+		return m.RestoreOwed
+	}
+	// the pre-restore backup's archive is the last thing before the restore's stop
+	r.env.Docker.OnTar = func(string) {
+		r.env.Docker.Locked(func() { r.env.Docker.Err = map[string]error{"Stop": errors.New("daemon busy")} })
+	}
+	j := r.restore(run)
+	r.env.Docker.OnTar = nil
+	r.env.Docker.Locked(func() { r.env.Docker.Err = nil })
+	if j.State != "failed" || r.count("UntarVolume") != 0 {
+		t.Fatalf("restore = %s %q, untar %d", j.State, j.Error, r.count("UntarVolume"))
+	}
+	if owed() != store.BackupOwedStart {
+		t.Fatalf("owed %d, want %d: the engine was stopped and no start is owed", owed(), store.BackupOwedStart)
+	}
+}
+
+// Boot only queues the start: the mark stays until a start has run, so a start
+// that fails leaves it for the next boot; a good start clears it.
+func TestImportedStartOwedClearsOnlyAfterStart(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	owed := func() int {
+		m, err := r.env.Store.OperatedInstances.Get(ctx, r.m.ID)
+		r.must(err)
+		return m.RestoreOwed
+	}
+	set := func(n int) { r.must(r.env.Store.OperatedInstances.SetRestoreOwed(ctx, r.m.ID, n)) }
+	jobs := func() (int, bool) {
+		js, err := r.o.TileJobs(ctx, []string{r.inst.ID}, 100)
+		r.must(err)
+		for _, j := range js {
+			if j.FinishedAt == nil {
+				return len(js), false
+			}
+		}
+		return len(js), true
+	}
+	r.must(r.env.Docker.Stop(ctx, r.container))
+	set(store.BackupOwedStart)
+
+	// boot queues the start; it fails
+	queued, _ := jobs()
+	r.env.Docker.Locked(func() { r.env.Docker.Err = map[string]error{"Start": errors.New("daemon down")} })
+	r.o.StartOwedRestores(ctx)
+	r.eventually("the start job did not finish", func() bool {
+		n, done := jobs()
+		return n > queued && done
+	})
+	if owed() != store.BackupOwedStart {
+		t.Fatalf("a failed start cleared the mark: %d", owed())
+	}
+
+	// a good start clears it
+	r.env.Docker.Locked(func() { r.env.Docker.Err = nil })
+	if j := r.job(r.o.StartTile(ctx, r.inst.ID)); j.State != "done" {
+		t.Fatalf("start = %s %q", j.State, j.Error)
+	}
+	if owed() != store.RestoreNone {
+		t.Fatalf("owed %d after a good start", owed())
+	}
+
+	// a restored action still owed stays owed
+	j, err := r.o.StopTile(ctx, r.inst.ID)
+	r.must(err)
+	deployed(t, r.o, j)
+	set(store.RestoreOwedStart)
+	if j := r.job(r.o.StartTile(ctx, r.inst.ID)); j.State != "done" {
+		t.Fatalf("start = %s %q", j.State, j.Error)
+	}
+	if owed() != store.RestoreOwed {
+		t.Fatalf("owed %d after a good start, want %d", owed(), store.RestoreOwed)
+	}
+}
+
+// A backup of another revision of the operator is refused, even when both slot
+// maps are empty: a newer revision may lay the volume out another way.
+func TestImportedRestoreRefusesOtherRevision(t *testing.T) {
+	ctx := context.Background()
+	r := newKVRig(t)
+	run := r.backup()
+	held, err := r.env.Store.OperatedSlots.ListByInstance(ctx, r.m.ID)
+	r.must(err)
+	rev := *r.m.OperatorRevisionID
+	refusal := func(bad service.BackupRun) string {
+		t.Helper()
+		r.must(r.env.Store.BackupRuns.Update(ctx, bad))
+		untars := r.count("UntarVolume")
+		j, err := r.o.RestoreBackup(ctx, nil, bad.ID, r.vol.ID, r.vol.ID)
+		if err != nil {
+			return err.Error()
+		}
+		j = r.job(j, nil)
+		if r.count("UntarVolume") != untars {
+			t.Errorf("the data was written")
+		}
+		return j.Error
+	}
+
+	other := strings.Replace(run.SlotMap, rev, "other-revision", 1)
+	bad := run
+	bad.SlotMap = other
+	if msg := refusal(bad); !strings.Contains(msg, "another revision of tinykv") {
+		t.Fatalf("restore = %q", msg)
+	}
+
+	// the slots are gone from both: the empty maps match, the revision does not
+	r.must(r.env.Store.OperatedSlots.DeleteByName(ctx, r.m.ID, held[0].DBName))
+	bad.SlotMap = `{"operator":"tinykv","revision_id":"other-revision","slots":[]}`
+	msg := refusal(bad)
+	r.must(r.env.Store.OperatedSlots.Create(ctx, held[0]))
+	if !strings.Contains(msg, "another revision of tinykv") {
+		t.Fatalf("empty slot maps: restore = %q", msg)
+	}
+	r.must(r.env.Store.BackupRuns.Update(ctx, run))
 }

@@ -436,7 +436,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				o.clearProblem(ctx, downAlertKey(t.ID)) // stopped on purpose is not down
 				o.setPrimaryState(ctx, t.ID, opmember.Stopped)
-				if err := o.stoppedByHand(ctx, t.ID); err != nil {
+				if err := o.clearStartOwed(ctx, t.ID); err != nil {
 					return err
 				}
 				return o.pushAfter(ctx, r, "stopped")
@@ -451,6 +451,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					return err
 				}
 				if err := o.container.Start(ctx, t, r.Log); err != nil {
+					return err
+				}
+				if err := o.clearStartOwed(ctx, t.ID); err != nil {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)

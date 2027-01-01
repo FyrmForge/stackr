@@ -700,6 +700,7 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			if _, err := o.lockHolders(ctx, r, p, v, method != "dump", sub.Holders); err != nil {
 				return err
 			}
+			undo := func() {}
 			if imported {
 				sub.Lock.Lock()
 				unlock = sync.OnceFunc(sub.Lock.Unlock)
@@ -711,8 +712,16 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 				if wasUp, err = o.tiles.AnyRunning(ctx, []Tile{sub.Engine}); err != nil {
 					return err
 				}
+				// saved before the holders stop: a panel that dies there starts them again
+				if undo, err = o.markStopping(ctx, m.ID, sub.Engine); err != nil {
+					return err
+				}
 			}
-			return r.Swap()
+			if err := r.Swap(); err != nil {
+				undo()
+				return err
+			}
+			return nil
 		},
 		After: func(back string) error {
 			if !imported {
@@ -760,8 +769,13 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 			err := o.jobRows.SetLock(context.WithoutCancel(ctx), r.Job) // writes the row
 			if err != nil && writing {
 				r.Job.Payload = old // nothing gets written
+				// back to what Swap left: one that ran is still to be started
 				if imported {
-					err = errors.Join(err, o.operated.SetRestoreOwed(context.WithoutCancel(ctx), m.ID, m.RestoreOwed))
+					was := m.RestoreOwed
+					if wasUp {
+						was = startOwed(was)
+					}
+					err = errors.Join(err, o.operated.SetRestoreOwed(context.WithoutCancel(ctx), m.ID, was))
 				}
 			}
 			return err
@@ -1038,12 +1052,13 @@ func (o *Orchestrator) dumpBeforeDrop(ctx context.Context, _ string, p store.Pro
 	if len(vs) == 0 {
 		return fmt.Errorf("no volume found for the instance holding %s", p.DBName)
 	}
-	imported, mode, up := m.OperatorRevisionID != nil, backup.Live, false
-	if imported {
+	imported := m.OperatorRevisionID != nil
+	if !imported {
+		vs = vs[:1]
+	} else {
 		if first, _ := SliceDropBackup(p.DBName, it.Slug); !first {
 			return nil
 		}
-		mode = backup.Stop
 		// the stop needs the instance's lock, and its env may not be the job's
 		if rn := jobs.From(ctx); rn != nil {
 			ok, err := rn.TryLock(ctx, it.ID)
@@ -1054,16 +1069,66 @@ func (o *Orchestrator) dumpBeforeDrop(ctx context.Context, _ string, p store.Pro
 				return errs.Conflictf("%s is busy with another job. Nothing was dropped, run it again.", it.Slug)
 			}
 		}
-		if up, err = o.tiles.AnyRunning(ctx, []Tile{it}); err != nil {
-			return err
-		}
-	} else {
-		vs = vs[:1]
 	}
 	local, err := o.localDest(ctx)
 	if err != nil {
 		return err
 	}
+	if !imported {
+		return o.archiveVolumes(ctx, vs, local, backup.Live, false, log)
+	}
+	return o.dumpImported(ctx, it, m, vs, local, log)
+}
+
+// dumpImported archives every volume of an imported instance while its engine
+// is stopped once, so the archives show one moment. The instance lock is held
+// from the first archive to the start, and the engine is started again on
+// every path that stopped it.
+func (o *Orchestrator) dumpImported(ctx context.Context, it store.Tile, m store.OperatedInstance, vs []store.Volume, local store.BackupDest, log io.Writer) error {
+	mu := o.engines.Lock(m.ID)
+	mu.Lock()
+	up, err := o.stopArchiveStart(ctx, it, m, vs, local, log)
+	mu.Unlock()
+	if err != nil || !up {
+		return err
+	}
+	// the drop runs in the engine, which was just started again
+	// another slice's login failing must not hold this drop: it has its own tries
+	if err := o.engines.Ready(ctx, it); err != nil {
+		_, _ = fmt.Fprintf(log, "warning: %s is not fully back after the backup: %v\n", it.Slug, err)
+	}
+	return nil
+}
+
+// stopArchiveStart is dumpImported with the instance lock held. It reports
+// whether the engine was running, and so is to be started and made ready.
+func (o *Orchestrator) stopArchiveStart(ctx context.Context, it store.Tile, m store.OperatedInstance, vs []store.Volume, local store.BackupDest, log io.Writer) (bool, error) {
+	up, err := o.tiles.AnyRunning(ctx, []Tile{it})
+	if err != nil {
+		return false, err
+	}
+	if !up { // already stopped: archive only, and nothing is started
+		return false, o.archiveVolumes(ctx, vs, local, backup.Stop, true, log)
+	}
+	started, err := o.markStopping(ctx, m.ID, it)
+	if err != nil {
+		return false, err
+	}
+	resume, err := o.tiles.QuiesceChecked(ctx, []Tile{it})
+	if err != nil {
+		return false, err // a failed stop keeps the mark
+	}
+	err = o.archiveVolumes(ctx, vs, local, backup.Stop, true, log)
+	if rerr := resume(); rerr != nil {
+		return false, errors.Join(err, rerr)
+	}
+	started()
+	return true, err
+}
+
+// archiveVolumes writes one archive of each volume, the way a drop's backup
+// does. held: the caller holds the instance lock and has stopped the engine.
+func (o *Orchestrator) archiveVolumes(ctx context.Context, vs []store.Volume, local store.BackupDest, mode string, held bool, log io.Writer) error {
 	for _, row := range vs {
 		v, org, _, err := o.volumeFacts(ctx, row.ID)
 		if err != nil {
@@ -1073,15 +1138,12 @@ func (o *Orchestrator) dumpBeforeDrop(ctx context.Context, _ string, p store.Pro
 		if err != nil {
 			return err
 		}
-		_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: mode, VerifyStored: true}, log)
+		if held { // tar must not take the lock again, nor stop what is stopped
+			sub.Lock, sub.Stopping = nil, nil
+		}
+		_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: mode, Held: held, VerifyStored: true}, log)
 		if err != nil {
 			return err
-		}
-	}
-	if up { // the drop runs in the engine, which was just started again
-		// another slice's login failing must not hold this drop: it has its own tries
-		if err := o.engines.Ready(ctx, it); err != nil {
-			_, _ = fmt.Fprintf(log, "warning: %s is not fully back after the backup: %v\n", it.Slug, err)
 		}
 	}
 	return nil

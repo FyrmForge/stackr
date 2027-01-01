@@ -93,13 +93,30 @@ func (o *Orchestrator) markStopping(ctx context.Context, instanceID string, it s
 	}, nil
 }
 
-// stoppedByHand forgets that boot would start tile tileID: a person stopped
-// it. A restored action that is still owed stays owed.
-func (o *Orchestrator) stoppedByHand(ctx context.Context, tileID string) error {
-	m, err := o.operated.GetByTile(ctx, tileID)
+// startOwed is what an instance with owed on it owes once it is stopped for a
+// backup or a restore: also the start.
+func startOwed(owed int) int {
+	if owed == store.RestoreNone || owed == store.BackupOwedStart {
+		return store.BackupOwedStart
+	}
+	return store.RestoreOwedStart // restored still has to run, after the start
+}
+
+// clearStartOwed forgets that boot would start tile tileID, because a person
+// stopped it or it has just started. A restored action that is still owed stays
+// owed. The instance lock keeps the reconcile loop's writes from being undone.
+func (o *Orchestrator) clearStartOwed(ctx context.Context, tileID string) error {
+	row, err := o.operated.GetByTile(ctx, tileID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil
 	}
+	if err != nil || row.OperatorRevisionID == nil { // only an imported engine is ever marked
+		return err
+	}
+	mu := o.engines.Lock(row.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	m, err := o.operated.Get(ctx, row.ID)
 	if err != nil {
 		return err
 	}
@@ -114,7 +131,9 @@ func (o *Orchestrator) stoppedByHand(ctx context.Context, tileID string) error {
 
 // startOwedRestores runs once at boot: an instance that ran when a restore
 // wrote its data or a backup stopped it, and was never started again, is
-// started. One with a half written volume stays stopped.
+// queued to start. The start job clears the mark once the engine runs, so a
+// start that fails or a panel that dies first leaves it for the next boot.
+// One with a half written volume stays stopped.
 func (o *Orchestrator) startOwedRestores(ctx context.Context) {
 	vs, err := o.store.Volumes.ListLive(ctx)
 	if err != nil {
@@ -136,16 +155,8 @@ func (o *Orchestrator) startOwedRestores(ctx context.Context) {
 		if half[id] {
 			continue
 		}
-		left := store.RestoreNone
-		if m.RestoreOwed == store.RestoreOwedStart {
-			left = store.RestoreOwed
-		}
-		_, err := o.StartTile(ctx, m.TileID)
-		if err == nil {
-			err = o.operated.SetRestoreOwed(ctx, id, left)
-		}
-		if err != nil {
-			slog.Warn("restore: could not start the instance again", "tile", m.TileID, "err", err)
+		if _, err := o.StartTile(ctx, m.TileID); err != nil {
+			slog.Warn("restore: could not start the instance again", "tile", m.TileID, "instance", id, "err", err)
 		}
 	}
 }
@@ -218,6 +229,9 @@ func (o *Orchestrator) slotsFit(ctx context.Context, run store.BackupRun, source
 	}
 	if was.Operator != m.Engine {
 		return errs.Refusedf("This backup is from %s and %s runs %s. Restore it onto the same operator.", was.Operator, dst.Slug, m.Engine)
+	}
+	if was.Revision != *m.OperatorRevisionID { // a newer revision may lay the volume out another way
+		return errs.Refusedf("This backup is from another revision of %s. Nothing was restored.", m.Engine)
 	}
 	now, err := o.slotsNow(ctx, m.ID)
 	if err != nil {
