@@ -661,6 +661,12 @@ func (h *H) BranchSlice() Endpoint {
 	})
 }
 
+// SliceDetail is a slice with what its removal asks first.
+type SliceDetail struct {
+	service.SliceView
+	RemoveConfirm string `json:"remove_confirm,omitempty"` // "" = the usual question
+}
+
 // SliceCreds reveals the slice's own owner credentials (logged).
 func (h *H) SliceCreds() Endpoint {
 	return Get(func(c *echo.Context) (service.SliceCreds, error) {
@@ -716,7 +722,14 @@ func (h *H) Bindings() Endpoint {
 }
 
 func (h *H) SliceOf() Endpoint {
-	return Get(func(c *echo.Context) (service.SliceView, error) { return h.Orch.SliceOf(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (SliceDetail, error) {
+		v, err := h.Orch.SliceOf(rc(c), tileID(c))
+		if err != nil {
+			return SliceDetail{}, err
+		}
+		w, err := h.Orch.SliceWords(rc(c), tileID(c))
+		return SliceDetail{SliceView: v, RemoveConfirm: w.Confirm}, err
+	})
 }
 
 type (

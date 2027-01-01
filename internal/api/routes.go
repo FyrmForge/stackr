@@ -388,6 +388,14 @@ func routes(h *v1.H) []Route {
 		{PUT, "/admin/pg-extensions/:name", "admin.pg-extension-set", "serverdefaults.set", h.SetPGRecipe().Describe("Adds or rewrites a recipe, or switches a built-in on or off.")},
 		{DELETE, "/admin/pg-extensions/:name", "admin.pg-extension-delete", "serverdefaults.set", h.DeletePGRecipe().Describe("Removes an admin recipe, or a built-in's switch-off row.")},
 
+		// outside operators: an engine defined by a reviewed YAML file, shared with named orgs or all of them
+		{GET, "/admin/operators", "admin.operator-list", "admin.read", h.ListOperators().Describe("Lists the imported operators with their current revision and who may use them.")},
+		{GET, "/admin/operators/:name", "admin.operator-show", "admin.read", h.ShowOperator().Describe("Shows an operator: its current file in full, its revisions, how many instances run each, and which instances run it. ?revision=N adds that revision's file.")},
+		{POST, "/admin/operators/review", "admin.operator-review", "serverdefaults.set", h.ReviewOperator().Describe("Reads an operator file, given as text with its source (paste, upload or cli) or as a link, and says what it does. Stores nothing.")},
+		{POST, "/admin/operators", "admin.operator-import", "serverdefaults.set", h.ImportOperator().Describe("Imports the file that was reviewed as a new operator, or as a new revision with update set.")},
+		{PUT, "/admin/operators/:name/sharing", "admin.operator-share", "serverdefaults.set", h.ShareOperator().Describe("Sets which orgs may use the operator: all of them, or the listed ones.")},
+		{DELETE, "/admin/operators/:name", "admin.operator-remove", "serverdefaults.set", h.RemoveOperator().Describe("Removes an operator and its revisions; refused while an instance runs one, and lists those instances.")},
+
 		{GET, "/admin/host-grants", "admin.host-grants", "admin.read", h.HostGrants()},
 		{GET, "/admin/dest-grants", "admin.dest-grants", "admin.read", h.DestGrants()},
 		{POST, "/admin/dest-grants/:dest/approve", "admin.dest-grant-approve", "hostgrant.approve", h.ApproveDestGrant()},

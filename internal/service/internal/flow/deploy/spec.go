@@ -59,7 +59,7 @@ func spec(t store.Tile, r resolved) docker.ContainerSpec {
 		Privileged:         r.privileged,
 		HostNetwork:        r.hostNet,
 		Devices:            r.devices,
-		Restart:            cmp.Or(r.restart, RestartPolicy(t.RestartPolicy)),
+		Restart:            RestartPolicy(cmp.Or(r.restart, t.RestartPolicy)),
 		HealthCmd:          t.HealthExecCmd,
 		HealthIntervalS:    t.HealthExecIntervalS,
 		HealthTimeoutS:     t.HealthExecTimeoutS,

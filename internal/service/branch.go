@@ -189,6 +189,20 @@ func (o *Orchestrator) BranchSlice(ctx context.Context, by *Principal, sliceID s
 	return br, j, nil
 }
 
+// ownerLogin refuses a slice of an imported engine: it has one login per app
+// and none of its own.
+func (o *Orchestrator) ownerLogin(ctx context.Context, s Tile) error {
+	p, ok, err := o.operated.ProvisionOf(ctx, s.ID)
+	if err != nil || !ok {
+		return err
+	}
+	m, err := o.operated.Get(ctx, p.InstanceID)
+	if err != nil || m.OperatorRevisionID == nil {
+		return err
+	}
+	return errs.Refusedf("%s has no login of its own. Connect an app to it instead.", s.Slug)
+}
+
 // postgresOf is the postgres instance tile slice s is cut on.
 func (o *Orchestrator) postgresOf(ctx context.Context, s Tile) (Tile, error) {
 	p, ok, err := o.operated.ProvisionOf(ctx, s.ID)
@@ -332,6 +346,9 @@ func (o *Orchestrator) SliceCreds(ctx context.Context, by *Principal, sliceID st
 	if err := mayWrite(by, st); err != nil {
 		return SliceCreds{}, err
 	}
+	if err := o.ownerLogin(ctx, s); err != nil {
+		return SliceCreds{}, err
+	}
 	if _, err := o.postgresOf(ctx, s); err != nil {
 		return SliceCreds{}, err
 	}
@@ -353,6 +370,9 @@ func (o *Orchestrator) SliceCreds(ctx context.Context, by *Principal, sliceID st
 func (o *Orchestrator) DialSlice(ctx context.Context, sliceID string) (net.Conn, int, error) {
 	s, err := o.sliceTile(ctx, sliceID)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := o.ownerLogin(ctx, s); err != nil {
 		return nil, 0, err
 	}
 	inst, err := o.postgresOf(ctx, s)

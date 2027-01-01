@@ -63,11 +63,16 @@ type Flow struct {
 	Target func(ctx context.Context, s store.Tile) (store.Tile, error)
 	// Slice is a slice tile's status word (flow/operated SliceWord).
 	Slice func(ctx context.Context, s store.Tile) (string, error)
+	// Word turns an operated tile's container word into the instance's
+	// (flow/operated Word): "starting" while its logins are not back.
+	Word func(ctx context.Context, t store.Tile, st tile.State) (string, error)
 	// ExtUpdates is how many extension packages of an operated instance have
 	// an update (the daily check); nil = none asked.
 	ExtUpdates func(ctx context.Context, m store.OperatedInstance) int
-	// Noun is what a slice is on an engine's instance, as the card says it.
-	Noun func(engine string) string
+	// Noun is what slice tile s is on instance m, as the card says it.
+	Noun func(ctx context.Context, m store.OperatedInstance, s store.Tile) string
+	// Label is an instance's engine as the card says it; nil = its name.
+	Label func(m store.OperatedInstance) string
 	// Held is how many of a tile's addresses the proxy holds closed; nil = none.
 	Held func(tileID string) int
 	// RestartPending says a saved change waits for the tile's next restart;
@@ -840,6 +845,7 @@ var rank = map[string]int{
 	"offline":   5,
 	"degraded":  4,
 	"failed":    4,
+	"starting":  3,
 	"stopped":   3,
 	"paused":    3,
 	"running":   2,
@@ -908,7 +914,7 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 		case err != nil:
 			return s, err
 		}
-		if s.word == "running" { // a running instance serves it: a failed seed is not a crash
+		if s.word == "running" || s.word == "starting" { // a running instance serves it: a failed seed is not a crash
 			up = 1
 		}
 	default:
@@ -922,6 +928,11 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 			return s, err
 		}
 		s.word = s.state.Word
+		if t.Kind == tile.Operated && f.Word != nil {
+			if s.word, err = f.Word(ctx, t, s.state); err != nil {
+				return s, err
+			}
+		}
 		// v0 deals replicas 2 to 4 under the card (the card is replica 1).
 		// Mid-deploy extras are the outgoing and incoming containers, not
 		// replicas: they are dealt too, with their generation as the name.
@@ -946,6 +957,7 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 			})
 		}
 	}
+	hasJob = hasJob && !onlyLocks(j, t.ID)
 	if hasJob {
 		if j.State == job.Waiting && j.WaitingParam != nil {
 			s.waiting = *j.WaitingParam
@@ -957,7 +969,13 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 			return s, nil
 		}
 		under := s.word
-		if s.word = LayerJob(under, up, tile.RunToCompletion(t.Kind), j); s.word == "building" || s.word == "queued" {
+		s.word = LayerJob(under, up, tile.RunToCompletion(t.Kind), j)
+		// only an imported engine's slice says these, and they say more than
+		// its failed job: a slice has no container that could have crashed
+		if t.Kind == tile.Slice && j.State == job.Failed && (under == "removing" || under == "starting") {
+			s.word = under
+		}
+		if s.word == "building" || s.word == "queued" {
 			s.under, s.since, s.job = under, j.CreatedAt, j.Kind
 			if j.StartedAt != nil && s.word == "building" {
 				s.since = *j.StartedAt
@@ -1075,6 +1093,12 @@ func LayerJob(word string, up int, runKind bool, j store.Job) string {
 		}
 	}
 	return word
+}
+
+// onlyLocks says delete job j removes another tile and only holds this one:
+// dropping a slice locks its instance for the backup before it.
+func onlyLocks(j store.Job, tileID string) bool {
+	return j.Kind == "delete" && !strings.Contains(j.Payload, tileID)
 }
 
 // Generations tells which containers of a tile are the outgoing and the
@@ -1391,7 +1415,7 @@ func (f *Flow) sliceCard(ctx context.Context, v *View, i int, s store.Tile) erro
 	}
 	noun := ""
 	if f.Noun != nil {
-		noun = f.Noun(m.Engine)
+		noun = f.Noun(ctx, m, s)
 	}
 	// the instance's slugs, only as far as they differ from the slice's own
 	path := it.Slug
@@ -1412,11 +1436,18 @@ func (f *Flow) sliceCard(ctx context.Context, v *View, i int, s store.Tile) erro
 	n.Detail = noun + " on " + path
 	to := it.ID
 	if it.EnvironmentID != s.EnvironmentID {
-		to = ghost(v, it.ID, path, m.Engine)
+		to = ghost(v, it.ID, path, f.label(m))
 		n = &v.Nodes[i] // ghost may have grown v.Nodes
 	}
 	v.Edges = append(v.Edges, Edge{EdgeShared, n.ID, to})
 	return nil
+}
+
+func (f *Flow) label(m store.OperatedInstance) string {
+	if f.Label == nil {
+		return m.Engine
+	}
+	return f.Label(m)
 }
 
 // sliceTarget is slice tile s's instance tile: the one it is provisioned
@@ -1526,7 +1557,7 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 		n.Detail = "manual"
 	case t.Kind == tile.Operated:
 		if in, err := f.Operated.GetByTile(ctx, t.ID); err == nil {
-			n.Detail = in.Engine
+			n.Detail = f.label(in)
 			if f.ExtUpdates != nil {
 				n.ExtUpdates = f.ExtUpdates(ctx, in)
 			}

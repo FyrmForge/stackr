@@ -2,6 +2,7 @@ package promote
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"slices"
@@ -971,5 +972,37 @@ func TestOperatedAllowRows(t *testing.T) {
 	must(t, err)
 	if got := kinds(p); got != "operated:pg-dballow−testorg:shop:*" {
 		t.Errorf("plan = %s, want only the removed entry", got)
+	}
+}
+
+// A switch to keep while the pre-drop backup runs stops the drop: nothing is
+// dropped and the provision stays.
+func TestSliceDropStopsWhenKeptDuringBackup(t *testing.T) {
+	w := newSliceWorld(t)
+	d := w.f.D
+	_, err := w.f.Apply(ctx, w.dev.ID, w.shopRelease(t, "c1", sliceFile(t, true, false)).ID, io.Discard, nil)
+	must(t, err)
+	sl, err := d.Tiles.GetBySlug(ctx, w.dev.ID, "api-db")
+	must(t, err)
+	drop := tile.Drop
+	sl.OnRemove = &drop
+	must(t, w.s.Tiles.Update(ctx, sl))
+	w.f.DumpBeforeDrop = func(_ context.Context, _ string, _ store.Provision, _ io.Writer) error {
+		keep := tile.Keep
+		cur, err := d.Tiles.Get(ctx, sl.ID)
+		must(t, err)
+		cur.OnRemove = &keep
+		return w.s.Tiles.Update(ctx, cur)
+	}
+	n := len(w.fake.Calls())
+	_, err = w.f.Remove(ctx, w.dev, []store.Tile{sl}, io.Discard)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "Nothing was dropped") {
+		t.Fatalf("remove = %v, want a conflict that says nothing was dropped", err)
+	}
+	if ex := execs(w, n); strings.Contains(ex, "DROP DATABASE") {
+		t.Errorf("dropped anyway:\n%s", ex)
+	}
+	if _, ok, err := d.Operated.ProvisionOf(ctx, sl.ID); err != nil || !ok {
+		t.Errorf("provision after = %v %v, want kept", ok, err)
 	}
 }

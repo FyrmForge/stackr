@@ -112,6 +112,17 @@ func TestSpecRestart(t *testing.T) {
 	if got := spec(row, resolved{restart: "no"}).Restart; got != "no" {
 		t.Errorf("an engine's restart = %q, want no", got)
 	}
+	// an imported engine's "always" must become unless-stopped, or docker
+	// starts a stopped engine after a daemon restart
+	if got := spec(row, resolved{restart: "always"}).Restart; got != "unless-stopped" {
+		t.Errorf("an imported engine's always = %q, want unless-stopped", got)
+	}
+	if got := spec(row, resolved{restart: "on-failure"}).Restart; got != "on-failure" {
+		t.Errorf("an engine's on-failure = %q, want on-failure", got)
+	}
+	if got := spec(store.Tile{}, resolved{}).Restart; got != "unless-stopped" {
+		t.Errorf("no policy at all = %q, want unless-stopped", got)
+	}
 }
 
 func TestJoinCommandRoundTrip(t *testing.T) {

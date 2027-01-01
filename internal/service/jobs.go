@@ -94,6 +94,9 @@ type tileJob struct {
 	// Restores are the restore jobs queued before this deploy: it starts only
 	// if each ended done.
 	Restores []string `json:"restores,omitempty"`
+	// OnRemove is the mode a delete was queued under; the job refuses when the
+	// tile's mode is another one by the time it runs. "" = no check.
+	OnRemove string `json:"on_remove,omitempty"`
 }
 
 type promoteJob struct {
@@ -436,6 +439,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				o.clearProblem(ctx, downAlertKey(t.ID)) // stopped on purpose is not down
 				o.setPrimaryState(ctx, t.ID, opmember.Stopped)
+				if err := o.clearStartOwed(ctx, t.ID); err != nil {
+					return err
+				}
 				return o.pushAfter(ctx, r, "stopped")
 			})
 		}),
@@ -448,6 +454,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					return err
 				}
 				if err := o.container.Start(ctx, t, r.Log); err != nil {
+					return err
+				}
+				if err := o.clearStartOwed(ctx, t.ID); err != nil {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)
@@ -967,6 +976,9 @@ func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) er
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return err
+	}
+	if mode := cmp.Or(deref(t.OnRemove), tile.Keep); p.OnRemove != "" && mode != p.OnRemove && e.Type != environment.Ephemeral {
+		return onRemoveMoved(mode)
 	}
 	if ctx, err = o.withEnvNode(tearingDown(ctx), e); err != nil {
 		return err

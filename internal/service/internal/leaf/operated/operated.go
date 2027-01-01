@@ -13,6 +13,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ type Leaf struct {
 	provisions store.ProvisionStore
 	bindings   store.BindingStore
 	kept       store.KeptSliceStore
+	slots      store.OperatedSlotStore
 }
 
 func New(
@@ -36,12 +39,14 @@ func New(
 	provisions store.ProvisionStore,
 	bindings store.BindingStore,
 	kept store.KeptSliceStore,
+	slots store.OperatedSlotStore,
 ) *Leaf {
 	return &Leaf{
 		instances:  instances,
 		provisions: provisions,
 		bindings:   bindings,
 		kept:       kept,
+		slots:      slots,
 	}
 }
 
@@ -72,6 +77,22 @@ func (l *Leaf) Create(
 	ctx context.Context,
 	tileID, engine, adminUser, endpoint string,
 ) (store.OperatedInstance, error) {
+	return l.create(ctx, tileID, engine, adminUser, endpoint, "")
+}
+
+// CreateFromRevision is Create for an instance that runs an operator
+// revision.
+func (l *Leaf) CreateFromRevision(
+	ctx context.Context,
+	tileID, engine, adminUser, endpoint, revisionID string,
+) (store.OperatedInstance, error) {
+	return l.create(ctx, tileID, engine, adminUser, endpoint, revisionID)
+}
+
+func (l *Leaf) create(
+	ctx context.Context,
+	tileID, engine, adminUser, endpoint, revisionID string,
+) (store.OperatedInstance, error) {
 	if engine == "" || adminUser == "" {
 		return store.OperatedInstance{}, errs.Invalidf("engine", "an instance needs an engine and an admin user")
 	}
@@ -84,6 +105,9 @@ func (l *Leaf) Create(
 		Endpoint:      endpoint,
 		SyncLimitMS:   10,
 		CreatedAt:     time.Now().UTC(),
+	}
+	if revisionID != "" {
+		m.OperatorRevisionID = &revisionID
 	}
 	return m, l.instances.Create(ctx, m)
 }
@@ -308,14 +332,21 @@ func (l *Leaf) Names(ctx context.Context, instanceID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	kept, err := l.KeptNames(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
+	return append(names, kept...), nil
+}
+
+// KeptNames are the names whose data is kept.
+func (l *Leaf) KeptNames(ctx context.Context, instanceID string) ([]string, error) {
+	ks, err := l.kept.ListByInstance(ctx, instanceID)
+	var names []string
 	for _, k := range ks {
 		names = append(names, k.DBName)
 	}
-	return names, nil
+	return names, err
 }
 
 // LiveNames are the database, bucket and user names the slices and bindings
@@ -347,6 +378,27 @@ func (l *Leaf) CreateProvision(
 	sliceTileID string,
 	s Slice,
 ) (store.Provision, error) {
+	return l.createProvision(ctx, m, sliceTileID, s, "")
+}
+
+// CreatePendingProvision is CreateProvision in state pending: the engine has
+// not finished with the slice yet.
+func (l *Leaf) CreatePendingProvision(
+	ctx context.Context,
+	m store.OperatedInstance,
+	sliceTileID string,
+	s Slice,
+) (store.Provision, error) {
+	return l.createProvision(ctx, m, sliceTileID, s, "pending")
+}
+
+func (l *Leaf) createProvision(
+	ctx context.Context,
+	m store.OperatedInstance,
+	sliceTileID string,
+	s Slice,
+	state string,
+) (store.Provision, error) {
 	if s.DBName == "" || s.DBUser == "" {
 		return store.Provision{}, errs.Invalidf("slice", "a slice needs a name and a user")
 	}
@@ -364,9 +416,28 @@ func (l *Leaf) CreateProvision(
 		DBUser:     s.DBUser,
 		DBPassword: s.DBPassword,
 		Public:     s.Public,
+		State:      state,
 		CreatedAt:  time.Now().UTC(),
 	}
 	return p, l.provisions.Create(ctx, p)
+}
+
+// stateOK are the states a provision or binding may hold: empty is settled.
+func stateOK(state string) error {
+	switch state {
+	case "", "pending", "deleting":
+		return nil
+	}
+	return errs.Invalidf("state", "must be settled, pending or deleting")
+}
+
+// SetProvisionState records the provision's state and why it is in it.
+func (l *Leaf) SetProvisionState(ctx context.Context, p store.Provision, state, reason string) (store.Provision, error) {
+	if err := stateOK(state); err != nil {
+		return p, err
+	}
+	p.State, p.StateReason = state, reason
+	return p, l.provisions.SetState(ctx, p.ID, state, reason)
 }
 
 // ProvisionOf is the slice tile's provision; false when it has none yet.
@@ -490,6 +561,26 @@ func (l *Leaf) Bind(
 	consumerTileID string,
 	c Cred,
 ) (store.Binding, error) {
+	return l.bind(ctx, p, consumerTileID, c, "")
+}
+
+// BindPending is Bind in state pending: the engine has not finished the cred.
+func (l *Leaf) BindPending(
+	ctx context.Context,
+	p store.Provision,
+	consumerTileID string,
+	c Cred,
+) (store.Binding, error) {
+	return l.bind(ctx, p, consumerTileID, c, "pending")
+}
+
+func (l *Leaf) bind(
+	ctx context.Context,
+	p store.Provision,
+	consumerTileID string,
+	c Cred,
+	state string,
+) (store.Binding, error) {
 	if c.Access != "read" && c.Access != "write" {
 		return store.Binding{}, errs.Invalidf("access", "must be read or write")
 	}
@@ -505,9 +596,23 @@ func (l *Leaf) Bind(
 		DBUser:         c.User,
 		DBPassword:     c.Password,
 		Outputs:        string(out),
+		State:          state,
 		CreatedAt:      time.Now().UTC(),
 	}
 	return b, l.bindings.Create(ctx, b)
+}
+
+// SetBindingState records the binding's state, why it is in it and the
+// access the consumer asks for while it is pending. The cred stays.
+func (l *Leaf) SetBindingState(ctx context.Context, b store.Binding, state, reason, wantAccess string) (store.Binding, error) {
+	if err := stateOK(state); err != nil {
+		return b, err
+	}
+	if wantAccess != "" && wantAccess != "read" && wantAccess != "write" {
+		return b, errs.Invalidf("access", "must be read, write or empty")
+	}
+	b.State, b.StateReason, b.WantAccess = state, reason, wantAccess
+	return b, l.bindings.SetState(ctx, b.ID, state, reason, wantAccess)
 }
 
 // SetAccess moves a binding to read or write once the engine re-granted it;
@@ -542,4 +647,148 @@ func (l *Leaf) Unbind(ctx context.Context, id string) error {
 func (l *Leaf) SetExtensions(ctx context.Context, m store.OperatedInstance, preload, exts []string) (store.OperatedInstance, error) {
 	m.Preload, m.Extensions = preload, exts
 	return m, l.instances.SetExt(ctx, m.ID, preload, exts)
+}
+
+// SetReplayed records the container start the logins were replayed for.
+func (l *Leaf) SetReplayed(ctx context.Context, instanceID, start string) error {
+	return l.instances.SetReplayed(ctx, instanceID, start)
+}
+
+// SetActionExec records the exec of an action whose outcome is not known yet,
+// "" once it is.
+func (l *Leaf) SetActionExec(ctx context.Context, instanceID, execID string) error {
+	return l.instances.SetActionExec(ctx, instanceID, execID)
+}
+
+// SetRestoreOwed records that the restored action is still to run.
+func (l *Leaf) SetRestoreOwed(ctx context.Context, instanceID string, owed int) error {
+	return l.instances.SetRestoreOwed(ctx, instanceID, owed)
+}
+
+// AllocateSlot gives db name dbName a slot of the instance: the lowest free
+// one of first .. first+max-1. A name that holds a slot already gets that
+// row back. A full range is a Conflict.
+// ponytail: the range is checked and written in two steps; two allocations
+// at once on one instance can meet on a slot, and the loser gets an error.
+func (l *Leaf) AllocateSlot(ctx context.Context, instanceID, dbName string, first, max int) (store.OperatedSlot, error) {
+	if max < 1 {
+		return store.OperatedSlot{}, errs.Invalidf("slots", "an instance needs at least one slot")
+	}
+	held, err := l.slots.ListByInstance(ctx, instanceID)
+	if err != nil {
+		return store.OperatedSlot{}, err
+	}
+	taken := map[int]bool{}
+	for _, h := range held {
+		if h.DBName == dbName {
+			return h, nil
+		}
+		taken[h.Slot] = true
+	}
+	for n := first; n < first+max; n++ {
+		if taken[n] {
+			continue
+		}
+		row := store.OperatedSlot{
+			ID:         uuid.NewString(),
+			InstanceID: instanceID,
+			Slot:       n,
+			DBName:     dbName,
+			CreatedAt:  time.Now().UTC(),
+		}
+		return row, l.slots.Create(ctx, row)
+	}
+	return store.OperatedSlot{}, errs.Conflictf("all %d slots are taken", max)
+}
+
+// Slots are the instance's slots, as they are stored.
+func (l *Leaf) Slots(ctx context.Context, instanceID string) ([]store.OperatedSlot, error) {
+	return l.slots.ListByInstance(ctx, instanceID)
+}
+
+// ReleaseSlot frees the slot holding dbName; the only way a slot goes.
+func (l *Leaf) ReleaseSlot(ctx context.Context, instanceID, dbName string) error {
+	return l.slots.DeleteByName(ctx, instanceID, dbName)
+}
+
+// keptData is what a volume carries of an instance that went.
+type keptData struct {
+	Instance string // who wrote it
+	Operator string
+	Kept     []store.KeptSlice
+	Slots    []store.OperatedSlot
+}
+
+// KeptData is m's kept data records and the slots they hold, for its volumes;
+// "" when nothing is kept.
+func (l *Leaf) KeptData(ctx context.Context, m store.OperatedInstance) (string, error) {
+	kept, err := l.kept.ListByInstance(ctx, m.ID)
+	if err != nil || len(kept) == 0 {
+		return "", err
+	}
+	slots, err := l.slots.ListByInstance(ctx, m.ID)
+	if err != nil {
+		return "", err
+	}
+	slots = slices.DeleteFunc(slots, func(s store.OperatedSlot) bool {
+		return !slices.ContainsFunc(kept, func(k store.KeptSlice) bool { return k.DBName == s.DBName })
+	})
+	b, err := json.Marshal(keptData{Instance: m.ID, Operator: m.Engine, Kept: kept, Slots: slots})
+	return string(b), err
+}
+
+// WroteKeptData says data is m's own record.
+func WroteKeptData(m store.OperatedInstance, data string) bool {
+	var d keptData
+	return json.Unmarshal([]byte(data), &d) == nil && d.Instance == m.ID
+}
+
+// ForeignKeptData says data is a record m cannot take: another operator's, or
+// unreadable.
+func ForeignKeptData(m store.OperatedInstance, data string) bool {
+	var d keptData
+	return data != "" && (json.Unmarshal([]byte(data), &d) != nil || d.Operator != m.Engine)
+}
+
+// TakeKeptData puts data, as KeptData wrote it, on m: the same slot ids and
+// numbers, which the engine holds as the owners. What is there stays, so a run
+// that stopped halfway can be repeated.
+func (l *Leaf) TakeKeptData(ctx context.Context, m store.OperatedInstance, data string) error {
+	var d keptData
+	if err := json.Unmarshal([]byte(data), &d); err != nil {
+		return fmt.Errorf("the kept data record could not be read: %w", err)
+	}
+	if d.Instance == m.ID {
+		return nil // its delete never ran: the rows it has are newer
+	}
+	if d.Operator != m.Engine {
+		return errs.Conflictf("The volume holds kept data of %s.", d.Operator)
+	}
+	slots, err := l.slots.ListByInstance(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	for _, s := range d.Slots {
+		if slices.ContainsFunc(slots, func(h store.OperatedSlot) bool { return h.DBName == s.DBName }) {
+			continue
+		}
+		s.InstanceID = m.ID
+		if err := l.slots.Create(ctx, s); err != nil {
+			return err
+		}
+	}
+	names, err := l.KeptNames(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	for _, k := range d.Kept {
+		if slices.Contains(names, k.DBName) {
+			continue
+		}
+		k.InstanceID = m.ID
+		if err := l.kept.Put(ctx, k); err != nil {
+			return err
+		}
+	}
+	return nil
 }

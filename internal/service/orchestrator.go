@@ -62,6 +62,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/jobpause"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operator"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/org"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
@@ -397,6 +398,7 @@ type Orchestrator struct {
 	extapiOnce sync.Once
 
 	connectorLifecycle *connectorlifecycle.Leaf
+	operators          *operator.Leaf
 
 	// The state of running the installed connectors' containers, and the
 	// block allocator (one instance: it remembers what it handed out).
@@ -908,11 +910,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.connectorLifecycle = build("leaf/connectorlifecycle",
 		func() *connectorlifecycle.Leaf { return connectorlifecycle.New(st.ConnectorLifecycleRuns) })
 	orch.catalogs = build("leaf/catalog", func() *lcatalog.Leaf { return lcatalog.New(st.CatalogLists) })
+	orch.operators = build("leaf/operator", func() *operator.Leaf { return operator.New(st.Operators, st.OperatorRevisions, st.OperatorOrgs) })
+	orch.loadOutside(context.Background())
 	orch.registerInstalledKinds(context.Background())
 	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(connectorDNSWrites{st.DNSDomains, st.Tx}, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
-		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices) })
+		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots) })
 	orch.members = build("leaf/opmember", func() *opmember.Leaf { return opmember.New(st.OperatedMembers) })
 	orch.releases = build("leaf/release", func() *release.Leaf { return release.New(st.Releases, st.ReleaseTiles) })
 	orch.jobRows = build("leaf/job", func() *job.Leaf { return job.New(st.Jobs) })
@@ -1011,6 +1015,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		return &promote.Flow{
 			D:               orch.deploy,
+			UsableEngines:   orch.usableEngines,
 			Tx:              orch.store.Tx,
 			Members:         orch.members,
 			Resources:       orch.domainres,
@@ -1155,7 +1160,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Target:         orch.deploy.Target,
 			Slice:          orch.engines.SliceWord,
 			ExtUpdates:     orch.pgExtUpdateCount,
-			Noun:           func(e string) string { i, _ := DescribeEngine(e); return i.Noun },
+			Noun:           orch.cardNoun,
+			Label:          engineLabel,
+			Word:           orch.engines.Word,
 			Held:           orch.HeldCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
@@ -1378,6 +1385,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.detach(context.Background(), orch.sweepBoot) // disk helpers a dead panel left behind
 	// Tracked like the rollover steps: Close waits for it, stopNodes cancels it.
 	orch.startAlerts()
+	orch.startOperators()
+	orch.detach(context.Background(), orch.startOwedRestores)
 	orch.startSyncWatch()
 	orch.track(orch.pitrLoop)
 	orch.startDNSSocket()

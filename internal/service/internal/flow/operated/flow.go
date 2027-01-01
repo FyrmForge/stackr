@@ -67,6 +67,9 @@ type Flow struct {
 	poolerMu sync.Map
 	// ReadyWait bounds the readiness poll; 0 = 60s. ReadyPoll is its tick; 0 = 2s.
 	ReadyWait, ReadyPoll time.Duration
+	// RetryWaits are the pauses between tries of an action that asks to be
+	// retried; nil = about 30s in all.
+	RetryWaits []time.Duration
 }
 
 // Container is the instance tile's container as flow/deploy runs it.
@@ -77,6 +80,10 @@ type Container struct {
 	Binds    []string           // resolved "volume:/path"
 	Networks []docker.NetAttach // the instance network, with its alias there
 	Restart  string             // docker's word; "" = the tile row's policy
+	// Entrypoint replaces the image's; nil keeps it.
+	Entrypoint []string
+	// Reviewed: an imported engine, which runs Image and nothing else.
+	Reviewed bool
 }
 
 // Image is the instance tile's image: its own pin, else the engine's. Unlike
@@ -87,7 +94,7 @@ func (f *Flow) Image(ctx context.Context, t store.Tile) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if t.ImageRef != "" {
+	if _, imported := e.(outside); !imported && t.ImageRef != "" {
 		return t.ImageRef, nil
 	}
 	return e.Definition().Image, nil
@@ -105,7 +112,14 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 	if err := checkMajor(def, m, t); err != nil {
 		return Container{}, err
 	}
+	_, imported := e.(outside)
 	restart := ""
+	if imported {
+		if err := RefuseOverrides(t); err != nil {
+			return Container{}, err
+		}
+		restart = def.Restart
+	}
 	if f.Members != nil {
 		ms, err := f.Members.List(ctx, m.ID)
 		if err != nil {
@@ -132,6 +146,9 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 		Cmd:     def.Command,
 		Env:     def.Config(inst),
 		Restart: restart,
+
+		Entrypoint: def.Entrypoint,
+		Reviewed:   imported,
 	}
 	if def.Start != nil {
 		c.Cmd = def.Start(inst)
@@ -151,6 +168,7 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 	if m.PITRDays > 0 && def.ArchiveDir != "" {
 		vols = append(vols, vol{ArchiveSlug(t.Slug), def.ArchiveDir})
 	}
+	var declared []store.Volume
 	for _, vl := range vols {
 		sl, path := vl.slug, vl.path
 		v, _, err := f.Volumes.Declare(ctx, volume.Scope{Kind: "env", ID: t.EnvironmentID}, sl, &m.ID)
@@ -162,6 +180,13 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 			return c, err
 		}
 		c.Binds = append(c.Binds, name+":"+path)
+		declared = append(declared, v)
+	}
+	// looked at first: the lock can be held for as long as an action runs
+	if imported && slices.ContainsFunc(declared, func(v store.Volume) bool { return v.KeptSlots != "" }) {
+		if err := f.takeKept(ctx, m, declared); err != nil {
+			return c, err
+		}
 	}
 	net := operated.Network(m.ID)
 	if err := f.Envs.Shared(ctx, net); err != nil {
@@ -175,6 +200,38 @@ func (f *Flow) Container(ctx context.Context, t store.Tile) (Container, error) {
 	}
 	c.Networks = []docker.NetAttach{{Name: net, Aliases: aliases}}
 	return c, nil
+}
+
+// takeKept gives m the slots and kept data its volumes carry from a removed
+// instance, and only then clears them, so a crash is repeated.
+func (f *Flow) takeKept(ctx context.Context, m store.OperatedInstance, vols []store.Volume) error {
+	mu := f.poolerLock(m.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	return f.takeKeptLocked(ctx, m, vols)
+}
+
+func (f *Flow) takeKeptLocked(ctx context.Context, m store.OperatedInstance, vols []store.Volume) error {
+	var taken []store.Volume
+	for _, v := range vols {
+		v, err := f.Volumes.Get(ctx, v.ID) // again: another deploy may have cleared it
+		if err != nil {
+			return err
+		}
+		if v.KeptSlots == "" {
+			continue
+		}
+		if err := f.Instances.TakeKeptData(ctx, m, v.KeptSlots); err != nil {
+			return err
+		}
+		taken = append(taken, v)
+	}
+	for _, v := range taken {
+		if err := f.Volumes.SetKeptSlots(ctx, v, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkMajor refuses an image of another major than the instance's data, and
@@ -217,6 +274,7 @@ func (f *Flow) Ready(ctx context.Context, t store.Tile) error {
 	if err != nil {
 		return err
 	}
+	o, imported := e.(outside)
 	wait := f.ReadyWait
 	if wait == 0 {
 		wait = time.Minute
@@ -227,7 +285,11 @@ func (f *Flow) Ready(ctx context.Context, t store.Tile) error {
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		err = e.Ready(ctx, f.facts(ctx, t, m, e.Definition()), f.tools(ctx, t, m))
+		if imported {
+			err = f.outsideReady(ctx, t, m, o)
+		} else {
+			err = e.Ready(ctx, f.facts(ctx, t, m, e.Definition()), f.tools(ctx, t, m))
+		}
 		if err == nil || time.Now().After(deadline) {
 			return err
 		}
@@ -271,6 +333,9 @@ func (f *Flow) Provision(ctx context.Context, it store.Tile, s store.Tile) (stor
 		}
 	}
 	def := e.Definition()
+	if o, imported := e.(outside); imported {
+		return f.outsideProvision(ctx, it, m, o, s)
+	}
 	inst := f.facts(ctx, it, m, def)
 	p, ok, err := f.Instances.ProvisionOf(ctx, s.ID)
 	if err != nil {
@@ -444,6 +509,9 @@ func (f *Flow) Bind(ctx context.Context, p store.Provision, c store.Tile, access
 		return store.Binding{}, err
 	}
 	def := e.Definition()
+	if o, imported := e.(outside); imported {
+		return f.outsideBind(ctx, it, m, o, p.ID, c, access)
+	}
 	inst := f.facts(ctx, it, m, def)
 	if i >= 0 && bound[i].Access == access {
 		// same cred; its outputs follow the slice's url setting
@@ -504,6 +572,11 @@ func (f *Flow) mint(ctx context.Context, e OperatedTile, inst Instance, p store.
 		return nil, err
 	}
 	as := withTile(slice(p), st)
+	if _, imported := e.(outside); imported {
+		if as, err = f.outsideSlice(ctx, p); err != nil {
+			return nil, err
+		}
+	}
 	as.User, as.Password = b.DBUser, b.DBPassword
 	return outputs(e.Bindings(inst, as)), nil
 }
@@ -517,6 +590,9 @@ func (f *Flow) Replay(ctx context.Context, it store.Tile, log io.Writer) error {
 	m, e, err := f.instance(ctx, it.ID)
 	if err != nil {
 		return err
+	}
+	if o, imported := e.(outside); imported {
+		return f.outsideReplay(ctx, it, m, o)
 	}
 	inst := f.facts(ctx, it, m, e.Definition())
 	x := f.tools(ctx, it, m)
@@ -608,6 +684,16 @@ func (f *Flow) Unbind(ctx context.Context, b store.Binding) error {
 	mu := f.poolerLock(p.InstanceID)
 	mu.Lock()
 	defer mu.Unlock()
+	m, it, _, err := f.of(ctx, p)
+	if err != nil {
+		return err
+	}
+	if o, imported, err := outsideOf(m); imported {
+		if err != nil {
+			return err
+		}
+		return f.outsideUnbind(ctx, it, m, o, p.ID, b.ID)
+	}
 	return f.unbind(ctx, p, b.ID)
 }
 
@@ -639,6 +725,16 @@ func (f *Flow) unbind(ctx context.Context, p store.Provision, bindingID string) 
 // bucket on the instance and records it under the slice's address; the same
 // slice added back there takes it up again.
 func (f *Flow) Drop(ctx context.Context, p store.Provision, drop bool, log io.Writer) error {
+	m, err := f.Instances.Get(ctx, p.InstanceID)
+	if err != nil {
+		return err
+	}
+	if o, imported, err := outsideOf(m); imported {
+		if err != nil {
+			return err
+		}
+		return f.outsideDrop(ctx, m, o, p, drop, log)
+	}
 	if err := f.drop(ctx, p, drop, log); err != nil {
 		return err
 	}
@@ -731,10 +827,54 @@ func (f *Flow) Teardown(ctx context.Context, it store.Tile, force bool, log io.W
 	for _, p := range held {
 		// forced: the data goes with its instance
 		if err := f.Drop(ctx, p, true, log); err != nil {
+			// an imported engine's data and logins would be left behind unseen
+			if m.OperatorRevisionID != nil {
+				return fmt.Errorf("drop %s: %w", p.DBName, err)
+			}
 			logf(log, "drop %s: %v (the row goes anyway)\n", p.DBName, err)
 		}
 	}
+	if m.OperatorRevisionID != nil {
+		mu := f.poolerLock(m.ID)
+		mu.Lock()
+		defer mu.Unlock()
+		// before the rows go: the volume stays, and the engine's data in it
+		// is owned by these slot ids
+		if err := f.saveKept(ctx, it, m); err != nil {
+			return err
+		}
+	}
 	return f.Instances.Delete(ctx, m.ID)
+}
+
+// saveKept writes m's kept data records and their slots onto its volumes. A
+// record m cannot take stays as it is.
+func (f *Flow) saveKept(ctx context.Context, it store.Tile, m store.OperatedInstance) error {
+	all, err := f.Volumes.List(ctx, volume.Scope{Kind: "env", ID: it.EnvironmentID})
+	if err != nil {
+		return err
+	}
+	vs := slices.DeleteFunc(all, func(v store.Volume) bool {
+		return v.InstanceID == nil || *v.InstanceID != m.ID || operated.ForeignKeptData(m, v.KeptSlots)
+	})
+	// a deploy that stopped halfway through taking a record left fewer rows
+	// than it holds: finish that first, or they are written over it
+	if err := f.takeKeptLocked(ctx, m, vs); err != nil {
+		return err
+	}
+	data, err := f.Instances.KeptData(ctx, m)
+	if err != nil {
+		return err
+	}
+	for _, v := range vs {
+		// nothing kept: only an earlier try's own record goes
+		if data != "" || operated.WroteKeptData(m, v.KeptSlots) {
+			if err := f.Volumes.SetKeptSlots(ctx, v, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SliceWord is a slice tile's status word: its instance's (leaf/tile State)
@@ -753,7 +893,17 @@ func (f *Flow) SliceWord(ctx context.Context, s store.Tile) (string, error) {
 		return "", err
 	}
 	st, err := f.Tiles.State(ctx, it)
-	return st.Word, err
+	if err != nil {
+		return "", err
+	}
+	word, err := f.Word(ctx, it, st)
+	if word == "running" && p.State == "pending" {
+		word = "starting"
+	}
+	if word == "running" && p.State == "deleting" {
+		word = "removing"
+	}
+	return word, err
 }
 
 // Backup and Restore expose the engine's argv for flow/backup.
@@ -918,7 +1068,7 @@ func (f *Flow) of(ctx context.Context, p store.Provision) (store.OperatedInstanc
 	if err != nil {
 		return m, it, nil, err
 	}
-	e, err := engine(m.Engine)
+	e, err := EngineOf(m)
 	return m, it, e, err
 }
 
@@ -927,7 +1077,7 @@ func (f *Flow) instance(ctx context.Context, tileID string) (store.OperatedInsta
 	if err != nil {
 		return m, nil, err
 	}
-	e, err := engine(m.Engine)
+	e, err := EngineOf(m)
 	return m, e, err
 }
 
@@ -935,6 +1085,7 @@ func (f *Flow) instance(ctx context.Context, tileID string) (store.OperatedInsta
 // the instance network; its port is the engine's.
 func (f *Flow) facts(ctx context.Context, t store.Tile, m store.OperatedInstance, def Definition) Instance {
 	i := Instance{
+		ID:            m.ID,
 		Slug:          t.Slug,
 		Engine:        m.Engine,
 		AdminUser:     m.AdminUser,
@@ -1051,6 +1202,9 @@ func (f *Flow) Resync(ctx context.Context, s store.Tile) error {
 	m, it, e, err := f.of(ctx, p)
 	if err != nil {
 		return err
+	}
+	if _, imported := e.(outside); imported {
+		return nil // no slice setting reaches an imported engine
 	}
 	return e.Provision(ctx, f.facts(ctx, it, m, e.Definition()), withTile(slice(p), s), f.tools(ctx, it, m))
 }

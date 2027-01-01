@@ -68,6 +68,13 @@ type View struct {
 	Live string
 	// Ext is a postgres slice's extensions; nil = not a postgres slice.
 	Ext *ExtView
+
+	// An imported engine's slice: Noun is what it is ("database 3"), SliceNote
+	// its file's line, State and Reason where it stands. Confirm is what a
+	// delete asks when it drops the data; "" = the usual words.
+	Noun, SliceNote, State, Reason, Confirm string
+	// Thing is the file's noun alone ("database"); "" = a built-in engine.
+	Thing string
 }
 
 // ExtView is a postgres slice's extensions: what its database has, and the
@@ -89,13 +96,14 @@ type ExtItem struct {
 type Consumer struct {
 	Slug, Name, Link, Kind, Access, User string // Slug posts; Name shows
 	Since                                time.Time
+	State, Reason                        string // where an imported engine's login stands
 }
 
 func Drawer(v View, body templ.Component) templ.Component {
 	d := c.DrawerView{
 		Node:     v.Node,
 		Title:    v.Name,
-		Kind:     "slice",
+		Kind:     cmp.Or(v.Noun, "slice"),
 		Base:     v.Base,
 		Tabs:     Tabs,
 		Tab:      Tab(v.Tab),
@@ -106,6 +114,9 @@ func Drawer(v View, body templ.Component) templ.Component {
 		Location: v.Location,
 		EnvColor: v.EnvColor,
 		Stream:   v.Live,
+	}
+	if v.Thing != "" && v.Live != "" { // an imported engine's badge follows the stream
+		d.Actions = c.LiveHead(v.Base, v.Tab, templ.NopComponent)
 	}
 	return c.Drawer(d, body)
 }
@@ -133,8 +144,15 @@ templ Overview(v View) {
 		}
 		@c.PanelSection("slice-status", "Status", "") {
 			@c.Facts() {
-				@c.Fact("Provisioned", yesNo(v.Provisioned))
+				@c.Fact("Provisioned", yesNo(v.Provisioned && v.State != "pending"))
 				@c.Fact("Name", v.DBName)
+				if v.Noun != "" {
+					@c.Fact("Slice", v.Noun)
+				}
+			}
+			@c.RowState(v.State, v.Reason)
+			if v.SliceNote != "" {
+				<p class="text-xs text-rw-faint">{ v.SliceNote }</p>
 			}
 		}
 		if v.Ext != nil {
@@ -512,7 +530,7 @@ func SizeText(n int64) string {
 }
 
 templ removeRow(v View) {
-	<p class="text-xs text-rw-faint" data-hint>What removing this tile does to its database or bucket. An ephemeral env always drops.</p>
+	<p class="text-xs text-rw-faint" data-hint>{ "What removing this tile does to its " + thing(v) + ". An ephemeral env always drops." }</p>
 	if v.ReadOnly {
 		<div data-field data-changed?={ v.OnRemove == "drop" }>
 			<p class="label">On remove</p>
@@ -538,16 +556,26 @@ templ removeRow(v View) {
 
 templ deleteRow(v View) {
 	@c.DangerZone("Deleting this tile unbinds its consumers, then keeps or drops its data as On remove says.", v.Name, "") {
-		@c.Confirm(c.ConfirmView{
-			Button:  "Delete tile",
-			Title:   "Delete " + v.Name + "?",
-			Warning: "Its consumers lose their access; the data is " + onRemoveWord(v.OnRemove) + ".",
-			Kept:    []string{kept(v.OnRemove)},
-			Word:    v.Name,
-			Action:  v.Base + "/delete",
-			Target:  "#" + Root,
-		})
+		@c.Confirm(deleteConfirm(v))
 	}
+}
+
+func deleteConfirm(v View) c.ConfirmView {
+	cv := c.ConfirmView{
+		Button:  "Delete tile",
+		Title:   "Delete " + v.Name + "?",
+		Warning: "Its consumers lose their access; the data is " + onRemoveWord(v.OnRemove) + ".",
+		Kept:    []string{kept(v, v.OnRemove)},
+		Word:    v.Name,
+		Action:  v.Base + "/delete",
+		Target:  "#" + Root,
+		Vals:    onRemoveVals(v.OnRemove),
+	}
+	if v.Confirm != "" { // the backup is not listed as kept: the panel may not restore it
+		cv.Warning = "Its consumers lose their access. " + v.Confirm
+		cv.Kept = []string{"the instance and its other slices"}
+	}
+	return cv
 }
 
 // accessSelect is a read | write select named name; unset is write.
@@ -568,12 +596,17 @@ func consumerRows(v View) [][]templ.Component {
 		rows = append(rows, []templ.Component{
 			link(cmp.Or(cs.Name, cs.Slug), cs.Link),
 			c.Text(cs.Kind),
-			c.Text(cs.Access),
+			accessCell(cs),
 			c.Text(cs.User),
 			c.When(cs.Since),
 		})
 	}
 	return rows
+}
+
+templ accessCell(cs Consumer) {
+	@c.Text(cs.Access)
+	@c.RowState(cs.State, cs.Reason)
 }
 
 func yesNo(b bool) string {
@@ -583,11 +616,23 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-func kept(onRemove string) string {
+// thing is what a slice holds, as the drawer says it.
+func thing(v View) string { return cmp.Or(v.Thing, "database or bucket") }
+
+func kept(v View, onRemove string) string {
 	if onRemove == "drop" {
 		return "backups already in a destination"
 	}
-	return "the database or bucket, orphaned for its instance to keep"
+	return "the " + thing(v) + ", orphaned for its instance to keep"
+}
+
+// onRemoveVals is the mode the drawer shows, posted with Delete so the service
+// refuses when it has moved; a slice with no mode shows keep.
+func onRemoveVals(w string) string {
+	if w == "drop" {
+		return `{"on_remove":"drop"}`
+	}
+	return `{"on_remove":"keep"}`
 }
 
 func onRemoveWord(w string) string {

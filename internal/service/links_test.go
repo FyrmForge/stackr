@@ -23,7 +23,7 @@ func TestCrossNodeLink(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
-	m, err := operated.New(n.st.OperatedInstances, n.st.Provisions, n.st.Bindings, n.st.KeptSlices).Create(ctx, n.devT.ID, "postgres", "stackr", "")
+	m, err := operated.New(n.st.OperatedInstances, n.st.Provisions, n.st.Bindings, n.st.KeptSlices, n.st.OperatedSlots).Create(ctx, n.devT.ID, "postgres", "stackr", "")
 	must(t, err)
 	from := "shop:dev:" + n.devT.Slug
 	sl, err := n.orch.tiles.Create(ctx, store.Tile{StackID: n.stack, EnvironmentID: n.edge.ID, Name: "db", Kind: tile.Slice, ProvisionFrom: &from})

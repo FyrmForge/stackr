@@ -78,7 +78,7 @@ func setup(t *testing.T) *world {
 		Releases: release.New(st.Releases, st.ReleaseTiles),
 		Params:   params.New(st.Params),
 		Tiers:    tier.New(st.Tiers),
-		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
+		Operated: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots),
 		Domains:  domain.New(st.Domains, fake, "proxy"),
 		Cred:     credential.New(st.Credentials).For,
 		Settings: settings.New(st.Settings, nil),
@@ -732,4 +732,67 @@ func TestStopFirstStopsPausedAndRestarting(t *testing.T) {
 			t.Errorf("%s replica was not stopped before the new one started: %v", state, c)
 		}
 	}
+}
+
+// An imported engine may name url and url_direct as two outputs of its own;
+// a consumer on another node must keep both, not take url_direct for url.
+func TestSliceImportedOutputsKeepDirect(t *testing.T) {
+	w := setup(t)
+	from := "infra:dev:eng-db"
+	sl, err := w.f.Tiles.Create(ctx, store.Tile{
+		StackID:       w.tile.StackID,
+		EnvironmentID: w.env.ID,
+		Name:          "api-db",
+		Kind:          tile.Slice,
+		ProvisionFrom: &from,
+	})
+	must(t, err)
+	eng, err := w.f.Tiles.Create(ctx, store.Tile{
+		StackID:       w.tile.StackID,
+		EnvironmentID: w.env.ID,
+		Name:          "eng-db",
+		Kind:          tile.Operated,
+	})
+	must(t, err)
+	m, err := w.f.Operated.Create(ctx, eng.ID, "postgres", "stackr", "")
+	must(t, err)
+	op := store.Operator{ID: uuid.NewString(), Name: "eng", Label: "Eng", CreatedAt: time.Now()}
+	must(t, w.st.Operators.Create(ctx, op))
+	rev := store.OperatorRevision{ID: uuid.NewString(), OperatorID: op.ID, Number: 1, CreatedAt: time.Now()}
+	must(t, w.st.OperatorRevisions.Create(ctx, rev))
+	m.OperatorRevisionID = &rev.ID
+	must(t, w.st.OperatedInstances.Update(ctx, m))
+	now := time.Now()
+	p := store.Provision{
+		ID:         uuid.NewString(),
+		TileID:     sl.ID,
+		InstanceID: m.ID,
+		DBName:     "api_db",
+		DBUser:     "api_db",
+		DBPassword: "owner",
+		CreatedAt:  now,
+	}
+	must(t, w.st.Provisions.Create(ctx, p))
+	must(t, w.st.Bindings.Create(ctx, store.Binding{
+		ID:             uuid.NewString(),
+		ProvisionID:    p.ID,
+		ConsumerTileID: w.tile.ID,
+		Access:         tile.Write,
+		DBUser:         "api",
+		DBPassword:     "pw",
+		Outputs:        `{"url":"https://near.example/api","url_direct":"https://far.example/api"}`,
+		CreatedAt:      now,
+	}))
+	w.f.LinkHost = func(_ context.Context, _ store.Environment, id string) (string, error) {
+		return operated.Alias("eng-db", id) + ":10.209.0.5", nil
+	}
+	w.tile.EnvJSON = `{"U":"${{ tile.api-db.url }}","D":"${{ tile.api-db.url_direct }}"}`
+	last, err := w.f.Spec(ctx, w.tile, "nginx@sha256:aa", io.Discard)
+	must(t, err)
+	for _, want := range []string{"U=https://near.example/api", "D=https://far.example/api"} {
+		if !slices.Contains(last.Env, want) {
+			t.Errorf("cross-node env = %v, want %s", last.Env, want)
+		}
+	}
+	w.f.LinkHost = nil
 }

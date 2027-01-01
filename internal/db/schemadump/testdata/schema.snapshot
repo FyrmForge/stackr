@@ -89,6 +89,7 @@ table backup_runs
   col move_expiry_location TEXT notnull=1 default='' pk=0
   col move_delete_after DATETIME notnull=0 default=- pk=0
   col move_deleted_at DATETIME notnull=0 default=- pk=0
+  col slot_map TEXT notnull=1 default='' pk=0
   fk dest_id -> backup_destinations(id) on_update=NO ACTION on_delete=CASCADE
   fk group_id -> backup_groups(id) on_update=NO ACTION on_delete=SET NULL
   fk schedule_id -> backup_schedules(id) on_update=NO ACTION on_delete=SET NULL
@@ -99,7 +100,7 @@ table backup_runs
   index backup_runs_kind unique=0 origin=c partial=0 (kind)
   index backup_runs_move_expiry unique=0 origin=c partial=1 (move_delete_after) where move_delete_after IS NOT NULL AND move_deleted_at IS NULL
   index backup_runs_volume unique=0 origin=c partial=0 (volume_id)
-  sql CREATE TABLE backup_runs ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('volume', 'panel')), volume_id TEXT REFERENCES volumes (id) ON DELETE SET NULL, schedule_id TEXT REFERENCES backup_schedules (id) ON DELETE SET NULL, dest_id TEXT NOT NULL REFERENCES backup_destinations (id) ON DELETE CASCADE, trigger TEXT NOT NULL, status TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, finished_at DATETIME , group_id TEXT REFERENCES backup_groups (id) ON DELETE SET NULL, recovery_gen INTEGER NOT NULL DEFAULT 0, master_gen INTEGER NOT NULL DEFAULT 0, wal_start TEXT, wal_stop TEXT, image_key TEXT NOT NULL DEFAULT '', move_released_at DATETIME, move_expiry_env TEXT NOT NULL DEFAULT '', move_expiry_scope TEXT NOT NULL DEFAULT '', move_expiry_prefix TEXT NOT NULL DEFAULT '', move_expiry_location TEXT NOT NULL DEFAULT '', move_delete_after DATETIME, move_deleted_at DATETIME)
+  sql CREATE TABLE backup_runs ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('volume', 'panel')), volume_id TEXT REFERENCES volumes (id) ON DELETE SET NULL, schedule_id TEXT REFERENCES backup_schedules (id) ON DELETE SET NULL, dest_id TEXT NOT NULL REFERENCES backup_destinations (id) ON DELETE CASCADE, trigger TEXT NOT NULL, status TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, finished_at DATETIME , group_id TEXT REFERENCES backup_groups (id) ON DELETE SET NULL, recovery_gen INTEGER NOT NULL DEFAULT 0, master_gen INTEGER NOT NULL DEFAULT 0, wal_start TEXT, wal_stop TEXT, image_key TEXT NOT NULL DEFAULT '', move_released_at DATETIME, move_expiry_env TEXT NOT NULL DEFAULT '', move_expiry_scope TEXT NOT NULL DEFAULT '', move_expiry_prefix TEXT NOT NULL DEFAULT '', move_expiry_location TEXT NOT NULL DEFAULT '', move_delete_after DATETIME, move_deleted_at DATETIME, slot_map TEXT NOT NULL DEFAULT '')
 table backup_schedules
   col id TEXT notnull=0 default=- pk=1
   col volume_id TEXT notnull=1 default=- pk=0
@@ -123,11 +124,14 @@ table bindings
   col db_password TEXT notnull=1 default=- pk=0
   col outputs TEXT notnull=1 default=- pk=0
   col created_at DATETIME notnull=1 default=- pk=0
+  col state TEXT notnull=1 default='' pk=0
+  col state_reason TEXT notnull=1 default='' pk=0
+  col want_access TEXT notnull=1 default='' pk=0
   fk consumer_tile_id -> tiles(id) on_update=NO ACTION on_delete=CASCADE
   fk provision_id -> provisions(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (provision_id,consumer_tile_id)
-  sql CREATE TABLE bindings ( id TEXT PRIMARY KEY, provision_id TEXT NOT NULL REFERENCES provisions (id) ON DELETE CASCADE, consumer_tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, access TEXT NOT NULL CHECK (access IN ('read', 'write')), db_user TEXT NOT NULL, db_password TEXT NOT NULL, -- encrypted outputs TEXT NOT NULL, -- encrypted JSON created_at DATETIME NOT NULL, UNIQUE (provision_id, consumer_tile_id) )
+  sql CREATE TABLE bindings ( id TEXT PRIMARY KEY, provision_id TEXT NOT NULL REFERENCES provisions (id) ON DELETE CASCADE, consumer_tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, access TEXT NOT NULL CHECK (access IN ('read', 'write')), db_user TEXT NOT NULL, db_password TEXT NOT NULL, -- encrypted outputs TEXT NOT NULL, -- encrypted JSON created_at DATETIME NOT NULL, state TEXT NOT NULL DEFAULT '' CHECK (state IN ('', 'pending', 'deleting')), state_reason TEXT NOT NULL DEFAULT '', want_access TEXT NOT NULL DEFAULT '', UNIQUE (provision_id, consumer_tile_id) )
 table catalog_lists
   col id TEXT notnull=0 default=- pk=1
   col url TEXT notnull=1 default=- pk=0
@@ -630,9 +634,14 @@ table operated_instances
   col preload TEXT notnull=1 default='[]' pk=0
   col extensions TEXT notnull=1 default='[]' pk=0
   col ext_build TEXT notnull=1 default='{}' pk=0
+  col operator_revision_id TEXT notnull=0 default=- pk=0
+  col replayed_start TEXT notnull=1 default='' pk=0
+  col action_exec TEXT notnull=1 default='' pk=0
+  col restore_owed INTEGER notnull=1 default=0 pk=0
+  fk operator_revision_id -> operator_revisions(id) on_update=NO ACTION on_delete=NO ACTION
   fk tile_id -> tiles(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
-  sql CREATE TABLE operated_instances ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, engine TEXT NOT NULL, allow TEXT NOT NULL DEFAULT '[]', -- JSON list env_pairs TEXT NOT NULL DEFAULT '{}', -- JSON object admin_user TEXT NOT NULL, admin_password TEXT NOT NULL, -- encrypted endpoint TEXT NOT NULL, created_at DATETIME NOT NULL , pitr_days INTEGER NOT NULL DEFAULT 0, settings TEXT NOT NULL DEFAULT '{}', major INTEGER NOT NULL DEFAULT 0, pooler_password TEXT NOT NULL DEFAULT '', repl_password TEXT NOT NULL DEFAULT '', prefer_sync INTEGER NOT NULL DEFAULT 0, sync_limit_ms INTEGER NOT NULL DEFAULT 10, sync_required INTEGER NOT NULL DEFAULT 0, archive_epoch INTEGER NOT NULL DEFAULT 0, preload TEXT NOT NULL DEFAULT '[]', extensions TEXT NOT NULL DEFAULT '[]', ext_build TEXT NOT NULL DEFAULT '{}')
+  sql CREATE TABLE operated_instances ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, engine TEXT NOT NULL, allow TEXT NOT NULL DEFAULT '[]', -- JSON list env_pairs TEXT NOT NULL DEFAULT '{}', -- JSON object admin_user TEXT NOT NULL, admin_password TEXT NOT NULL, -- encrypted endpoint TEXT NOT NULL, created_at DATETIME NOT NULL , pitr_days INTEGER NOT NULL DEFAULT 0, settings TEXT NOT NULL DEFAULT '{}', major INTEGER NOT NULL DEFAULT 0, pooler_password TEXT NOT NULL DEFAULT '', repl_password TEXT NOT NULL DEFAULT '', prefer_sync INTEGER NOT NULL DEFAULT 0, sync_limit_ms INTEGER NOT NULL DEFAULT 10, sync_required INTEGER NOT NULL DEFAULT 0, archive_epoch INTEGER NOT NULL DEFAULT 0, preload TEXT NOT NULL DEFAULT '[]', extensions TEXT NOT NULL DEFAULT '[]', ext_build TEXT NOT NULL DEFAULT '{}', operator_revision_id TEXT REFERENCES operator_revisions (id), replayed_start TEXT NOT NULL DEFAULT '', action_exec TEXT NOT NULL DEFAULT '', restore_owed INTEGER NOT NULL DEFAULT 0)
 table operated_members
   col id TEXT notnull=0 default=- pk=1
   col instance_id TEXT notnull=1 default=- pk=0
@@ -654,6 +663,52 @@ table operated_members
   index operated_members_node unique=1 origin=c partial=1 (instance_id,node_id) where role = 'replica'
   index operated_members_primary unique=1 origin=c partial=1 (instance_id) where role = 'primary'
   sql CREATE TABLE operated_members ( id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES operated_instances (id) ON DELETE CASCADE, role TEXT NOT NULL CHECK (role IN ('primary', 'replica')), node_id TEXT NOT NULL DEFAULT '', container TEXT NOT NULL DEFAULT '', volume TEXT NOT NULL DEFAULT '', subnet TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running', 'stopped', 'removing')), fenced INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL , phase TEXT NOT NULL DEFAULT 'starting', routed INTEGER NOT NULL DEFAULT 0, sync_mode TEXT NOT NULL DEFAULT 'auto', sync_in INTEGER NOT NULL DEFAULT 0)
+table operated_slots
+  col id TEXT notnull=0 default=- pk=1
+  col instance_id TEXT notnull=1 default=- pk=0
+  col slot INTEGER notnull=1 default=- pk=0
+  col db_name TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  fk instance_id -> operated_instances(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (instance_id,db_name)
+  index (auto) unique=1 origin=u partial=0 (instance_id,slot)
+  sql CREATE TABLE operated_slots ( id TEXT PRIMARY KEY, instance_id TEXT NOT NULL REFERENCES operated_instances (id) ON DELETE CASCADE, slot INTEGER NOT NULL, db_name TEXT NOT NULL, created_at DATETIME NOT NULL, UNIQUE (instance_id, slot), UNIQUE (instance_id, db_name) )
+table operator_orgs
+  col operator_id TEXT notnull=1 default=- pk=1
+  col org_id TEXT notnull=1 default=- pk=2
+  fk operator_id -> operators(id) on_update=NO ACTION on_delete=CASCADE
+  fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (operator_id,org_id)
+  sql CREATE TABLE operator_orgs ( operator_id TEXT NOT NULL REFERENCES operators (id) ON DELETE CASCADE, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, PRIMARY KEY (operator_id, org_id) )
+table operator_revisions
+  col id TEXT notnull=0 default=- pk=1
+  col operator_id TEXT notnull=1 default=- pk=0
+  col number INTEGER notnull=1 default=- pk=0
+  col contract INTEGER notnull=1 default=- pk=0
+  col hash TEXT notnull=1 default=- pk=0
+  col version TEXT notnull=1 default=- pk=0
+  col image_digest TEXT notnull=1 default=- pk=0
+  col source TEXT notnull=1 default=- pk=0
+  col yaml TEXT notnull=1 default=- pk=0
+  col approved_by TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  fk operator_id -> operators(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (operator_id,number)
+  sql CREATE TABLE operator_revisions ( id TEXT PRIMARY KEY, operator_id TEXT NOT NULL REFERENCES operators (id) ON DELETE CASCADE, number INTEGER NOT NULL, contract INTEGER NOT NULL, hash TEXT NOT NULL, version TEXT NOT NULL, image_digest TEXT NOT NULL, source TEXT NOT NULL, yaml TEXT NOT NULL, approved_by TEXT NOT NULL, created_at DATETIME NOT NULL, UNIQUE (operator_id, number) )
+table operators
+  col id TEXT notnull=0 default=- pk=1
+  col name TEXT notnull=1 default=- pk=0
+  col label TEXT notnull=1 default=- pk=0
+  col current_revision_id TEXT notnull=0 default=- pk=0
+  col all_orgs INTEGER notnull=1 default=0 pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  col updated_at DATETIME notnull=1 default=- pk=0
+  fk current_revision_id -> operator_revisions(id) on_update=NO ACTION on_delete=NO ACTION
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (name)
+  sql CREATE TABLE operators ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, label TEXT NOT NULL, current_revision_id TEXT REFERENCES operator_revisions (id), all_orgs INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )
 table org_config_plans
   col id TEXT notnull=0 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=0
@@ -786,11 +841,13 @@ table provisions
   col db_password TEXT notnull=1 default=- pk=0
   col public INTEGER notnull=1 default=- pk=0
   col created_at DATETIME notnull=1 default=- pk=0
+  col state TEXT notnull=1 default='' pk=0
+  col state_reason TEXT notnull=1 default='' pk=0
   fk instance_id -> operated_instances(id) on_update=NO ACTION on_delete=CASCADE
   fk tile_id -> tiles(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (tile_id)
-  sql CREATE TABLE provisions ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL UNIQUE REFERENCES tiles (id) ON DELETE CASCADE, instance_id TEXT NOT NULL REFERENCES operated_instances (id) ON DELETE CASCADE, db_name TEXT NOT NULL, db_user TEXT NOT NULL, db_password TEXT NOT NULL, -- encrypted public INTEGER NOT NULL, created_at DATETIME NOT NULL )
+  sql CREATE TABLE provisions ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL UNIQUE REFERENCES tiles (id) ON DELETE CASCADE, instance_id TEXT NOT NULL REFERENCES operated_instances (id) ON DELETE CASCADE, db_name TEXT NOT NULL, db_user TEXT NOT NULL, db_password TEXT NOT NULL, -- encrypted public INTEGER NOT NULL, created_at DATETIME NOT NULL , state TEXT NOT NULL DEFAULT '' CHECK (state IN ('', 'pending', 'deleting')), state_reason TEXT NOT NULL DEFAULT '')
 table registry_images
   col id TEXT notnull=0 default=- pk=1
   col org_id TEXT notnull=0 default=- pk=0
@@ -1090,10 +1147,11 @@ table volumes
   col node_id TEXT notnull=1 default='' pk=0
   col max_size_mb INTEGER notnull=0 default=- pk=0
   col from_instance INTEGER notnull=1 default=0 pk=0
+  col kept_slots TEXT notnull=1 default='' pk=0
   fk instance_id -> operated_instances(id) on_update=NO ACTION on_delete=SET NULL
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (scope_kind,scope_id,slug)
-  sql CREATE TABLE volumes ( id TEXT PRIMARY KEY, scope_kind TEXT NOT NULL CHECK (scope_kind IN ('env', 'stack', 'org')), scope_id TEXT NOT NULL, instance_id TEXT REFERENCES operated_instances (id) ON DELETE SET NULL, slug TEXT NOT NULL, name TEXT NOT NULL, orphaned_at DATETIME, created_at DATETIME NOT NULL, node_id TEXT NOT NULL DEFAULT '', max_size_mb INTEGER, from_instance INTEGER NOT NULL DEFAULT 0, UNIQUE (scope_kind, scope_id, slug) )
+  sql CREATE TABLE volumes ( id TEXT PRIMARY KEY, scope_kind TEXT NOT NULL CHECK (scope_kind IN ('env', 'stack', 'org')), scope_id TEXT NOT NULL, instance_id TEXT REFERENCES operated_instances (id) ON DELETE SET NULL, slug TEXT NOT NULL, name TEXT NOT NULL, orphaned_at DATETIME, created_at DATETIME NOT NULL, node_id TEXT NOT NULL DEFAULT '', max_size_mb INTEGER, from_instance INTEGER NOT NULL DEFAULT 0, kept_slots TEXT NOT NULL DEFAULT '', UNIQUE (scope_kind, scope_id, slug) )
 trigger backup_destinations_keep_runs: CREATE TRIGGER backup_destinations_keep_runs BEFORE DELETE ON backup_destinations WHEN EXISTS (SELECT 1 FROM backup_runs WHERE dest_id = OLD.id) AND (OLD.org_id IS NULL OR EXISTS (SELECT 1 FROM orgs WHERE id = OLD.org_id)) BEGIN SELECT RAISE(ABORT, 'backup destination still has runs'); END
 trigger environments_scope_cascade: CREATE TRIGGER environments_scope_cascade AFTER DELETE ON environments BEGIN DELETE FROM params WHERE scope_kind = 'env' AND scope_id = old.id; DELETE FROM backup_schedules WHERE volume_id IN (SELECT id FROM volumes WHERE scope_kind = 'env' AND scope_id = old.id); UPDATE volumes SET orphaned_at = COALESCE(orphaned_at, CURRENT_TIMESTAMP), node_id = CASE WHEN node_id = '' THEN old.node_id ELSE node_id END WHERE scope_kind = 'env' AND scope_id = old.id; DELETE FROM positions WHERE scope_kind = 'env' AND scope_id = old.id; DELETE FROM annotations WHERE scope_kind = 'env' AND scope_id = old.id; END
 trigger exit_ladders_env_cascade: CREATE TRIGGER exit_ladders_env_cascade AFTER DELETE ON environments BEGIN DELETE FROM exit_ladders WHERE scope_kind = 'env' AND scope_id = old.id; END
@@ -1107,6 +1165,7 @@ trigger ingress_picks_stack_cascade: CREATE TRIGGER ingress_picks_stack_cascade 
 trigger ingress_picks_tile_cascade: CREATE TRIGGER ingress_picks_tile_cascade AFTER DELETE ON tiles BEGIN DELETE FROM ingress_picks WHERE scope_kind = 'tile' AND scope_id = old.id; END
 trigger jobs_tiles_insert: CREATE TRIGGER jobs_tiles_insert AFTER INSERT ON jobs BEGIN INSERT OR IGNORE INTO job_tiles (job_id, tile_id) SELECT NEW.id, value FROM json_each(NEW.lock_set); END
 trigger jobs_tiles_update: CREATE TRIGGER jobs_tiles_update AFTER UPDATE OF lock_set ON jobs WHEN OLD.lock_set IS NOT NEW.lock_set BEGIN DELETE FROM job_tiles WHERE job_id = NEW.id; INSERT OR IGNORE INTO job_tiles (job_id, tile_id) SELECT NEW.id, value FROM json_each(NEW.lock_set); END
+trigger operator_revisions_immutable: CREATE TRIGGER operator_revisions_immutable BEFORE UPDATE ON operator_revisions BEGIN SELECT RAISE(ABORT, 'operator revisions are immutable'); END
 trigger orgs_keep_backups: CREATE TRIGGER orgs_keep_backups BEFORE DELETE ON orgs BEGIN UPDATE backup_destinations SET org_id = NULL, shared = 0, former_org = old.slug, former_org_id = old.id, name = old.slug || '/' || name WHERE org_id = old.id AND EXISTS (SELECT 1 FROM backup_runs WHERE dest_id = backup_destinations.id); END
 trigger orgs_scope_cascade: CREATE TRIGGER orgs_scope_cascade AFTER DELETE ON orgs BEGIN DELETE FROM params WHERE scope_kind = 'org' AND scope_id = old.id; DELETE FROM params WHERE scope_kind = 'org_pr' AND scope_id = old.id; DELETE FROM backup_schedules WHERE volume_id IN (SELECT id FROM volumes WHERE scope_kind = 'org' AND scope_id = old.id); UPDATE volumes SET orphaned_at = COALESCE(orphaned_at, CURRENT_TIMESTAMP) WHERE scope_kind = 'org' AND scope_id = old.id; DELETE FROM positions WHERE scope_kind = 'org' AND scope_id = old.id; DELETE FROM annotations WHERE scope_kind = 'org' AND scope_id = old.id; END
 trigger security_events_no_delete: CREATE TRIGGER security_events_no_delete BEFORE DELETE ON security_events WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = 'security_events_pruning') BEGIN SELECT RAISE(ABORT, 'security_events is append only'); END

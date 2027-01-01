@@ -5,7 +5,10 @@ import (
 	"slices"
 	"strings"
 
+	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // RefName is one reference a value may take, without the ${{ }}.
@@ -63,6 +66,11 @@ func (f *Flow) RefNames(ctx context.Context, envID, tileID string, forDomain boo
 		return nil, err
 	}
 	for _, t := range ts {
+		if t.Kind == tile.Slice {
+			// a slice publishes its engine's names, not a service's
+			out = append(out, f.sliceRefNames(ctx, t)...)
+			continue
+		}
 		for _, o := range outputs {
 			out = append(out, RefName{Ref: "tile." + t.Slug + "." + o})
 			if t.ID == tileID {
@@ -73,4 +81,31 @@ func (f *Flow) RefNames(ctx context.Context, envID, tileID string, forDomain boo
 	out = append(out, RefName{Ref: "stackr." + params.ProxyIP}, RefName{Ref: "stackr." + params.ProxyCIDR})
 	slices.SortStableFunc(out, func(a, b RefName) int { return strings.Compare(a.Ref, b.Ref) })
 	return out, nil
+}
+
+// sliceRefNames are slice tile s's outputs by its instance's engine; none
+// while it resolves to no instance.
+func (f *Flow) sliceRefNames(ctx context.Context, s store.Tile) []RefName {
+	var id string
+	if p, ok, err := f.Operated.ProvisionOf(ctx, s.ID); err == nil && ok {
+		id = p.InstanceID
+	}
+	var m store.OperatedInstance
+	var err error
+	if id != "" {
+		m, err = f.Operated.Get(ctx, id)
+	} else {
+		var it store.Tile
+		if it, err = f.Target(ctx, s); err == nil {
+			m, err = f.Operated.GetByTile(ctx, it.ID)
+		}
+	}
+	if err != nil {
+		return nil
+	}
+	var out []RefName
+	for _, b := range mflow.OutputsOf(m) {
+		out = append(out, RefName{Ref: "tile." + s.Slug + "." + b.Name, Secret: b.Secret})
+	}
+	return out
 }

@@ -372,6 +372,9 @@ func (f *Flow) syncWork(
 	}
 	dangling(p, rows)
 	envNotes(p, items)
+	if err := f.checkSlots(ctx, p, w); err != nil {
+		return nil, nil, err
+	}
 	if err := f.syncHostAccess(ctx, p, w, st, wants); err != nil {
 		return nil, nil, err
 	}
@@ -421,6 +424,15 @@ func (f *Flow) syncKind(
 ) error {
 	switch want.Kind {
 	case tile.Operated:
+		why, err := f.engineRefusal(ctx, w, want.Slug, tc.Engine, old, exists)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			p.block("%s", why)
+			return nil
+		}
+		w.planRev(want.Slug, tc.Engine)
 		if !exists { // the plan of a new instance reads the image it starts on
 			tc.Image = want.ImageRef
 		}
@@ -773,6 +785,9 @@ func (f *Flow) applySync(ctx context.Context, w *work, log io.Writer, swap func(
 		}
 	}
 	created := map[string]bool{}
+	if err := f.stillUsable(ctx, w); err != nil {
+		return err
+	}
 	for _, row := range w.creates {
 		t, err := d.Tiles.Create(ctx, row)
 		if err != nil {
@@ -780,7 +795,7 @@ func (f *Flow) applySync(ctx context.Context, w *work, log io.Writer, swap func(
 		}
 		logf(log, "created %s\n", t.Slug) // lockLog takes the new tile into the job's lock on this line
 		if t.Kind == tile.Operated {
-			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine); err != nil {
+			if err := f.createInstance(ctx, t, w.re.Tiles[t.Slug].Engine, w.revs[t.Slug]); err != nil {
 				return err
 			}
 		}

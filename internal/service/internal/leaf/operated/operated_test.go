@@ -78,7 +78,7 @@ func setup(t *testing.T) (*operated.Leaf, *store.Store, home, map[string]string)
 			UpdatedAt:     now,
 		}))
 	}
-	return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices), st, h, tiles
+	return operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots), st, h, tiles
 }
 
 func TestCreate(t *testing.T) {

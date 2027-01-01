@@ -83,6 +83,11 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 	if err != nil {
 		return TileStatus{}, err
 	}
+	if t.Kind == tile.Operated {
+		if s.Word, err = o.engines.Word(ctx, t, s); err != nil {
+			return TileStatus{}, err
+		}
+	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
 	if out.Word == "paused" {
 		if vol, since, ok := o.PausedFor(ctx, t); ok {
@@ -186,6 +191,11 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 
 func (o *Orchestrator) createTileIn(ctx context.Context, st store.Stack, t Tile) (out Tile, err error) {
 	err = o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(st.OrgID, st.ID, t.EnvironmentID)), func() error {
+		if t.Kind == tile.Slice {
+			if err := o.sliceFits(ctx, t); err != nil {
+				return err
+			}
+		}
 		out, err = o.tiles.Create(ctx, t)
 		return err
 	})
@@ -329,6 +339,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))
 	}
+	if inst.OperatorRevisionID != nil {
+		bad = append(bad, deploy.RefuseOverrides(cur))
+	}
 	if cur.Kind == tile.Operated && cur.ImageRef != old.ImageRef {
 		bad = append(bad, o.engines.CheckImage(ctx, cur))
 	}
@@ -355,7 +368,7 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	// A postgres image change that is not official to official is an
 	// extensions change: image only, handed to its path (R7).
-	if info, _ := DescribeEngine(inst.Engine); info.Extensions && cur.ImageRef != old.ImageRef &&
+	if info, _ := DescribeInstance(inst); info.Extensions && cur.ImageRef != old.ImageRef &&
 		(!mflow.PGOfficial(old.ImageRef) || !mflow.PGOfficial(cur.ImageRef)) {
 		same := cur
 		same.ImageRef = old.ImageRef
@@ -467,7 +480,29 @@ func (o *Orchestrator) RenameTile(ctx context.Context, id, name string) (Tile, [
 }
 
 // DeleteTile queues the tile's removal: containers, ingress, slices, row.
+// A slice's data is kept or dropped as On remove says now: the job refuses when
+// that has changed by the time it runs.
 func (o *Orchestrator) DeleteTile(ctx context.Context, id string) (Job, error) {
+	return o.DeleteTileAs(ctx, id, "")
+}
+
+// DeleteTileAs is DeleteTile for a caller that showed On remove as onRemove (a
+// slice drawer's Delete). It is refused when the tile's mode is another now,
+// and the queued job refuses the same way if it changes before the job runs.
+// "" reads the mode now.
+func (o *Orchestrator) DeleteTileAs(ctx context.Context, id, onRemove string) (Job, error) {
+	t, err := o.tiles.Get(ctx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return Job{}, err
+	}
+	mode := cmp.Or(deref(t.OnRemove), tile.Keep)
+	if onRemove != "" && onRemove != mode && e.Type != environment.Ephemeral {
+		return Job{}, onRemoveMoved(mode)
+	}
 	// a database still holding slices is refused here, where the drawer
 	// shows it; the job would fail on it out of sight
 	if m, err := o.operated.GetByTile(ctx, id); err == nil {
@@ -479,7 +514,12 @@ func (o *Orchestrator) DeleteTile(ctx context.Context, id string) (Job, error) {
 			return Job{}, err
 		}
 	}
-	return o.enqueue(ctx, kindDelete, tileJob{TileID: id}, id)
+	return o.enqueue(ctx, kindDelete, tileJob{TileID: id, OnRemove: mode}, id)
+}
+
+// onRemoveMoved refuses a delete whose drawer showed another On remove.
+func onRemoveMoved(mode string) error {
+	return errs.Conflictf("On remove is %s now. Look again before you delete it.", mode)
 }
 
 // slicesAimedAt counts the slice tiles not cut anywhere yet whose target a

@@ -190,7 +190,7 @@ func TestCreateInstanceIsOneTransaction(t *testing.T) {
 			return errors.New("rolled back")
 		})
 	}
-	if err := w.f.createInstance(ctx, tl, "postgres"); err == nil {
+	if err := w.f.createInstance(ctx, tl, "postgres", ""); err == nil {
 		t.Fatal("the rollback did not surface")
 	}
 	if _, err := w.f.D.Operated.GetByTile(ctx, tl.ID); !errors.Is(err, errs.ErrNotFound) {

@@ -17,6 +17,8 @@ Step-by-step guides, in the order you need them:
 9. [Troubleshooting](docs/guide/troubleshooting.md): what to check when something is off
 10. [Write a connector](docs/guide/connector-authors.md): the manifest, the wire, the stackr API, how to try it
 11. [Install a connector](docs/guide/connector-installs.md): the review, permissions, where it runs, update and remove
+12. [Write an operator file](docs/guide/operator-authors.md): the file, the actions, exit codes, slots and outputs, how to test it
+13. [Operators](docs/guide/operators.md): import, share, update, remove, slices and backups, Valkey
 
 ## System requirements
 

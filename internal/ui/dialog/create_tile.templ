@@ -32,6 +32,9 @@ type CreateTileView struct {
 	Command    string
 	Engine     string
 	Engines    []string // the engines the picker lists
+	// EngineLabels is an imported engine's label by its name; a name without one is shown as it is
+	EngineLabels map[string]string
+	EngineNotes  map[string]string // what an imported engine wants known before a slice is added, by its name
 	Picked     string   // the option selected: Engine, or the default for an unknown one
 	Versioned  bool     // the engine takes a version pick
 	Seed       bool     // the engine can start from a dump
@@ -49,6 +52,14 @@ type CreateTileView struct {
 }
 
 type Option = c.Option
+
+// engineLabel is the name an engine is listed under: its label when it has one.
+func engineLabel(v CreateTileView, e string) string {
+	if l := v.EngineLabels[e]; l != "" {
+		return l
+	}
+	return e
+}
 
 func hostsHelp(hosts string) string {
 	if hosts == "" {
@@ -141,7 +152,7 @@ func (v CreateTileView) rows() []reviewRow {
 	}
 	switch v.What {
 	case "database":
-		rs = append(rs, reviewRow{"Database", v.Engine})
+		rs = append(rs, reviewRow{"Database", engineLabel(v, v.Engine)})
 		if v.Versioned {
 			add("Version", v.Major)
 		}
@@ -271,6 +282,12 @@ templ CreateTile(v CreateTileView) {
 						@databaseSource(v)
 					case v.at() == 2:
 						@c.Field(c.FieldView{Name: "provision_from", Label: "Provision from", Value: v.Provision, Placeholder: "infra:${{ env.name }}:pg-db", Required: true, Help: "The database tile to cut it from: stack:env:tile.", Error: v.Errors["provision_from"]})
+						// the instance is typed, so its engine is not known yet: name each
+						for _, e := range v.Engines {
+							if n := v.EngineNotes[e]; n != "" {
+								<p class="text-xs text-rw-faint">{ engineLabel(v, e) }: { n }</p>
+							}
+						}
 						<div>
 							<label for="default_access" class="label">Default access</label>
 							<select id="default_access" name="default_access" class="input" { c.Invalid("default_access", v.Errors["default_access"])... }>
@@ -344,10 +361,13 @@ templ databaseSource(v CreateTileView) {
 		<label for="engine" class="label">Engine</label>
 		<select id="engine" name="engine" class="input" hx-post={ v.Action } hx-trigger="change" hx-vals={ `{"to":"2"}` } hx-target="#create-tile" hx-swap="outerHTML" { c.Invalid("engine", v.Errors["engine"])... }>
 			for _, e := range v.Engines {
-				<option value={ e } selected?={ e == v.Picked }>{ e }</option>
+				<option value={ e } selected?={ e == v.Picked }>{ engineLabel(v, e) }</option>
 			}
 		</select>
 		@c.FieldError("engine", v.Errors["engine"])
+		if n := v.EngineNotes[v.Picked]; n != "" {
+			<p class="mt-1 text-xs text-rw-faint">{ n }</p>
+		}
 	</div>
 	if v.Versioned {
 		<div>

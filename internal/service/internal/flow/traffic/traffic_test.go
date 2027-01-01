@@ -203,7 +203,7 @@ func TestEdgesSlices(t *testing.T) {
 		must(t, err)
 		ids[n] = tl.ID
 	}
-	ml := operated.New(s.OperatedInstances, s.Provisions, s.Bindings, s.KeptSlices)
+	ml := operated.New(s.OperatedInstances, s.Provisions, s.Bindings, s.KeptSlices, s.OperatedSlots)
 	m, err := ml.Create(
 		ctx,
 		ids["pg"],

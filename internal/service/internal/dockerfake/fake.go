@@ -80,35 +80,39 @@ type Fake struct {
 	StrictNets bool
 	// Unlabeled names networks (made under StrictNets) that carry no label,
 	// as a network someone else made would.
-	Unlabeled     map[string]bool
-	Images        []docker.Image
-	Dangling      int // what PruneDangling removes
-	DanglingBytes int64
-	CacheRemoved  int      // what BuildCachePrune removes
-	CacheTotal    string   // and the size it reports
-	InUse         []string // image ids a prune cannot remove (a container uses them)
-	Gone          []string // refs LocalDigest and ListImages report missing
-	BuildID       string
-	ExecOut       string
-	ExecFn        func(cmd []string) string // when set, answers Exec and ExecStream instead of ExecOut
-	Copied        map[string][]byte         // CopyTo's files by container id + path
-	TarOut        []byte                    // what TarVolume writes
-	Untarred      []byte                    // what UntarVolume last read
-	OnList        func()                    // when set, runs at the start of every List, outside the lock
-	OnTar         func(name string)         // when set, runs inside TarVolume (a test changes the world mid-backup)
-	OnUntar       func(name string)         // when set, runs after UntarVolume read its source (a test writes the extracted files)
-	ExecHang      bool                      // ExecStream's output stays open until its ctx ends
-	ExecIn        []byte                    // what ExecStream's stdin last carried
-	TTYServer     net.Conn                  // the far end of the last ExecTTY pipe: the "container" side
-	TTYExit       int                       // what ExecTTY's exit answers
-	TTYHang       bool                      // ExecTTY answers only once its ctx ends: a setup that never finishes
-	Resizes       [][2]uint                 // every resize ExecTTY got, cols then rows
-	LogsOut       string
-	StreamOut     []string // the lines StreamLogs sends
-	ExitCode      int      // what Wait answers
-	WaitBlock     bool     // Wait blocks until its ctx ends
-	StreamHold    bool     // StreamLogs keeps its channel open until stop is called
-	StreamTail    int      // the tail the last StreamLogs asked for
+	Unlabeled       map[string]bool
+	Images          []docker.Image
+	Dangling        int // what PruneDangling removes
+	DanglingBytes   int64
+	CacheRemoved    int      // what BuildCachePrune removes
+	CacheTotal      string   // and the size it reports
+	InUse           []string // image ids a prune cannot remove (a container uses them)
+	Gone            []string // refs LocalDigest and ListImages report missing
+	BuildID         string
+	ExecOut         string
+	ExecFn          func(cmd []string) string                                                  // when set, answers Exec and ExecStream instead of ExecOut
+	Copied          map[string][]byte                                                          // CopyTo's files by container id + path
+	TarOut          []byte                                                                     // what TarVolume writes
+	Untarred        []byte                                                                     // what UntarVolume last read
+	OnList          func()                                                                     // when set, runs at the start of every List, outside the lock
+	OnTar           func(name string)                                                          // when set, runs inside TarVolume (a test changes the world mid-backup)
+	OnUntar         func(name string)                                                          // when set, runs after UntarVolume read its source (a test writes the extracted files)
+	ExecHang        bool                                                                       // ExecStream's output stays open until its ctx ends
+	ExecIn          []byte                                                                     // what ExecStream's stdin last carried
+	TTYServer       net.Conn                                                                   // the far end of the last ExecTTY pipe: the "container" side
+	TTYExit         int                                                                        // what ExecTTY's exit answers
+	TTYHang         bool                                                                       // ExecTTY answers only once its ctx ends: a setup that never finishes
+	Resizes         [][2]uint                                                                  // every resize ExecTTY got, cols then rows
+	OnAction        func(containerID string, s docker.ActionSpec) (docker.ActionResult, error) // when set, answers ExecAction after Started; default exit 0
+	OnActionExit    func(execID string) (int, bool)                                            // when set, answers ExecExit; default unknown
+	OnActionRunning func(execID string) (bool, error)                                          // when set, answers ExecRunning; default not running
+	ActionSpecs     []docker.ActionSpec                                                        // every ExecAction's spec, env and stdin included
+	LogsOut         string
+	StreamOut       []string // the lines StreamLogs sends
+	ExitCode        int      // what Wait answers
+	WaitBlock       bool     // Wait blocks until its ctx ends
+	StreamHold      bool     // StreamLogs keeps its channel open until stop is called
+	StreamTail      int      // the tail the last StreamLogs asked for
 	// StreamFn, if set, answers StreamLogs in place of StreamOut.
 	StreamFn func(ctx context.Context, id string) (<-chan string, func(), error)
 	WaitFor  time.Duration        // Wait takes this long first (ctx ends it early)
@@ -958,6 +962,48 @@ func (f *Fake) ExecTTY(ctx context.Context, id string, cmd []string) (
 		return nil
 	}
 	return a, resize, func() (int, error) { return f.TTYExit, nil }, nil
+}
+
+// ExecAction calls Started with a new exec id, then OnAction (or exits 0 with
+// no output). It is recorded as ExecAction with the container and command.
+func (f *Fake) ExecAction(_ context.Context, id string, s docker.ActionSpec) (docker.ActionResult, error) {
+	f.mu.Lock()
+	f.ActionSpecs = append(f.ActionSpecs, s)
+	execID := fmt.Sprintf("fake-exec-%d", len(f.ActionSpecs))
+	f.mu.Unlock()
+	if err := f.rec("ExecAction", append([]string{id}, s.Cmd...)...); err != nil {
+		return docker.ActionResult{}, err
+	}
+	if s.Started != nil {
+		if err := s.Started(execID); err != nil {
+			return docker.ActionResult{ExecID: execID}, err
+		}
+	}
+	if f.OnAction != nil {
+		r, err := f.OnAction(id, s)
+		if r.ExecID == "" {
+			r.ExecID = execID
+		}
+		return r, err
+	}
+	return docker.ActionResult{ExecID: execID}, nil
+}
+
+// ExecExit answers OnActionExit, or unknown.
+func (f *Fake) ExecExit(_ context.Context, execID string) (int, bool, error) {
+	if f.OnActionExit != nil {
+		code, ended := f.OnActionExit(execID)
+		return code, ended, nil
+	}
+	return 0, false, nil
+}
+
+// ExecRunning answers OnActionRunning, or false.
+func (f *Fake) ExecRunning(_ context.Context, execID string) (bool, error) {
+	if f.OnActionRunning != nil {
+		return f.OnActionRunning(execID)
+	}
+	return false, f.rec("ExecRunning", execID)
 }
 
 // ResizeLog is a copy of the resizes ExecTTY got.

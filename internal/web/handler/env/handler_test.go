@@ -10,6 +10,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/ui/dialog"
 	"github.com/FyrmForge/stackr/internal/web/handler/env"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
@@ -196,6 +197,29 @@ func TestNewTileEngines(t *testing.T) {
 	}
 	if !strings.Contains(get("step=3"), `name="dump"`) || strings.Contains(get("step=3&engine=s3"), `name="dump"`) {
 		t.Error("the dump field goes with postgres only")
+	}
+}
+
+// What an imported engine wants known shows where a slice is added: under the
+// picked engine, and named in the slice form, where the instance is only typed.
+func TestNewTileEngineNote(t *testing.T) {
+	render := func(v dialog.CreateTileView) string {
+		v.Step, v.Engines = 2, []string{"postgres", "kv"}
+		v.EngineLabels, v.EngineNotes = map[string]string{"kv": "KV"}, map[string]string{"kv": "Channels are shared."}
+		var b strings.Builder
+		if err := dialog.CreateTile(v).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if got := render(dialog.CreateTileView{What: "slice"}); !strings.Contains(got, "KV: Channels are shared.") {
+		t.Errorf("slice form\n%s", got)
+	}
+	if got := render(dialog.CreateTileView{What: "database", Picked: "kv"}); !strings.Contains(got, "Channels are shared.") {
+		t.Errorf("kv picked\n%s", got)
+	}
+	if got := render(dialog.CreateTileView{What: "database", Picked: "postgres"}); strings.Contains(got, "Channels are shared.") {
+		t.Errorf("postgres picked\n%s", got)
 	}
 }
 

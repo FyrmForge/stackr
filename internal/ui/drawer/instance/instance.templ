@@ -64,6 +64,9 @@ type View struct {
 	// ExtUpdates is how many extension packages have a newer build (the daily
 	// check); the header names it. 0 = none.
 	ExtUpdates int
+	// Imported is an imported engine's instance; Observes one that can be
+	// asked for stats.
+	Imported, Observes bool
 }
 
 func Drawer(v View, body templ.Component) templ.Component {
@@ -225,6 +228,9 @@ type SliceRow struct {
 	Name     string // the database or bucket
 	Bindings int
 	Public   bool
+	// An imported engine's: what the slice is ("database 3") and where it
+	// stands; "" for a built-in one.
+	Noun, State, Reason string
 }
 
 // Overview is v0's connection panel (no password: it never reaches the
@@ -258,7 +264,30 @@ templ Overview(v View, o OverviewView) {
 		@liveRegion(v, "slices") {
 			@LiveSlices(v, o)
 		}
+		if v.Observes {
+			// outside every live region: asked once, when someone opens it
+			<details class="mt-6" hx-get={ v.Base + "/observe" } hx-trigger="toggle once" hx-target="find div" hx-swap="innerHTML">
+				<summary class="section-title cursor-pointer">Stats</summary>
+				<div class="mt-2 text-sm text-rw-faint">Asking…</div>
+			</details>
+		}
 	</div>
+}
+
+// Value is one line of an imported engine's observe action.
+type Value struct{ Name, Value string }
+
+// Observed is what opening Stats answers.
+templ Observed(ok bool, values []Value) {
+	if !ok {
+		<p class="text-sm text-rw-muted" role="status">not available</p>
+	} else {
+		@c.Facts() {
+			for _, x := range values {
+				@c.Fact(x.Name, x.Value)
+			}
+		}
+	}
 }
 
 // LiveExtensions is the region the stream sends as the event extensions: the
@@ -297,14 +326,19 @@ templ LiveOverview(v View, o OverviewView) {
 	if o.Unread["overview"] != "" {
 		@unread("the instance", o.Unread["overview"])
 	} else {
-		@c.Facts() {
-			@c.Fact("Endpoint", o.Endpoint)
-			@c.Fact("Admin user", o.AdminUser)
-			if o.Protection != "" {
-				@c.Fact("Protection", o.Protection)
-			}
-			if o.Version != nil {
-				@c.Fact("Image", o.Version.Image)
+		// an imported engine has none of these: draw no empty block
+		if o.Endpoint != "" || (o.AdminUser != "" && !v.Imported) || o.Protection != "" || o.Version != nil {
+			@c.Facts() {
+				@c.Fact("Endpoint", o.Endpoint)
+				if o.AdminUser != "" && !v.Imported {
+					@c.Fact("Admin user", o.AdminUser)
+				}
+				if o.Protection != "" {
+					@c.Fact("Protection", o.Protection)
+				}
+				if o.Version != nil {
+					@c.Fact("Image", o.Version.Image)
+				}
 			}
 		}
 		if o.Version != nil && o.Version.EOL {
@@ -339,6 +373,10 @@ templ LiveSlices(v View, o OverviewView) {
 								<span class="text-rw-faint text-xs ml-1">in { s.Where }</span>
 							}
 							<span class="block mt-0.5 font-mono text-xs text-rw-faint">{ s.Name }</span>
+							if s.Noun != "" {
+								<span class="block text-xs text-rw-faint">{ s.Noun }</span>
+							}
+							@c.RowState(s.State, s.Reason)
 						</span>
 						<span class="flex items-center gap-2 shrink-0">
 							<span class="text-xs text-rw-muted">{ bindings(s.Bindings) }</span>
@@ -1360,7 +1398,7 @@ templ nameRow(v View, s SettingsView) {
 }
 
 templ deleteRow(v View, s SettingsView) {
-	@c.DangerZone("Deleting this database removes its container. Its slice tiles must go first.", v.Name, "The data volume is kept, orphaned for the retention window.") {
+	@c.DangerZone("Deleting this "+noun(v)+" removes its container. Its slice tiles must go first.", v.Name, "The data volume is kept, orphaned for the retention window.") {
 		@c.Confirm(remove(v))
 	}
 	@c.FormError(s.Errors["delete"])
@@ -1377,9 +1415,17 @@ func dropPair(list []Pair, i int) []Pair {
 
 func remove(v View) c.ConfirmView {
 	d := dialog.Delete(v.Name, v.Base+"/delete", "#"+Root)
-	d.Button = "Delete database"
+	d.Button = "Delete " + noun(v)
 	d.Warning = "Its container and domains go. Refused while slice tiles still live on it."
 	return d
+}
+
+// noun is what the delete calls the instance.
+func noun(v View) string {
+	if v.Imported {
+		return "instance"
+	}
+	return "database"
 }
 
 // currentMajor is the select's first, preselected choice: no change.

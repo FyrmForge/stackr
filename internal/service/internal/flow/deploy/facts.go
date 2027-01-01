@@ -100,8 +100,16 @@ func (f *Flow) sliceSource(ctx context.Context, bound map[string]store.Binding, 
 					return src, err
 				}
 			}
-			// a standby on this node answers the read alias and its pooler the pooled one
-			operated.Direct(src.Outputs, src.ReadNetwork != "")
+			// an imported engine names its own outputs, so only Postgres-style
+			// instances are rewritten; a standby on this node answers the read
+			// alias and its pooler the pooled one
+			m, err := f.Operated.Get(ctx, p.InstanceID)
+			if err != nil {
+				return src, err
+			}
+			if m.OperatorRevisionID == nil {
+				operated.Direct(src.Outputs, src.ReadNetwork != "")
+			}
 			return src, nil
 		}
 	}

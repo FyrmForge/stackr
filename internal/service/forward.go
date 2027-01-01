@@ -33,7 +33,7 @@ func (o *Orchestrator) DialTile(ctx context.Context, tileID, container string, p
 	}
 	if port == 0 && t.Kind == tile.Operated {
 		if m, err := o.operated.GetByTile(ctx, t.ID); err == nil {
-			if e, ok := operated.Engines[m.Engine]; ok {
+			if e, err := operated.EngineOf(m); err == nil {
 				port = e.Definition().Port
 			}
 		}

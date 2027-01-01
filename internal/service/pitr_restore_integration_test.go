@@ -192,7 +192,7 @@ func newPITRWorld(t *testing.T) *pitrWorld {
 	w.vols = volume.New(st.Volumes, d)
 	w.eng = &mflow.Flow{
 		Tiles:     w.tiles,
-		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices),
+		Instances: operated.New(st.OperatedInstances, st.Provisions, st.Bindings, st.KeptSlices, st.OperatedSlots),
 		Volumes:   w.vols,
 		Envs:      environment.New(st.Environments, d),
 		Stacks:    stack.New(st.Stacks),

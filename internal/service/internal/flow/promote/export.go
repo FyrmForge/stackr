@@ -370,7 +370,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 		if len(m.EnvPairs) > 0 {
 			b.put("env_pairs", map[string]string(m.EnvPairs))
 		}
-		if deploy.HasPITR(m.Engine) {
+		if instanceInfo(m).PITR {
 			b.put("pitr_days", m.PITRDays) // 0 too: the file says off, not "leave it"
 		}
 		if len(m.Settings) > 0 {
@@ -391,7 +391,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 				b.put("sync_limit_ms", m.SyncLimitMS)
 			}
 		}
-		info, _ := deploy.DescribeEngine(m.Engine)
+		info := instanceInfo(m)
 		if f.StandbyNames != nil && info.Replicas {
 			if ns, err := f.StandbyNames(ctx, t); err == nil && len(ns) > 0 {
 				ents := make([]any, 0, len(ns))
@@ -408,7 +408,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 		if pgOperated = info.Versioned; pgOperated {
 			// the major, not the exact tag: a minor moves with `operated update`, and a file
 			// that pins it would roll it back
-			if t.ImageRef != "" && !deploy.RecipeBuilt(m.ExtBuild) && imageRepo(t.ImageRef) != imageRepo(deploy.EngineImage(m.Engine)) {
+			if t.ImageRef != "" && !deploy.RecipeBuilt(m.ExtBuild) && imageRepo(t.ImageRef) != imageRepo(deploy.InstanceImage(m)) {
 				str("image", t.ImageRef) // a custom build (postgis) is not recreated from a major
 			} else if major := cmp.Or(m.Major, deploy.ImageMajor(t.ImageRef)); major > 0 {
 				b.put("major", major)
@@ -698,4 +698,9 @@ func exportHealth(t store.Tile) omap {
 		h.put("exec", x)
 	}
 	return h
+}
+
+func instanceInfo(m store.OperatedInstance) deploy.EngineInfo {
+	i, _ := deploy.DescribeInstance(m)
+	return i
 }
