@@ -2,6 +2,8 @@
 
 An operated tile is a database instance stackr runs for an env, for example `postgres` or `s3`. Apps never use the instance directly. They use a slice tile, a database (or bucket) cut from it, and each app that names the slice gets its own login on it.
 
+An engine from an operator file, such as Valkey, uses the same slices and logins. See [Operators](operators.md).
+
 ## Make one
 
 Create does not deploy. The tile exists after Create, and nothing runs until you deploy it.
