@@ -218,13 +218,11 @@ func (f *Flow) Abandon(ctx context.Context, p store.Provision, drop bool, log io
 			err = errors.Join(headErr, err)
 		}
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		_, _ = fmt.Fprintf(log, "warning: %s: %v\n", p.DBName, err)
-	} else if kept {
-		logDropped(log, p.DBName, true)
-		return nil // dropSlice recorded it
-	} else if drop {
-		logDropped(log, p.DBName, false)
+	case drop: // dropSlice settled the rows, dropped or kept
+		logDropped(log, p.DBName, kept)
 		return nil
 	}
 	// the data is still there: recorded, should the instance stay after all
