@@ -26,6 +26,7 @@ type PickerView struct {
 type CatalogView struct {
 	Search, Refresh, Pick string // GET the results for ?q=, GET the reading of the lists, POST a pick
 	Catalogs              string // the server's Catalogs section; "" = none
+	Live                  string // the server's lists stream, with the mark drawn; "" = none
 	Q                     string
 	Rows                  []CatalogRow
 	Notes                 []CatalogNote
@@ -96,11 +97,16 @@ templ kindItem(k Kind) {
 // catalogBox is the search field and the results. The reading of the lists
 // is one request on load that answers nothing but "catalogs-read": the field
 // then asks for the words it holds by now, so typing meanwhile is not lost.
+// The server's lists stream sends "catalogs" when the lists move: the results
+// are asked for again with the words in the field.
 templ catalogBox(v CatalogView) {
 	<div id={ CatalogBoxID } class="group/lists space-y-2">
 		<label for={ CatalogQueryID } class="sr-only">Search connectors</label>
 		<input id={ CatalogQueryID } type="search" name="q" value={ v.Q } placeholder="Search connectors" autocomplete="off" class="input w-full" hx-get={ v.Search } hx-trigger="input changed delay:300ms, search, catalogs-read from:body" hx-sync="this:replace" hx-target={ "#" + CatalogResultsID } hx-swap="outerHTML"/>
 		<span hidden hx-get={ v.Refresh } hx-trigger="load" hx-indicator={ "#" + CatalogBoxID } hx-swap="none"></span>
+		if v.Live != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Live } data-poll-retry="sse:catalogs" hx-get={ v.Search } hx-trigger="sse:catalogs" hx-include={ "#" + CatalogQueryID } hx-sync={ "#" + CatalogQueryID + ":replace" } hx-target={ "#" + CatalogResultsID } hx-swap="outerHTML"></span>
+		}
 		<p class="hidden items-center text-xs text-rw-muted group-[.htmx-request]/lists:flex" role="status">Checking the lists</p>
 		@CatalogResults(v)
 	</div>

@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 const (
@@ -526,5 +528,93 @@ func TestCatalogDevOverride(t *testing.T) {
 	}
 	if got, err := w.orch.ConnectorInstallOf(ctx, adminP(), nil, id); err != nil || got.Catalog == nil || got.Catalog.UpdateImage != "reg/ts@"+dg("c") {
 		t.Fatalf("override update: %+v %v", got.Catalog, err)
+	}
+}
+
+// Every enabled list counts: a list with no update does not hide a newer
+// version another list offers, and a warning from either list is kept.
+func TestCatalogMatchAcrossLists(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const beta = "https://lists.example/beta.yml"
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "c"), "")))
+	web.set(beta, listFile("Beta", listEntry("example-dns", "Example", listVersion("1.1.0", "ghcr.io/acme/example:1.1.0@"+dg("b"), ""))))
+	_, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	_, err = w.orch.AddCatalogList(ctx, adminP(), beta)
+	must(t, err)
+	in := store.ConnectorInstall{Name: "example-dns", Source: acmeImage("1.0.0", "a"), Digest: dg("a")}
+	m := w.orch.catalogMatch(ctx, in, "1.0.0", false)
+	if m == nil || m.List != "Beta" || m.Update != "1.1.0" || m.UpdateImage != "ghcr.io/acme/example:1.1.0@"+dg("b") || m.Warning == "" {
+		t.Fatalf("match = %+v", m)
+	}
+}
+
+// A read that was on its way when the address was saved again does not write
+// its older answer over the save.
+func TestCatalogSaveDuringReadWins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	fresh := acmeList(listVersion("1.2.0", acmeImage("1.2.0", "b"), ""))
+	web.set(acmeURL, acmeList(listVersion("1.0.0", acmeImage("1.0.0", "a"), "")))
+	l, err := w.orch.AddCatalogList(ctx, adminP(), acmeURL)
+	must(t, err)
+	asked, release := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool // only the first read is held; the save's own read passes
+	web.hold = func(u string) {
+		if u == acmeURL && held.CompareAndSwap(false, true) {
+			close(asked)
+			<-release
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.orch.RefreshCatalogList(ctx, adminP(), l.ID)
+		done <- err
+	}()
+	<-asked
+	web.set(acmeURL, fresh)
+	_, err = w.orch.SetCatalogListURL(ctx, adminP(), l.ID, acmeURL)
+	must(t, err)
+	close(release)
+	must(t, <-done)
+	web.hold = nil
+	row, err := w.orch.catalogs.Get(ctx, l.ID)
+	must(t, err)
+	if row.Body != fresh {
+		t.Fatalf("the older read was saved over the newer one: %q", row.Body)
+	}
+}
+
+// A list that names itself default cannot be added, and the name is refused
+// in words, not as a clash with another list's name.
+func TestCatalogDefaultNameIsReserved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	web := newWebLists()
+	w := newConnWorld(t, web.option("dev"))
+	w.orch.WaitMail() // the boot read is over
+	web.set("https://lists.example/reserved.yml", listFile("DEFAULT"))
+	if _, err := w.orch.AddCatalogList(ctx, adminP(), "https://lists.example/reserved.yml"); !isConflict(err) || !strings.Contains(err.Error(), "kept for the built-in list") {
+		t.Fatalf("add default: %v", err)
+	}
+}
+
+// A picker that posts the id of a list removed meanwhile is told so, not shown
+// the raw id.
+func TestCatalogGoneListIsNamedPlainly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newConnWorld(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "dev" }))
+	const gone = "0b6f3c1e-7a3e-4b8e-9f3a-2c1d5e6f7a8b"
+	_, err := w.orch.catalogImage(ctx, "example-dns", gone)
+	if !isInvalidOn(err, "list") || strings.Contains(err.Error(), gone) || !strings.Contains(err.Error(), "not there any more") {
+		t.Fatalf("gone list: %v", err)
 	}
 }

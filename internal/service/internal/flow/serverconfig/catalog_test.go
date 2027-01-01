@@ -44,10 +44,11 @@ func TestDiffCatalogs(t *testing.T) {
 		{name: "add a list off", file: "catalogs:\n  lists:\n    - url: " + catA + "\n      enabled: false\n",
 			rows: []string{"catalog-add " + catA, "catalog-switch " + catA + " enabled"}},
 		{name: "switch a list off", file: "catalogs:\n  lists:\n    - url: " + catA + "\n      enabled: false\n    - url: " + catB + "\n", mut: withCatalogs,
-			rows: []string{"catalog-switch " + catA + " enabled"}},
+			rows: []string{"catalog-switch " + catA + " enabled", "catalog-switch " + catB + " enabled"}},
 		{name: "switch a list on", file: "catalogs:\n  lists:\n    - url: " + catA + "\n    - url: " + catB + "\n      enabled: true\n", mut: withCatalogs,
 			rows: []string{"catalog-switch " + catB + " enabled"}},
-		{name: "a list with enabled left out keeps its state", file: "catalogs:\n  lists:\n    - url: " + catA + "\n    - url: " + catB + "\n", mut: withCatalogs},
+		{name: "a list with enabled left out is on", file: "catalogs:\n  lists:\n    - url: " + catA + "\n    - url: " + catB + "\n", mut: withCatalogs,
+			rows: []string{"catalog-switch " + catB + " enabled"}},
 		{name: "built-in off", file: "catalogs:\n  builtin: false\n", mut: withCatalogs,
 			rows: []string{"catalog-switch built-in enabled"}},
 		{name: "built-in already off", file: "catalogs:\n  builtin: false\n", mut: func(l *serverconfig.Live) {

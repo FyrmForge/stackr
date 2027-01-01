@@ -417,8 +417,8 @@ func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 // verb, in the order the plan documents: server params, connector shares,
 // settings and the cascade rung, backup destinations (then the panel's
 // backup destination, which may name one just made), domains, routes, orgs,
-// Postgres recipes, connector lists, nodes and placements, then the removals
-// that were ticked.
+// Postgres recipes, nodes and placements, then the removals that were ticked,
+// then connector lists, so a list a removal frees the name of is gone first.
 type serverWalk struct {
 	o           *Orchestrator
 	ctx         context.Context
@@ -447,9 +447,9 @@ func (w *serverWalk) run() error {
 		{"routes", w.routes},
 		{"orgs", w.orgs},
 		{"postgres recipes", w.pgRecipes},
-		{"connector lists", w.catalogs},
 		{"nodes and placements", w.placements},
 		{"removals", w.removals},
+		{"connector lists", w.catalogs},
 	} {
 		if err := step.do(); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)

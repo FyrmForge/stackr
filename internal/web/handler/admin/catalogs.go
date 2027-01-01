@@ -2,8 +2,6 @@ package admin
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/a-h/templ"
@@ -16,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	comp "github.com/FyrmForge/stackr/internal/ui/components"
 	ui "github.com/FyrmForge/stackr/internal/ui/drawer/admin"
+	"github.com/FyrmForge/stackr/internal/web/connpanel"
 )
 
 // catalogBase is where the connector lists' actions hang.
@@ -71,15 +70,6 @@ func (h *handler) switchCatalog(on bool) func(*echo.Context) (string, *service.J
 	}
 }
 
-// catalogMark is what the lists show, as text: the stream sends when it moves.
-func catalogMark(ls []service.CatalogList) string {
-	var b strings.Builder
-	for _, l := range ls {
-		fmt.Fprintf(&b, "%s|%s|%s|%t|%t|%d|%s|%s\n", l.ID, l.Name, l.URL, l.Builtin, l.Enabled, l.Entries, l.Age, l.Error)
-	}
-	return b.String()
-}
-
 // catalogsEvery is how often the Catalogs section's stream re-reads the lists.
 var catalogsEvery = 2 * time.Second
 
@@ -89,7 +79,7 @@ func (h *handler) catalogsLive(c *echo.Context) error {
 	p := middleware.Principal(c)
 	return stream.Watch(c, stream.Flips("catalogs", catalogsEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
 		ls, err := h.orch.CatalogLists(ctx, p)
-		return catalogMark(ls), err
+		return connpanel.CatalogMark(ls), err
 	}))
 }
 
@@ -101,7 +91,7 @@ func (h *handler) catalogsTab(c *echo.Context) (templ.Component, error) {
 		return nil, err
 	}
 	v := ui.CatalogsView{
-		Stream: catalogBase + "/live?was=" + stream.Mark(catalogMark(ls)),
+		Stream: catalogBase + "/live?was=" + stream.Mark(connpanel.CatalogMark(ls)),
 		Live:   ui.Href("catalogs"),
 		Add:    ui.CatalogForm{ID: "cat-add", Action: catalogBase},
 	}

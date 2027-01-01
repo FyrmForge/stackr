@@ -51,6 +51,9 @@ type Panel struct {
 	Only    string                       // the capability the level lists ("" = every connector)
 	// CatalogsURL is the server's Catalogs settings section; the server level only.
 	CatalogsURL string
+	// CatalogsLive is the stream of that section's lists, without its mark;
+	// the server level only.
+	CatalogsLive string
 }
 
 // joinLive is what a Joining dialog watches: the list's stream and the GET that
@@ -691,12 +694,7 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 			held = st.Updating || st.Blocked
 		}
 		// the update is the review of the list's version, never a button that installs
-		if in := installs[k.Kind]; in.Catalog != nil {
-			r.UpdateWarn = in.Catalog.Warning
-			if in.Catalog.UpdateImage != "" && !held {
-				r.UpdateURL, r.UpdateTo = p.Base(c)+"/installs/"+in.ID+"/update/review", in.Catalog.Update
-			}
-		}
+		UpdateRow(&r, installs[k.Kind], p.Base(c), held)
 		if org == nil && r.Idle == "" {
 			r.Idle = p.Orch.TailscaleBusyChip(ctx, k.ID)
 		}

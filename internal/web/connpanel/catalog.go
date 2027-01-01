@@ -10,6 +10,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -45,6 +46,16 @@ func (p Panel) Picker(c *echo.Context, kinds []connectors.Kind, catalog bool) (c
 func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, error) {
 	ctx, by, org := c.Request().Context(), middleware.Principal(c), p.Org(c)
 	base := p.Base(c)
+	// The marks come before the data they guard: a change made while the data
+	// is read then moves the marks the streams compare with, and is sent.
+	var lists []service.CatalogList
+	if org == nil {
+		var err error
+		if lists, err = p.Orch.CatalogLists(ctx, by); err != nil {
+			return connectors.CatalogView{}, err
+		}
+	}
+	join := p.joinLive(c)
 	s, err := p.Orch.SearchCatalog(ctx, by, org, q)
 	if err != nil {
 		return connectors.CatalogView{}, err
@@ -54,10 +65,6 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 	}
 	if org == nil {
 		v.Catalogs = p.CatalogsURL
-		lists, err := p.Orch.CatalogLists(ctx, by)
-		if err != nil {
-			return v, err
-		}
 		on := false
 		for _, l := range lists {
 			on = on || l.Enabled
@@ -66,6 +73,9 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 			}
 		}
 		v.Off = !on
+		if p.CatalogsLive != "" {
+			v.Live = p.CatalogsLive + "?was=" + stream.Mark(CatalogMark(lists))
+		}
 	} else {
 		for _, n := range s.Notes {
 			v.Notes = append(v.Notes, connectors.CatalogNote{Text: n})
@@ -85,11 +95,34 @@ func (p Panel) catalogView(c *echo.Context, q string) (connectors.CatalogView, e
 		}
 		if removing && r.Name == service.TailscaleAlias && r.ListID == builtinList {
 			row.Fits, row.Installed, row.Why = false, false, "Being removed. You can add it when that is done."
-			v.Stream, v.Again = p.joinLive(c).Stream, base+"/new?pick=1"
+			v.Stream, v.Again = join.Stream, base+"/new?pick=1"
 		}
 		v.Rows = append(v.Rows, row)
 	}
 	return v, nil
+}
+
+// CatalogMark is what the lists show, as text: the section's stream and the
+// picker's send when it moves.
+func CatalogMark(ls []service.CatalogList) string {
+	var b strings.Builder
+	for _, l := range ls {
+		fmt.Fprintf(&b, "%s|%s|%s|%t|%t|%d|%s|%s\n", l.ID, l.Name, l.URL, l.Builtin, l.Enabled, l.Entries, l.Age, l.Error)
+	}
+	return b.String()
+}
+
+// UpdateRow puts what the lists say about install in what it is: the list's
+// warning, and the review of the version on offer unless held (an update runs).
+// base is the level's base.
+func UpdateRow(r *connectors.Row, in service.ConnectorInstallView, base string, held bool) {
+	if in.Catalog == nil {
+		return
+	}
+	r.UpdateWarn = in.Catalog.Warning
+	if in.Catalog.UpdateImage != "" && !held {
+		r.UpdateURL, r.UpdateTo = base+"/installs/"+in.ID+"/update/review", in.Catalog.Update
+	}
 }
 
 // staleNote says a list could not be read and which copy is shown instead.

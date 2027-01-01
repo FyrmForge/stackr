@@ -142,8 +142,9 @@ type ConnectorLive struct {
 
 // Diff is the plan for f against live, in the order apply walks it: params,
 // connector shares, settings and the cascade rung, backup dests, domains,
-// routes, orgs, Postgres recipes, connector lists, nodes and placements, then
-// the removal rows. The file never deletes on its own: what a present block
+// routes, orgs, Postgres recipes, nodes and placements, then the removal rows,
+// then the connector list rows, which add and switch lists last so a list a
+// removal frees the name of is gone first. The file never deletes on its own: what a present block
 // no longer names is an unticked removal row, and a removal the verb would
 // refuse (a dest a schedule uses, a resource tiles sit under) gets a note
 // instead of a row, so a blocker never makes the plan unapprovable. Orgs and
@@ -162,10 +163,11 @@ func Diff(f *File, live Live) Plan {
 	d.routes()
 	d.orgs()
 	d.pgExtensions()
-	d.catalogs()
 	d.nodes()
 	d.placements()
+	d.catalogs()
 	d.p.Changes = append(d.p.Changes, d.removals...)
+	d.p.Changes = append(d.p.Changes, d.lists...)
 	return d.p
 }
 
@@ -175,6 +177,7 @@ type differ struct {
 	f        *File
 	live     Live
 	removals []Change
+	lists    []Change // the connector list rows: adds and switches, last
 
 	panelDomain string
 	panelDest   string // name; "" = local
@@ -184,6 +187,8 @@ type differ struct {
 }
 
 func (d *differ) add(c Change) { d.p.Add(c) }
+
+func (d *differ) addList(c Change) { d.lists = append(d.lists, c) }
 
 func (d *differ) remove(c Change) {
 	c.Optional = true
@@ -1421,23 +1426,24 @@ func (d *differ) catalogs() {
 		}
 	}
 	if c.Builtin != nil && *c.Builtin != builtinOn {
-		d.add(Change{Kind: "catalog-switch", Tile: CatalogBuiltin, Field: "enabled", Old: onOff(builtinOn), New: onOff(*c.Builtin),
+		d.addList(Change{Kind: "catalog-switch", Tile: CatalogBuiltin, Field: "enabled", Old: onOff(builtinOn), New: onOff(*c.Builtin),
 			Note: switchNote(*c.Builtin)})
 	}
 	named := map[string]bool{}
 	for _, l := range c.Lists {
 		named[l.URL] = true
 		lv, live := own[l.URL]
+		on := l.Enabled == nil || *l.Enabled // left out means on
 		if !live {
-			d.add(Change{Kind: "catalog-add", Tile: l.URL})
-			if l.Enabled != nil && !*l.Enabled {
-				d.add(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: "on", New: "off"})
+			d.addList(Change{Kind: "catalog-add", Tile: l.URL})
+			if !on {
+				d.addList(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: "on", New: "off"})
 			}
 			continue
 		}
-		if l.Enabled != nil && *l.Enabled != lv.Enabled {
-			d.add(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: onOff(lv.Enabled), New: onOff(*l.Enabled),
-				Note: switchNote(*l.Enabled)})
+		if on != lv.Enabled {
+			d.addList(Change{Kind: "catalog-switch", Tile: l.URL, Field: "enabled", Old: onOff(lv.Enabled), New: onOff(on),
+				Note: switchNote(on)})
 		}
 	}
 	if c.Lists == nil {

@@ -23,6 +23,9 @@ import (
 const (
 	maxEntries  = 500
 	maxVersions = 50
+	// maxImage is the longest image reference. The install refuses longer
+	// ones too: readImage in internal/service/extconn.go.
+	maxImage = 300
 )
 
 var (
@@ -208,7 +211,7 @@ func checkConnector(rc rawConnector) (Entry, error) {
 		if loc == nil {
 			return Entry{}, entryErr("version %s has no image digest.", shown(rv.Version))
 		}
-		if !printable(rv.Image) || !registry.ValidRef(rv.Image[:loc[0]]) {
+		if !printable(rv.Image) || len(rv.Image) > maxImage || !registry.ValidRef(rv.Image[:loc[0]]) {
 			return Entry{}, entryErr("version %s has an image name stackr cannot read.", shown(rv.Version))
 		}
 		if rv.Contract < 1 {
@@ -266,15 +269,17 @@ func Newer(a, b string) bool {
 	return semver.IsValid(a) && semver.IsValid(b) && semver.Compare(a, b) > 0
 }
 
-// Repo is an image without its tag and digest.
+// Repo is an image's repository without its tag and digest, written the way
+// the registry reads it: acme/conn and docker.io/acme/conn are one repository.
 func Repo(image string) string {
-	if i := strings.Index(image, "@"); i >= 0 {
-		image = image[:i]
+	name, _, _ := strings.Cut(image, "@")
+	if host, repo, _, ok := registry.ParseRef(name); ok {
+		return host + "/" + repo
 	}
-	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
-		image = image[:i]
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
 	}
-	return image
+	return name
 }
 
 // Digest is the digest of an image, "sha256:..." (empty when it has none).

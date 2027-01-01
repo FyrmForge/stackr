@@ -223,6 +223,9 @@ func (o *Orchestrator) catalogImage(ctx context.Context, image, list string) (st
 	if list != "" {
 		copies = slices.DeleteFunc(copies, func(c catalogCopy) bool { return c.row.ID != list && !strings.EqualFold(c.row.Name, list) })
 		if len(copies) == 0 {
+			if _, err := uuid.Parse(list); err == nil { // the id of a list removed meanwhile
+				return "", errs.Invalidf("list", "That list is not there any more. Search again.")
+			}
 			return "", errs.Invalidf("list", "There is no list called %s.", list)
 		}
 	}
@@ -268,8 +271,10 @@ func (o *Orchestrator) catalogEntryMatches(cp catalogCopy, e catalog.Entry, in s
 }
 
 // catalogMatch is what the lists say about install in running version: the
-// first list that matches, nil when none does. bound: it is the bound
-// Tailscale install. It reads the cached copies only.
+// matches of every enabled list merged, nil when none does. The newest update
+// that fits wins, with the list it came from; a warning from any list is kept;
+// List is the first matching list when there is no update. bound: it is the
+// bound Tailscale install. It reads the cached copies only.
 func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInstall, version string, bound bool) *CatalogMatch {
 	copies, err := o.catalogCopies(ctx)
 	if err != nil {
@@ -288,12 +293,15 @@ func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInsta
 		}
 		return m
 	}
+	var m *CatalogMatch
 	for _, cp := range copies {
 		for _, e := range cp.c.Entries {
 			if !o.catalogEntryMatches(cp, e, in, bound) {
 				continue
 			}
-			m := &CatalogMatch{List: cp.row.Name}
+			if m == nil {
+				m = &CatalogMatch{List: cp.row.Name}
+			}
 			for _, v := range e.Versions {
 				other := catalog.Digest(v.Image) != in.Digest
 				if other && strings.TrimPrefix(v.Version, "v") == strings.TrimPrefix(version, "v") {
@@ -301,13 +309,12 @@ func (o *Orchestrator) catalogMatch(ctx context.Context, in store.ConnectorInsta
 				}
 				fits, _ := catalog.Fits(v, o.cfg.Version, extmanifest.LifecycleContract)
 				if other && fits && catalog.Newer(v.Version, version) && (m.Update == "" || catalog.Newer(v.Version, m.Update)) {
-					m.Update, m.UpdateImage = v.Version, v.Image
+					m.Update, m.UpdateImage, m.List = v.Version, v.Image, cp.row.Name
 				}
 			}
-			return m
 		}
 	}
-	return nil
+	return m
 }
 
 // catalogFetchLock takes the fetch lock of one list and returns its unlock.
@@ -354,8 +361,9 @@ func (o *Orchestrator) refreshList(ctx context.Context, id string, due func(stor
 	defer o.cat.rows.Unlock()
 	// the fresh row, so a switch made meanwhile stays; a removed or
 	// re-addressed list takes nothing
+	// a save made during the fetch, even one of the same address, is newer
 	cur, err := o.catalogs.Get(ctx, id)
-	if err != nil || cur.URL != row.URL {
+	if err != nil || cur.URL != row.URL || !sameTry(cur.TriedAt, row.TriedAt) {
 		return err
 	}
 	now := time.Now().UTC()
@@ -365,6 +373,10 @@ func (o *Orchestrator) refreshList(ctx context.Context, id string, due func(stor
 		return o.catalogs.Save(ctx, cur)
 	}
 	kept := cur
+	if id != lcatalog.Builtin && reservedName(c.Name) {
+		kept.Error = reservedNameMsg
+		return o.catalogs.Save(ctx, kept)
+	}
 	if id != lcatalog.Builtin {
 		cur.Name = c.Name
 	}
@@ -398,6 +410,14 @@ func (o *Orchestrator) refreshLists(ctx context.Context, due func(store.CatalogL
 		}()
 	}
 	wg.Wait()
+}
+
+// sameTry says two tries are the same moment; nil-safe.
+func sameTry(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 // triedBefore says row is enabled and was last tried d ago or more.
@@ -474,8 +494,18 @@ func (o *Orchestrator) checkList(ctx context.Context, address string) (addr stri
 	if errors.As(err, &no) {
 		err = errs.Invalidf("url", "%s", no.Msg)
 	}
+	if err == nil && reservedName(c.Name) {
+		err = errs.Conflictf("%s", reservedNameMsg)
+	}
 	return addr, body, c, err
 }
+
+// reservedNameMsg is why a list may not take the built-in list's id as its name.
+const reservedNameMsg = "The name default is kept for the built-in list. Name the list another way."
+
+// reservedName says a list may not take name: the server verbs read default
+// as the built-in list.
+func reservedName(name string) bool { return strings.EqualFold(name, lcatalog.Builtin) }
 
 // AddCatalogList reads and checks the list at url and then adds it; nothing is
 // saved when that fails.

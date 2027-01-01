@@ -244,3 +244,34 @@ func TestAdminTailscalePickRequiresLifecycleApproval(t *testing.T) {
 		}
 	}
 }
+
+// An installed Tailscale with no connection yet shows the update a list offers,
+// as a connected one does. No dev override: the built-in list's pinned image is
+// installed, and an added list offers a newer one.
+func TestAdminTailscaleSetupRowOffersUpdate(t *testing.T) {
+	const ref = "ghcr.io/fyrmforge/stackr-tailscale:0.8.74"
+	s := webtest.New(t)
+	s.Connectors(t).Release(ref, "sha256:e2f5352a521e11416a76b70593657ccf94dad36fe58a8872b78ebc28aaca150b", legacyTSManifest(t))
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	do := func(method, path string, form url.Values) string {
+		rec := s.As(t, root, method, path, form)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d\n%s", method, path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	tsPickBody(t, do)
+	s.CatalogList(t, "Acme", "https://lists.example/acme.yml", `catalog: 1
+name: Acme
+entries:
+  - kind: connector
+    name: tailscale
+    label: Tailscale
+    publisher: Acme
+    versions:
+      - version: 2.0.0
+        image: ghcr.io/fyrmforge/stackr-tailscale:2@`+servicetest.Digest("c")+`
+        contract: 2
+`, "")
+	tsHas(t, do("GET", "/-/admin/connectors", nil), "Setup not finished", "Update available", "/update/review")
+}

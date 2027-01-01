@@ -14,6 +14,8 @@ import (
 const (
 	catAcme = "https://lists.example.com/acme.yml"
 	catBeta = "https://lists.example.com/beta.yml"
+	// catAcme2 is another address of a list named Acme, as after a move.
+	catAcme2 = "https://lists.example.com/acme2.yml"
 )
 
 // catalogReader answers the lists it holds; any other address is a 404.
@@ -35,7 +37,7 @@ func catalogBody(name string) string {
 func newCatalogRig(t *testing.T) fileRig {
 	t.Helper()
 	g := servicetest.NewGit(t)
-	client := &http.Client{Transport: catalogReader{catAcme: catalogBody("Acme"), catBeta: catalogBody("Beta")}}
+	client := &http.Client{Transport: catalogReader{catAcme: catalogBody("Acme"), catAcme2: catalogBody("Acme"), catBeta: catalogBody("Beta")}}
 	env := servicetest.NewWith(t, []service.Option{g.Option(), service.WithCatalogClient(client)})
 	return fileRig{env: env, g: g, conn: env.ServerConnector(t, "gh", "whsec")}
 }
@@ -143,5 +145,74 @@ func TestServerFileCatalogRemovalIsTicked(t *testing.T) {
 	r.applied(t, pl.ID)
 	if out, _ := r.env.Orch.ExportServerConfig(ctx); strings.Contains(string(out), catAcme) {
 		t.Errorf("the ticked removal kept the list:\n%s", out)
+	}
+}
+
+// A list that keeps its name and moves to another address: the old list is
+// removed first, then the new address is added.
+func TestServerFileCatalogAddressChange(t *testing.T) {
+	ctx := context.Background()
+	r := newCatalogRig(t)
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\ncatalogs:\n  lists:\n    - url: "+catAcme+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+
+	moved := "version: 1\ncatalogs:\n  lists:\n    - url: " + catAcme2 + "\n"
+	pl, err = r.env.Orch.PlanServerFile(ctx, []byte(moved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Ticked: []string{"catalog:" + catAcme}}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+	out, err := r.env.Orch.ExportServerConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), catAcme2) || strings.Contains(string(out), catAcme) {
+		t.Errorf("address not moved:\n%s", out)
+	}
+}
+
+// A list that cannot be added fails the plan, and the rows before it (here a
+// ticked removal) stay applied.
+func TestServerFileCatalogFailureKeepsRows(t *testing.T) {
+	ctx := context.Background()
+	r := newCatalogRig(t)
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\ncatalogs:\n  lists:\n    - url: "+catAcme+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+
+	file := "version: 1\ncatalogs:\n  lists:\n    - url: https://lists.example.com/missing.yml\n"
+	pl, err = r.env.Orch.PlanServerFile(ctx, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Ticked: []string{"catalog:" + catAcme}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "server plan ended", func() bool {
+		p, err := r.env.Orch.ServerPlan(ctx, pl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Status == "applied" || p.Status == "error"
+	})
+	if p, _ := r.env.Orch.ServerPlan(ctx, pl.ID); p.Status != "error" {
+		t.Fatalf("status = %s, want error", p.Status)
+	}
+	if out, _ := r.env.Orch.ExportServerConfig(ctx); strings.Contains(string(out), catAcme) {
+		t.Errorf("the ticked removal was not applied before the failing list:\n%s", out)
 	}
 }

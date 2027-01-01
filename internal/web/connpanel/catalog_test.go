@@ -209,3 +209,17 @@ func TestCatalogAllListsOff(t *testing.T) {
 		need(t, body, "No list is switched on.", `href="/-/admin/catalogs"`)
 	})
 }
+
+// The server's picker follows the lists: its search field asks again when the
+// Catalogs stream says they moved. An org's picker has no stream.
+func TestCatalogPickerFollowsLists(t *testing.T) {
+	levels(t, func(t *testing.T, r *rig) {
+		r.addList(t, "acme", acme("Acme DNS"), "")
+		body := r.do("GET", r.base+"/new?pick=1", nil).Body.String()
+		if !r.srv {
+			lack(t, body, "sse-connect=")
+			return
+		}
+		need(t, body, `sse-connect="/-/admin/catalogs/live?was=`, `hx-trigger="sse:catalogs" hx-include="#catalog-q"`)
+	})
+}

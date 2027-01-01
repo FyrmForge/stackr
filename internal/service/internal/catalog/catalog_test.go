@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 )
 
 const header = "catalog: 1\nname: FyrmForge\nentries:\n"
@@ -63,6 +65,7 @@ func TestParse(t *testing.T) {
 		{"version without digest", with(digest, ""), "has no image digest"},
 		{"image name unreadable", with("ghcr.io/fyrmforge/stackr-tailscale:0.8.74", "ghcr.io/Bad Name:0.8.74"), "image name stackr cannot read"},
 		{"duplicate version", dupVersion, "version v0.8.74 is listed twice"},
+		{"image longer than 300 bytes", with("ghcr.io/fyrmforge/stackr-tailscale:0.8.74", "ghcr.io/fyrmforge/"+strings.Repeat("a", 60)+"/"+strings.Repeat("b", 60)+"/"+strings.Repeat("c", 60)+"/"+strings.Repeat("d", 60)+"/x:0.8.74"), "image name stackr cannot read"},
 		{"contract zero", with("contract: 2", "contract: 0"), "contract of 1 or more"},
 		{"bad stackr range", with(`stackr: ">=0.8.74"`, `stackr: ">~0.8.74"`), "stackr range that cannot be read"},
 		{"stackr range without comparator", with(`stackr: ">=0.8.74"`, `stackr: "0.8.74"`), "stackr range that cannot be read"},
@@ -162,6 +165,21 @@ func TestNewerRepoDigest(t *testing.T) {
 	}
 }
 
+// The same repository under each name the registry reads it by is one
+// repository, so an install from one name is matched by a list's other name.
+func TestRepoIsOneRepository(t *testing.T) {
+	for _, names := range [][]string{
+		{"acme/conn", "docker.io/acme/conn", "index.docker.io/acme/conn:1.0@sha256:abc"},
+		{"nginx", "docker.io/library/nginx:1.27", "index.docker.io/library/nginx"},
+	} {
+		for _, n := range names[1:] {
+			if Repo(n) != Repo(names[0]) {
+				t.Errorf("Repo(%q) = %q, want %q", n, Repo(n), Repo(names[0]))
+			}
+		}
+	}
+}
+
 func TestDefault(t *testing.T) {
 	c := Default()
 	if c.Name != "FyrmForge" || len(c.Entries) != 1 {
@@ -176,7 +194,8 @@ func TestDefault(t *testing.T) {
 }
 
 // Skipped unless STACKR_CATALOG_FILE names a catalog file, such as the one in
-// the connectors repository.
+// the connectors repository. STACKR_RELEASE is the release it ships in ("" =
+// dev): the Tailscale connector must fit that.
 func TestCatalogFile(t *testing.T) {
 	path := os.Getenv("STACKR_CATALOG_FILE")
 	if path == "" {
@@ -186,7 +205,22 @@ func TestCatalogFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Parse(data); err != nil {
+	c, err := Parse(data)
+	if err != nil {
 		t.Fatal(err)
 	}
+	release := os.Getenv("STACKR_RELEASE")
+	if release == "" {
+		release = "dev"
+	}
+	// the release gate: the list must offer Tailscale to this release
+	for _, e := range c.Entries {
+		if e.Kind == "connector" && e.Name == "tailscale" {
+			if _, ok, why := e.Best(release, extmanifest.LifecycleContract); !ok {
+				t.Fatalf("tailscale: no version fits %s: %s", release, why)
+			}
+			return
+		}
+	}
+	t.Fatal("no connector named tailscale")
 }

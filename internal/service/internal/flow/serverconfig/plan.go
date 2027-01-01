@@ -19,8 +19,8 @@ type Change = planfile.Change
 
 // Plan is what applying the file would do, in the order apply walks it:
 // server params, connector shares, settings and the cascade rung, backup
-// dests, domains, routes, orgs, Postgres recipes, connector lists, nodes and
-// placements, then the ticked removals. Blockers refuse the apply; Notes do
+// dests, domains, routes, orgs, Postgres recipes, nodes and placements, then
+// the ticked removals, then connector lists. Blockers refuse the apply; Notes do
 // not. Flat in JSON: the stored row reads the same as
 // planfile.Plan.
 type Plan struct{ planfile.Plan }

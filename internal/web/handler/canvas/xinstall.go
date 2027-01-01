@@ -94,9 +94,14 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 	return x, err
 }
 
-// xword is the word the drawer draws and its stream compares.
+// xword is the word the drawer draws and its stream compares. The lists'
+// update and warning are in it, so one that appears is drawn at once.
 func xword(v service.ConnectorInstallView) string {
-	return v.Word() + "/" + v.NodeID + "/" + strconv.Itoa(v.MemoryMB) + "/" + strconv.FormatFloat(v.CPU, 'f', -1, 64) + "/" + v.Digest + "/" + v.Version + "/" + strconv.Itoa(v.Connections) + "/" + strconv.FormatBool(v.Lifecycle != nil)
+	var up, img, warn string
+	if m := v.Catalog; m != nil {
+		up, img, warn = m.Update, m.UpdateImage, m.Warning
+	}
+	return v.Word() + "/" + v.NodeID + "/" + strconv.Itoa(v.MemoryMB) + "/" + strconv.FormatFloat(v.CPU, 'f', -1, 64) + "/" + v.Digest + "/" + v.Version + "/" + strconv.Itoa(v.Connections) + "/" + strconv.FormatBool(v.Lifecycle != nil) + "/" + up + "/" + img + "/" + warn
 }
 
 // frame is the shell the tile drawer uses: title, status word, the tab strip

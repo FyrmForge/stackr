@@ -83,10 +83,11 @@ func (h *handler) panel() connpanel.Panel {
 				Target:  ui.Target,
 			}
 		},
-		Back:        func(*echo.Context) string { return connBase + "/new?pick=1" },
-		Refresh:     refresh,
-		Live:        h.connectorsStream,
-		CatalogsURL: ui.Href("catalogs"),
+		Back:         func(*echo.Context) string { return connBase + "/new?pick=1" },
+		Refresh:      refresh,
+		Live:         h.connectorsStream,
+		CatalogsURL:  ui.Href("catalogs"),
+		CatalogsLive: catalogBase + "/live",
 	}
 }
 
@@ -132,6 +133,12 @@ func (h *handler) connectorRows(c *echo.Context) ([]connectors.Row, error) {
 			r.Idle, r.UpdateErr, r.Busy = "Joining", "", "Joining your tailnet. This can take a minute."
 		default:
 			r.Actions = []connectors.Action{{Label: "Finish setup", URL: connBase + "/new/" + service.ConnectorKindName(t.InstallID) + "?modal=1"}, install}
+			// the lists' update, as a connected row has it; held while one runs
+			ctx := c.Request().Context()
+			st, _ := h.orch.TailscaleUpdateState(ctx)
+			if in, err := h.orch.ConnectorInstallOf(ctx, middleware.Principal(c), nil, t.InstallID); err == nil {
+				connpanel.UpdateRow(&r, in, connBase, st.Updating || st.Blocked)
+			}
 		}
 		rows = append(rows, r)
 	}
