@@ -637,11 +637,13 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		return nil, err
 	}
 	// what the lists say about the installs here; a viewer who may not manage gets none
+	var ins []service.ConnectorInstallView
+	if got, err := p.Orch.ConnectorInstalls(ctx, middleware.Principal(c), org); err == nil {
+		ins = got
+	}
 	installs := map[string]service.ConnectorInstallView{}
-	if ins, err := p.Orch.ConnectorInstalls(ctx, middleware.Principal(c), org); err == nil {
-		for _, in := range ins {
-			installs[service.ConnectorKindName(in.ID)] = in
-		}
+	for _, in := range ins {
+		installs[service.ConnectorKindName(in.ID)] = in
 	}
 	var out []connectors.Row
 	for _, k := range cs {
@@ -714,7 +716,48 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		}
 		out = append(out, r)
 	}
+	// the first-run setup lists are not shown these: a row there would mark the step done
+	if p.Only == "" {
+		out = append(out, p.unconnected(c, ins, cs)...)
+	}
 	return out, nil
+}
+
+// unconnected is a row for each installed connector in ins that no
+// connection in cs uses yet, in ins' order: the row finishes its setup
+// and carries its update.
+func (p Panel) unconnected(c *echo.Context, ins []service.ConnectorInstallView, cs []service.Connector) []connectors.Row {
+	ctx, org := c.Request().Context(), p.Org(c)
+	used := map[string]bool{}
+	for _, k := range cs {
+		used[k.Kind] = true
+	}
+	var out []connectors.Row
+	for _, in := range ins {
+		kind := service.ConnectorKindName(in.ID)
+		// the server's Tailscale row is the admin's own
+		if used[kind] || org == nil && p.Orch.IsTailscaleInstall(ctx, in.ID) {
+			continue
+		}
+		drawer, push := "/-/xconnectors/"+in.ID, "/?drawer=xinstall:"+in.ID
+		if org != nil {
+			drawer, push = "/"+middleware.ScopeOf(c).Org.Slug+drawer, "?drawer=xinstall:"+in.ID
+		}
+		r := connectors.Row{ID: in.ID, Kind: in.Label, Idle: "Setup not finished"}
+		install := connectors.Action{Label: "Installation", URL: drawer, Drawer: true, Push: push}
+		if in.Lifecycle != nil {
+			r.Idle, r.UpdateErr = in.Lifecycle.StatusText, in.Lifecycle.Error
+			r.Actions = []connectors.Action{install}
+		} else {
+			if in.ManifestOK {
+				r.Actions = append(r.Actions, connectors.Action{Label: "Finish setup", URL: p.Base(c) + "/new/" + kind + "?modal=1"})
+			}
+			r.Actions = append(r.Actions, install)
+		}
+		UpdateRow(&r, in, p.Base(c), in.Lifecycle != nil)
+		out = append(out, r)
+	}
+	return out
 }
 
 // Warning is what removing connection k does, by its capabilities.

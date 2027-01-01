@@ -49,7 +49,7 @@ A list can name a newer version of an installed connector. The connector's Setti
 
 If a list names another digest for the version you have installed, the row and the drawer show "The list names another image for this version. The installed one stays." Nothing changes by itself. The same version with a new digest never offers an update, only this warning.
 
-An install made by typing an image name is matched to a list by its image name without the tag, so it can get offers too. Tailscale also shows "Update available" on its row under Connectors.
+An install made by typing an image name is matched to a list by its image name without the tag, so it can get offers too. Tailscale also shows "Update available" on its row under Connectors. An installed connector with no connection yet has a row under Connectors too, marked "Setup not finished", with the same update offer.
 
 ### File format for your own list
 
