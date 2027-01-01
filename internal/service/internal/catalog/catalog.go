@@ -220,9 +220,7 @@ func checkConnector(rc rawConnector) (Entry, error) {
 		if _, err := parseRange(rv.Stackr); err != nil || !printable(rv.Stackr) {
 			return Entry{}, entryErr("version %s has a stackr range that cannot be read.", shown(rv.Version))
 		}
-		e.Versions = append(e.Versions, Version{
-			Version: rv.Version, Image: rv.Image, Contract: rv.Contract, Stackr: rv.Stackr,
-		})
+		e.Versions = append(e.Versions, Version(rv))
 	}
 	return e, nil
 }
