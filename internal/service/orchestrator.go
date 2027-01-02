@@ -477,6 +477,7 @@ type Orchestrator struct {
 	certRecheck    atomic.Bool  // a failing-cert recheck runs
 	certBooted     atomic.Bool  // the boot-time cert probe was queued
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
+	acmeMade       sync.Map     // acmeKey -> struct{}: challenge records a worker appended and has not deleted; memory only
 	panelRecheck   atomic.Bool  // a panel-name recheck runs
 	panelGen       atomic.Int64 // bumped when the panel record rows change; a check that saw it move judges nothing
 	panelMu        dnscap.Gate  // a panel record write (reconcileDNS) and a check's verdict never overlap

@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +203,50 @@ func TestACMEHostsServedPrivate(t *testing.T) {
 	}
 	if err := r.env.Orch.ACMEHostsServedForTest(ctx, "w9", "acme.dev", rr); err == nil {
 		t.Error("a node that serves nothing was accepted")
+	}
+}
+
+// A host can go while its certificate is being issued: the node that appended
+// the challenge record may still delete it, that exact record only, once.
+func TestACMEWorkerCleansUpAGoneHost(t *testing.T) {
+	t.Parallel()
+	r := newPrivRig(t)
+	ctx := context.Background()
+	own, other := service.ACMENodeForTest(ctx, r.node.ID), service.ACMENodeForTest(ctx, "w9")
+	must(t, r.env.Store.Domains.Create(ctx, store.Domain{ID: "gone", TileID: r.dev.ID, Host: "gone.acme.dev", Path: "/", ProxyJSON: "{}", HTTPS: true, CreatedAt: time.Now()}))
+	txt := func(value string) []libdns.RR {
+		return []libdns.RR{{Name: "_acme-challenge.gone", Type: "TXT", Data: value, TTL: time.Minute}}
+	}
+	if _, err := r.env.Orch.ACMEChallenge(own, false, "acme.dev", txt("mine")); err != nil {
+		t.Fatalf("append for a served host: %v", err)
+	}
+	r.env.DNS.Put("acme.dev", txt("theirs")...)
+	must(t, r.env.Store.Domains.Delete(ctx, "gone"))
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		del  bool
+		val  string
+		ok   bool
+	}{
+		{"append for a gone host", own, false, "again", false},
+		{"delete a record it never appended", own, true, "theirs", false},
+		{"delete another node's record", other, true, "mine", false},
+		{"delete its own record", own, true, "mine", true},
+		{"delete it a second time", own, true, "mine", false},
+	} {
+		_, err := r.env.Orch.ACMEChallenge(c.ctx, c.del, "acme.dev", txt(c.val))
+		if c.ok && err != nil || !c.ok && !errors.Is(err, errs.ErrRefused) {
+			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+	var left []string
+	for _, x := range r.env.DNS.Zone("acme.dev") {
+		if x.Name == "_acme-challenge.gone" {
+			left = append(left, x.Data)
+		}
+	}
+	if strings.Join(left, ",") != "theirs" {
+		t.Errorf("records left = %v, want only the one it did not make", left)
 	}
 }

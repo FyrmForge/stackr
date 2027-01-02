@@ -36,11 +36,21 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 	if err != nil {
 		return nil, err
 	}
-	// A delete names the exact value, and its host may be gone since the
-	// append: refusing it would leave the record in the owner's zone.
-	if nodeID, ok := ctx.Value(acmeNode{}).(string); ok && !del {
-		if err := o.acmeHostsServed(ctx, nodeID, row.Name, rs); err != nil {
-			return nil, err
+	nodeID, fromWorker := ctx.Value(acmeNode{}).(string)
+	if fromWorker {
+		check := rs
+		if del {
+			// The host may be gone since the append: a worker may always
+			// delete what it made, or the record stays in the owner's zone.
+			check = slices.DeleteFunc(slices.Clone(rs), func(r libdns.RR) bool {
+				_, made := o.acmeMade.Load(acmeKey(nodeID, row.Name, r))
+				return made
+			})
+		}
+		if len(check) > 0 {
+			if err := o.acmeHostsServed(ctx, nodeID, row.Name, check); err != nil {
+				return nil, err
+			}
 		}
 	}
 	_, raw, err := o.dnsAccountAs(ctx, row.OrgID, row.ConnectorID, false) // an org reads its certificate errors: never names a node
@@ -60,11 +70,25 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 	if err != nil {
 		return nil, providerError{err}
 	}
+	if fromWorker {
+		for _, r := range rs {
+			if k := acmeKey(nodeID, row.Name, r); del {
+				o.acmeMade.Delete(k)
+			} else {
+				o.acmeMade.Store(k, struct{}{})
+			}
+		}
+	}
 	out := make([]libdns.RR, len(got))
 	for i, r := range got {
 		out[i] = r.RR()
 	}
 	return out, nil
+}
+
+// acmeKey is one challenge record as node nodeID wrote it.
+func acmeKey(nodeID, zone string, r libdns.RR) string {
+	return strings.Join([]string{nodeID, zone, strings.ToLower(r.Name), r.Data}, "\x00")
 }
 
 // acmeNode marks a challenge call that came from a worker, by its node id.
