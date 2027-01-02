@@ -182,7 +182,7 @@ On the controller, stackr gets wildcard certificates through DNS for managed dom
 - Typed one-level names like `shop.example.com` share `*.example.com`.
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.
 
-The domain itself gets its own certificate, also through DNS. Anything else gets its own by the normal check. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
+The domain itself gets its own certificate, also through DNS. Names under no managed domain get their own by the normal check. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
 
 ## Paths and logins
 

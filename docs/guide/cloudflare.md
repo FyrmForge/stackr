@@ -105,7 +105,7 @@ Both take the body field `tile_ingress`. `""` or `direct` clears it. See `docs/o
 - Uploads over 100 MB fail through Cloudflare on the free and pro plans.
 - Serving video or other large media through the proxy is against Cloudflare's terms on normal plans.
 - Cloudflare's free certificate covers one level below the domain. That is why deep names stay `direct`.
-- Names under a managed domain prove themselves through DNS, so their certificates are issued and renewed with the proxy on.
+- Names under a managed domain prove themselves through DNS, so their certificates are issued and renewed with the proxy on while the DNS connector works.
 - Set the zone's SSL mode to Full (strict). stackr reads the mode and warns on Flexible or Off. It never changes it.
 - A proxied name resolves to Cloudflare's addresses, not your node's. For such a name the move dialog and the held-record check do not compare what DNS answers; they go by the records stackr wrote at its last sync.
 - Cloudflare decrypts the traffic of a proxied address and can read it.
