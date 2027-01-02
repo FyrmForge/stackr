@@ -254,6 +254,9 @@ func TestExactHostCertificatePolicy(t *testing.T) {
 		{"worker panel and registry", "w1", func(in *domain.Install) {
 			in.PanelHost, in.PanelUpstream = "panel.example.com", "stackrd:8080"
 		}, nil, []check{{"panel.example.com", "", false}, {"registry.panel.example.com", "", false}}, true},
+		{"mixed case panel", "ctl", func(in *domain.Install) {
+			in.PanelHost, in.PanelUpstream = "Panel.Example.com", "stackrd:8080"
+		}, nil, []check{{"Panel.Example.com", "", false}, {"registry.Panel.Example.com", "", false}}, true},
 		{"unmanaged host", "w1", func(in *domain.Install) { in.Managed = nil },
 			one(row("app.example.com", domain.Extras{})), []check{{"app.example.com", "", false}}, true},
 		{"host outside the scope", "ctl", func(in *domain.Install) { in.Managed = []string{"apps.example.com"} },

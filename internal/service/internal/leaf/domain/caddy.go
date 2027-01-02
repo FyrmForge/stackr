@@ -1347,7 +1347,8 @@ func ManagedOf(host string, managed []string) string {
 // panelHost: h is the panel host or its registry front, which keep a
 // certificate of their own.
 func panelHost(in Install, h string) bool {
-	return in.PanelHost != "" && (h == in.PanelHost || h == "registry."+in.PanelHost)
+	h, p := hostKey(h), hostKey(in.PanelHost)
+	return p != "" && (h == p || h == "registry."+p)
 }
 
 // policies, in order: exact managed hosts on DNS-01 first and plain ACME as
