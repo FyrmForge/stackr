@@ -135,3 +135,21 @@ func TestACMEHostsServedByNode(t *testing.T) {
 		}
 	}
 }
+
+// A host can go while its certificate is being issued: the worker may still
+// delete the challenge record it made, never append one.
+func TestACMEWorkerCleansUpAGoneHost(t *testing.T) {
+	t.Parallel()
+	r := newOutRig(t)
+	ctx := context.WithValue(context.Background(), acmeNode{}, "w1")
+	c := r.cfRow(t, nil)
+	must(t, r.o.store.DNSDomains.Create(ctx, store.DNSDomain{ID: "z-1", ConnectorID: c.ID, Name: "acme.dev", ShareAll: true, CreatedAt: time.Now()}))
+	r.nodeStatus(t, "w1", node.StatusOffline) // the provider is out of reach: its error says the call got that far
+	txt := []libdns.RR{{Name: "_acme-challenge.gone", Type: "TXT", Data: "x"}}
+	if _, err := r.o.ACMEChallenge(ctx, false, "acme.dev", txt); err == nil || !strings.Contains(err.Error(), "not served by this node") {
+		t.Errorf("append: %v", err)
+	}
+	if _, err := r.o.ACMEChallenge(ctx, true, "acme.dev", txt); err == nil || !strings.Contains(err.Error(), "cannot reach its provider") {
+		t.Errorf("delete never reached the provider: %v", err)
+	}
+}

@@ -36,7 +36,9 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 	if err != nil {
 		return nil, err
 	}
-	if nodeID, ok := ctx.Value(acmeNode{}).(string); ok {
+	// A delete names the exact value, and its host may be gone since the
+	// append: refusing it would leave the record in the owner's zone.
+	if nodeID, ok := ctx.Value(acmeNode{}).(string); ok && !del {
 		if err := o.acmeHostsServed(ctx, nodeID, row.Name, rs); err != nil {
 			return nil, err
 		}
