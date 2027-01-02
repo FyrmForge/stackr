@@ -486,9 +486,8 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		// failing DNS-01 must not take its certificate down. Beside a
 		// wildcard it is automated on its own certificate.
 		panel := func(h string) bool { return panelHost(in, h) }
-		// Only the controller lists wildcards. A worker has none, so its
-		// exact managed hosts go DNS-01 first in policies, with HTTP-01 as
-		// the fallback; closed and private names never do.
+		// Only the controller adds wildcards for exact hosts: a worker may
+		// prove only the names routed to it (see policies).
 		var wild []Wildcard
 		if in.NodeID == in.ControllerID {
 			wild = WildcardSubjects(in.Managed, slices.DeleteFunc(slices.Clone(hosts), panel))
@@ -1310,7 +1309,7 @@ type Wildcard struct{ Subject, Domain string }
 // names (tile.stack.org.<root>) share *.stack.org.<root>; typed one-level
 // names share *.<domain>. An apex, a host in no managed domain and a
 // wildcard host get none (the apex keeps its own certificate). hosts are
-// filtered to the controller; workers get none and rely on policies.
+// filtered to the controller; on a worker each exact host proves itself.
 func WildcardSubjects(managed, hosts []string) []Wildcard {
 	var out []Wildcard
 	for _, h := range hosts {
@@ -1345,8 +1344,8 @@ func ManagedOf(host string, managed []string) string {
 	return best
 }
 
-// panelHost is the panel host and its registry front, which never ride a
-// wildcard or a DNS-01 policy.
+// panelHost: h is the panel host or its registry front, which keep a
+// certificate of their own.
 func panelHost(in Install, h string) bool {
 	return in.PanelHost != "" && (h == in.PanelHost || h == "registry."+in.PanelHost)
 }
