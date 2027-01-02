@@ -14,6 +14,7 @@ import (
 	"github.com/libdns/libdns"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
@@ -92,6 +93,45 @@ func TestACMEHostsServed(t *testing.T) {
 	} {
 		if err := o.acmeHostsServed(ctx, "w1", c.zone, rr(c.name)); (err == nil) != c.ok {
 			t.Errorf("%s in %s: err = %v, want ok=%v", c.name, c.zone, err, c.ok)
+		}
+	}
+}
+
+// Two ingress workers: each answers only for the hosts it serves. The default
+// ingress serves the routes; the other ingress node refuses them. The apex
+// sits in its own zone so the wildcard of the other zone cannot cover it.
+func TestACMEHostsServedByNode(t *testing.T) {
+	t.Parallel()
+	o, _ := renewRig(t)
+	ctx := context.Background()
+	must(t, o.store.Nodes.Create(ctx, store.Node{
+		ID: "w2", Name: "w2", Slug: "w2", Role: node.Worker, Tags: `["ingress"]`, RangeCIDR: "10.210.0.0/16",
+		WGAddress: "10.207.255.3", WGPublicKey: "wg-w2", Status: node.StatusOnline, CreatedAt: time.Now(),
+	}))
+	for _, id := range []string{"w1", "w2"} {
+		n, err := o.store.Nodes.Get(ctx, id)
+		must(t, err)
+		n.Tags = `["ingress"]`
+		must(t, o.store.Nodes.Update(ctx, n))
+	}
+	must(t, o.store.Routes.Create(ctx, store.Route{ID: "r1", Host: "app.acme.dev", Mode: "https", Target: "http://x", CreatedAt: time.Now()}))
+	must(t, o.store.Routes.Create(ctx, store.Route{ID: "r2", Host: "beta.dev", Mode: "https", Target: "http://x", CreatedAt: time.Now()}))
+	rr := func(name string) []libdns.RR { return []libdns.RR{{Name: name, Type: "TXT", Data: "x"}} }
+	for _, def := range []string{"w1", "w2"} {
+		other := map[string]string{"w1": "w2", "w2": "w1"}[def]
+		must(t, o.store.Settings.Set(ctx, settingDefaultIngress, def))
+		for _, c := range []struct {
+			node, zone, name string
+			ok               bool
+		}{
+			{def, "acme.dev", "_acme-challenge.app", true},
+			{def, "beta.dev", "_acme-challenge", true},
+			{other, "acme.dev", "_acme-challenge.app", false},
+			{other, "beta.dev", "_acme-challenge", false},
+		} {
+			if err := o.acmeHostsServed(ctx, c.node, c.zone, rr(c.name)); (err == nil) != c.ok {
+				t.Errorf("default %s, %s on %s in %s: err = %v, want ok=%v", def, c.name, c.node, c.zone, err, c.ok)
+			}
 		}
 	}
 }

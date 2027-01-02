@@ -609,7 +609,7 @@ func TestIngressCertificateScope(t *testing.T) {
 		node, host    string
 		dns, automate bool
 	}{
-		{"worker", "app.example.com", false, false},
+		{"worker", "app.example.com", true, false},
 		{"worker", "*.example.com", true, false},
 		{"controller", "app.example.com", true, true},
 	} {

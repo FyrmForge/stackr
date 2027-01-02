@@ -485,9 +485,9 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		// The panel (and its registry front) never rides a wildcard: a
 		// failing DNS-01 must not take its certificate down. Beside a
 		// wildcard it is automated on its own certificate.
-		panel := func(h string) bool { return in.PanelHost != "" && (h == in.PanelHost || h == "registry."+in.PanelHost) }
-		// Workers can prove only routed names. Keep explicit wildcard
-		// routes on DNS-01 via policies, but never widen an exact host.
+		panel := func(h string) bool { return panelHost(in, h) }
+		// Only the controller adds wildcards for exact hosts: a worker may
+		// prove only the names routed to it (see policies).
 		var wild []Wildcard
 		if in.NodeID == in.ControllerID {
 			wild = WildcardSubjects(in.Managed, slices.DeleteFunc(slices.Clone(hosts), panel))
@@ -1309,7 +1309,7 @@ type Wildcard struct{ Subject, Domain string }
 // names (tile.stack.org.<root>) share *.stack.org.<root>; typed one-level
 // names share *.<domain>. An apex, a host in no managed domain and a
 // wildcard host get none (the apex keeps its own certificate). hosts are
-// filtered to the controller. Workers only request explicit wildcards.
+// filtered to the controller; on a worker each exact host proves itself.
 func WildcardSubjects(managed, hosts []string) []Wildcard {
 	var out []Wildcard
 	for _, h := range hosts {
@@ -1344,52 +1344,93 @@ func ManagedOf(host string, managed []string) string {
 	return best
 }
 
-// policies: wildcards under a managed domain (wild, plus wildcard hosts in
-// use) on DNS-01 through stackrd, hosts under a domain resource with its own
-// email on that account, everything else (raw routes included) on the
-// catch-all instance account. A wildcard under no managed domain cannot be
-// issued; it stays on the catch-all.
+// panelHost: h is the panel host or its registry front, which keep a
+// certificate of their own.
+func panelHost(in Install, h string) bool {
+	h, p := hostKey(h), hostKey(in.PanelHost)
+	return p != "" && (h == p || h == "registry."+p)
+}
+
+// policies, in order: exact managed hosts on DNS-01 first and plain ACME as
+// fallback, then wildcards under a managed domain (wild, plus wildcard hosts
+// in use) on DNS-01 through stackrd, then hosts under a domain resource with
+// its own email on that account, everything else (raw routes included) on
+// the catch-all instance account. An exact host stays off the first group
+// when a wildcard covers it, it is the panel, it is closed or private (a
+// public certificate would show the name in transparency logs), or it is no
+// managed host. A wildcard under no managed domain cannot be issued; it
+// stays on the catch-all.
 func policies(in Install, hosts []string, wild []Wildcard) []route {
+	const (
+		exactDNS = iota
+		wildDNS
+		plain
+	)
 	type key struct {
 		email string
-		dns   bool
+		kind  int
+	}
+	covered := map[string]bool{}
+	for _, w := range wild {
+		covered[hostKey(w.Subject)] = true
+	}
+	for _, h := range hosts {
+		covered[hostKey(h)] = true
+	}
+	private := hostSet(slices.Concat(in.ClosedHosts, in.PrivateHosts))
+	exact := func(h string) bool {
+		k := hostKey(h)
+		_, parent, ok := strings.Cut(k, ".")
+		return ok && !strings.HasPrefix(k, "*.") && ManagedOf(k, in.Managed) != "" &&
+			!panelHost(in, k) && !covered["*."+parent] && !private[k]
 	}
 	groups := map[key][]string{}
-	add := func(h string, dns bool) {
-		k := key{account(in.Accounts, h), dns}
+	add := func(h string, kind int) {
+		k := key{account(in.Accounts, h), kind}
 		if k.email == "" {
 			k.email = in.ACMEEmail
 		}
-		if !k.dns && k.email == in.ACMEEmail || slices.Contains(groups[k], h) {
+		if k.kind == plain && k.email == in.ACMEEmail || slices.Contains(groups[k], h) {
 			return // the catch-all takes it, or it is there already
 		}
 		groups[k] = append(groups[k], h)
 	}
 	for _, w := range wild {
-		add(w.Subject, true)
+		add(w.Subject, wildDNS)
 	}
 	for _, h := range hosts {
-		add(h, strings.HasPrefix(h, "*.") && ManagedOf(h, in.Managed) != "")
+		switch {
+		case exact(h):
+			add(h, exactDNS)
+		case strings.HasPrefix(h, "*.") && ManagedOf(h, in.Managed) != "":
+			add(h, wildDNS)
+		default:
+			add(h, plain)
+		}
 	}
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b key) int {
-		if a.dns != b.dns {
-			if a.dns {
-				return -1
-			}
-			return 1
+		if a.kind != b.kind {
+			return a.kind - b.kind
 		}
 		return strings.Compare(a.email, b.email)
 	})
 	var out []route
 	for _, k := range keys {
-		iss := issuer(in, k.email)
-		if k.dns {
+		var iss []route
+		if k.kind == plain {
+			iss = []route{issuer(in, k.email)}
+		} else {
 			// No key in the config: the module asks stackrd, which holds
 			// the DNS connectors.
-			iss["challenges"] = route{"dns": route{"provider": route{"name": "stackr"}}}
+			dns := issuer(in, k.email)
+			dns["challenges"] = route{"dns": route{"provider": route{"name": "stackr"}}}
+			iss = []route{dns}
+			if k.kind == exactDNS { // plain ACME when DNS-01 fails
+				iss = append(iss, issuer(in, k.email))
+			}
 		}
 		sort.Strings(groups[k])
-		out = append(out, route{"subjects": groups[k], "issuers": []route{iss}})
+		out = append(out, route{"subjects": groups[k], "issuers": iss})
 	}
 	return append(out, route{"issuers": []route{issuer(in, in.ACMEEmail)}})
 }
@@ -1409,7 +1450,7 @@ func issuer(in Install, email string) route {
 }
 
 func account(accs []Account, host string) string {
-	host = strings.TrimPrefix(host, "*.")
+	host = strings.TrimPrefix(hostKey(host), "*.")
 	best, email := -1, ""
 	for _, a := range accs {
 		base := strings.TrimPrefix(strings.ToLower(a.Host), "*.")

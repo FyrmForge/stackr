@@ -21,3 +21,8 @@ func (o *Orchestrator) PrivateListenersForTest(ctx context.Context, n store.Node
 func (o *Orchestrator) ACMEHostsServedForTest(ctx context.Context, nodeID, zone string, rs []libdns.RR) error {
 	return o.acmeHostsServed(ctx, nodeID, zone, rs)
 }
+
+// ACMENodeForTest is ctx as the mesh listener marks a call of worker nodeID.
+func ACMENodeForTest(ctx context.Context, nodeID string) context.Context {
+	return context.WithValue(ctx, acmeNode{}, nodeID)
+}

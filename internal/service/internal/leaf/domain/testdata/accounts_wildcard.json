@@ -237,6 +237,28 @@
                 },
                 "email": "a@example.com",
                 "module": "acme"
+              },
+              {
+                "email": "a@example.com",
+                "module": "acme"
+              }
+            ],
+            "subjects": [
+              "example.com"
+            ]
+          },
+          {
+            "issuers": [
+              {
+                "challenges": {
+                  "dns": {
+                    "provider": {
+                      "name": "stackr"
+                    }
+                  }
+                },
+                "email": "a@example.com",
+                "module": "acme"
               }
             ],
             "subjects": [
@@ -259,17 +281,6 @@
             ],
             "subjects": [
               "*.shop.example.com"
-            ]
-          },
-          {
-            "issuers": [
-              {
-                "email": "a@example.com",
-                "module": "acme"
-              }
-            ],
-            "subjects": [
-              "example.com"
             ]
           },
           {
