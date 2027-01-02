@@ -1450,7 +1450,7 @@ func issuer(in Install, email string) route {
 }
 
 func account(accs []Account, host string) string {
-	host = strings.TrimPrefix(host, "*.")
+	host = strings.TrimPrefix(hostKey(host), "*.")
 	best, email := -1, ""
 	for _, a := range accs {
 		base := strings.TrimPrefix(strings.ToLower(a.Host), "*.")
