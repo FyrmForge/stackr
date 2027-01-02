@@ -175,14 +175,14 @@ An address can skip public DNS and answer only over your tailnet. See [Tailscale
 
 ## Certificates
 
-On a worker, an exact public hostname gets its own certificate. Make sure the public hostname reaches that worker for ACME validation. An explicit wildcard route on a managed domain still uses DNS validation through the controller.
+On a worker, an exact public hostname gets its own certificate. A name under a managed domain proves itself through DNS, so it works behind a proxy too. If DNS validation fails, stackr tries the normal check, which needs the hostname to reach that worker. Names under no managed domain always use the normal check.
 
 On the controller, stackr gets wildcard certificates through DNS for managed domains. A wildcard covers one level only, so stackr gets one per level in use:
 
 - Typed one-level names like `shop.example.com` share `*.example.com`.
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.
 
-The domain itself and anything else gets its own certificate. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
+The domain itself gets its own certificate, also through DNS. Anything else gets its own by the normal check. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
 
 ## Paths and logins
 
