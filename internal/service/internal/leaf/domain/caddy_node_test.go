@@ -2,6 +2,8 @@ package domain_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,8 +81,9 @@ func TestBuildAllTrustedProxiesOnEveryIngress(t *testing.T) {
 	}
 }
 
-// A worker may issue an explicit wildcard, but cannot prove the parent
-// of an exact route. The controller still shares its managed certificates.
+// A worker has no wildcard of its own: an exact managed host goes DNS-01
+// first and falls back to HTTP-01. The controller still shares its managed
+// certificates.
 func TestBuildAllDNSChallengeByIngress(t *testing.T) {
 	in := install
 	in.ControllerID, in.DefaultIngress, in.Managed = "ctl", "w1", []string{"example.com"}
@@ -102,7 +105,7 @@ func TestBuildAllDNSChallengeByIngress(t *testing.T) {
 			t.Errorf("controller: %s", all["ctl"])
 		}
 		cfg := string(all["w1"])
-		if strings.Contains(cfg, "*.b.example.com") || !strings.Contains(cfg, `"subjects":["*.c.example.com"]`) || !strings.Contains(cfg, `"provider":{"name":"stackr"}`) || !strings.Contains(cfg, `"email":"ops@example.com"`) || !strings.Contains(cfg, `"subjects":["web.b.example.com"]`) {
+		if strings.Contains(cfg, "*.b.example.com") || !strings.Contains(cfg, `"subjects":["*.c.example.com"]`) || !strings.Contains(cfg, `"provider":{"name":"stackr"}`) || !strings.Contains(cfg, `"email":"ops@example.com"`) || !strings.Contains(cfg, `"subjects":["web.b.example.com"]`) || !strings.Contains(cfg, `"issuers":[{"challenges":{"dns":{"provider":{"name":"stackr"}}},"email":"ops@example.com","module":"acme"},{"email":"ops@example.com","module":"acme"}],"subjects":["web.b.example.com"]`) {
 			t.Errorf("worker: %s", cfg)
 		}
 	}
@@ -162,5 +165,143 @@ func TestBuildAllIngressNodesAndWorkerLocal(t *testing.T) {
 	}
 	if w1 := string(all["w1"]); !strings.Contains(w1, `"10.210.1.2:8080"`) || strings.Contains(w1, "web-r1") {
 		t.Errorf("worker-local upstream should be the VIP: %s", w1)
+	}
+}
+
+// tlsPolicy is the part of a Caddy automation policy these tests read.
+type tlsPolicy struct {
+	Subjects []string `json:"subjects"`
+	Issuers  []struct {
+		Email      string `json:"email"`
+		Challenges struct {
+			DNS struct {
+				Provider struct {
+					Name string `json:"name"`
+				} `json:"provider"`
+			} `json:"dns"`
+		} `json:"challenges"`
+	} `json:"issuers"`
+}
+
+// issuers reads the policy's issuers in order as dns:email or acme:email.
+func (p tlsPolicy) issuers() string {
+	var out []string
+	for _, i := range p.Issuers {
+		kind := "acme"
+		if i.Challenges.DNS.Provider.Name != "" {
+			kind = "dns"
+		}
+		out = append(out, kind+":"+i.Email)
+	}
+	return strings.Join(out, ",")
+}
+
+func tlsPolicies(t *testing.T, cfg []byte) []tlsPolicy {
+	t.Helper()
+	var c struct {
+		Apps struct {
+			TLS struct {
+				Automation struct {
+					Policies []tlsPolicy `json:"policies"`
+				} `json:"automation"`
+			} `json:"tls"`
+		} `json:"apps"`
+	}
+	must(t, json.Unmarshal(cfg, &c))
+	return c.Apps.TLS.Automation.Policies
+}
+
+// Which certificate each host gets: DNS-01 first for an exact managed host,
+// nothing of its own under a wildcard, and never DNS for a panel, closed or
+// private name.
+func TestExactHostCertificatePolicy(t *testing.T) {
+	type check struct {
+		host, want string
+		first      bool // its policy comes first, ahead of the wildcards
+	}
+	const exact = "dns:ops@stackr.io,acme:ops@stackr.io"
+	two := func(a, b string) []domain.TileRoute {
+		ts := append(one(row(a, domain.Extras{})), one(row(b, domain.Extras{}))...)
+		ts[1].TileID = "t2"
+		return ts
+	}
+	for _, tc := range []struct {
+		name, node string
+		edit       func(*domain.Install)
+		tiles      []domain.TileRoute
+		checks     []check
+		noDNS      bool // no DNS challenge anywhere in the config
+	}{
+		{"worker exact host", "w1", nil, one(row("app.example.com", domain.Extras{})),
+			[]check{{"app.example.com", exact, true}}, false},
+		{"worker apex", "w1", nil, one(row("example.com", domain.Extras{})),
+			[]check{{"example.com", exact, true}}, false},
+		{"controller scope root", "ctl", func(in *domain.Install) { in.Managed = []string{"apps.example.com"} },
+			one(row("apps.example.com", domain.Extras{})), []check{{"apps.example.com", exact, true}}, false},
+		{"controller under shared wildcard", "ctl", nil, one(row("app.example.com", domain.Extras{})),
+			[]check{{"app.example.com", "", false}, {"*.example.com", "dns:ops@stackr.io", false}}, false},
+		{"worker explicit wildcard beside exact", "w1", nil, two("*.example.com", "app.example.com"),
+			[]check{{"*.example.com", "dns:ops@stackr.io", false}, {"app.example.com", "", false}}, false},
+		{"worker explicit wildcard only", "w1", nil, one(row("*.example.com", domain.Extras{})),
+			[]check{{"*.example.com", "dns:ops@stackr.io", false}}, false},
+		{"worker closed and private", "w1", func(in *domain.Install) {
+			in.ClosedHosts, in.PrivateHosts = []string{"secret.example.com"}, []string{"priv.example.com"}
+		}, two("secret.example.com", "priv.example.com"),
+			[]check{{"secret.example.com", "", false}, {"priv.example.com", "", false}}, true},
+		{"controller panel and registry", "ctl", func(in *domain.Install) {
+			in.PanelHost, in.PanelUpstream = "panel.example.com", "stackrd:8080"
+		}, nil, []check{{"panel.example.com", "", false}, {"registry.panel.example.com", "", false}}, true},
+		{"worker panel and registry", "w1", func(in *domain.Install) {
+			in.PanelHost, in.PanelUpstream = "panel.example.com", "stackrd:8080"
+		}, nil, []check{{"panel.example.com", "", false}, {"registry.panel.example.com", "", false}}, true},
+		{"unmanaged host", "w1", func(in *domain.Install) { in.Managed = nil },
+			one(row("app.example.com", domain.Extras{})), []check{{"app.example.com", "", false}}, true},
+		{"host outside the scope", "ctl", func(in *domain.Install) { in.Managed = []string{"apps.example.com"} },
+			one(row("www.example.com", domain.Extras{})), []check{{"www.example.com", "", false}}, true},
+		{"explicit wildcard one issuer", "w1", nil, one(row("*.example.com", domain.Extras{})),
+			[]check{{"*.example.com", "dns:ops@stackr.io", true}}, false},
+		{"account email on both issuers", "w1", func(in *domain.Install) {
+			in.Accounts = []domain.Account{{Host: "example.com", Email: "a@example.com"}}
+		}, one(row("app.example.com", domain.Extras{})),
+			[]check{{"app.example.com", "dns:a@example.com,acme:a@example.com", true}}, false},
+		// Rows reach the policies lower case already, so the subject is
+		// the lower-case host, as it was before.
+		{"mixed case host", "w1", func(in *domain.Install) {
+			in.Accounts = []domain.Account{{Host: "example.com", Email: "a@example.com"}}
+		}, one(row("App.Example.com", domain.Extras{})),
+			[]check{{"app.example.com", "dns:a@example.com,acme:a@example.com", true}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := install
+			in.Managed = []string{"example.com"}
+			in.ControllerID, in.DefaultIngress = "ctl", tc.node
+			if tc.edit != nil {
+				tc.edit(&in)
+			}
+			cfg, err := domain.BuildNode(tc.node, in, tc.tiles, nil, nil)
+			must(t, err)
+			s := string(cfg)
+			if tc.noDNS && strings.Contains(s, `"challenges"`) {
+				t.Errorf("a DNS challenge in the config: %s", s)
+			}
+			pols := tlsPolicies(t, cfg)
+			for _, c := range tc.checks {
+				if !strings.Contains(s, c.host) {
+					t.Errorf("%s is not in the config, the check proves nothing", c.host)
+					continue
+				}
+				idx := slices.IndexFunc(pols, func(p tlsPolicy) bool { return slices.Contains(p.Subjects, c.host) })
+				got := ""
+				if idx >= 0 {
+					got = pols[idx].issuers()
+				}
+				if got != c.want {
+					t.Errorf("%s: issuers %q, want %q: %s", c.host, got, c.want, s)
+				}
+				if c.first && idx != 0 {
+					t.Errorf("%s: policy %d, want the first", c.host, idx)
+				}
+			}
+		})
 	}
 }
